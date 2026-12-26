@@ -1,6 +1,7 @@
 #include "rut/runtime/http_parser.h"
 
 #include "runtime/simd/simd.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/common/trap.h"
@@ -44,8 +45,9 @@ static constexpr u64 u64_lit(const char* s) {
     u64 v = 0;
     for (range_int<0, 8> position;;) {
         // position in [0,7] bounds the shift to [0,56].
-        v |= range_int{byte_value(s[position.index()])}.to_u64()
-             << position.scaled_by<8>().to_u64();
+        v |= ModularBits<u64>{range_int{byte_value(s[position.index()])}.to_u64()}
+                 .shift_left(position.scaled_by<8>())
+                 .bits();
         if (!position.try_set((position + range_constant<1>()).value())) break;
     }
     return v;
@@ -463,8 +465,8 @@ template <bool Response, typename Message, typename End>
         if (UNLIKELY(uri_end.value() <= uri_start.value())) return ParseStatus::Error;
         const i64 uri_length = (uri_end - uri_start).value();
         req->path = {reinterpret_cast<const char*>(buf + uri_start.index()), uri_length};
-        for (i64 i = uri_start.value(); i < uri_end.value(); i++)
-            req->target_has_fragment |= buf[i] == '#';
+        for (auto i = ::rut::checked_loop_start(uri_start.value()); i < uri_end.value(); ++i)
+            req->target_has_fragment |= buf[i.index()] == '#';
         if (buf[uri_start.index()] == '/') {
             if (UNLIKELY(canon_end.value() < uri_start.value() ||
                          canon_end.value() > uri_end.value()))

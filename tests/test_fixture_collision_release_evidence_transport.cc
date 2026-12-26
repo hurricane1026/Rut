@@ -1,6 +1,7 @@
 #include "../testing/posix.h"
 #include "../testing/test_buffer.h"
 #include "fixture_collision_release_evidence_transport.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -162,8 +163,8 @@ int ready_poll(pollfd* descriptors, nfds_t count, int timeout, void* opaque) {
         descriptors[0].revents = 0;
         return 0;
     }
-    for (nfds_t index = 0u; index < count; arithmetic::add_test_count(index))
-        descriptors[index].revents = descriptors[index].events;
+    for (::safecpp::range_int<0> index; index < count; ++index)
+        descriptors[index.index()].revents = descriptors[index.index()].events;
     if (state.poll_calls > state.poll_hup_after) descriptors[0].revents |= POLLHUP;
     if (state.poll_calls > state.poll_error_after) descriptors[0].revents |= POLLERR;
     return 1;

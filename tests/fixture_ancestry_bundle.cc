@@ -1,7 +1,9 @@
 #include "fixture_ancestry_bundle.h"
 
+#include "fixture_cmsg_sizes.h"
 #include "fixture_wire.h"
 #include "rut/common/checked_index_range.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -292,11 +294,11 @@ bool send_bundle(int fd,
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     message.msg_control = control.data();
-    message.msg_controllen = CMSG_SPACE(rights_bytes.to_u64());
+    message.msg_controllen = RightsCmsgSizes<kMaxFdCount>::table.spaces[bounded_count.index()];
     cmsghdr* header = CMSG_FIRSTHDR(&message);
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
-    header->cmsg_len = CMSG_LEN(rights_bytes.to_u64());
+    header->cmsg_len = RightsCmsgSizes<kMaxFdCount>::table.lengths[bounded_count.index()];
     memcpy(CMSG_DATA(header), rights.data(), rights_bytes.to_u64());
     if (!wait_fd(fd, POLLOUT, deadline)) return false;
     ssize_t sent;
@@ -369,7 +371,7 @@ bool receive_bundle(int fd,
     }
     bundle.nodes.reserve(node_count);
     int* next_fd = raw.data();
-    for (size_t node = 0; node < node_count; ++node) {
+    for (::safecpp::range_int<0> node; node < node_count; ++node) {
         std::array<int, identity::kFdsPerRole> node_fds{};
         for (int& slot : node_fds) {
             slot = *next_fd;

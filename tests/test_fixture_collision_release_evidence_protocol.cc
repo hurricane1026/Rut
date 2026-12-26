@@ -1,5 +1,6 @@
 #include "../testing/test_buffer.h"
 #include "fixture_collision_release_evidence_protocol.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -650,7 +651,8 @@ static void expect_stage_failure(const p::ReceiverContext& receiver_context,
     p::Receiver receiver(receiver_context);
     auto frames =
         transcript_frames(receiver_context.token, receiver_context.expected_source, false);
-    for (std::size_t index = 0u; index < stage; ++index) assert(receiver.observe(frames[index]));
+    for (::safecpp::range_int<0> index; index < stage; ++index)
+        assert(receiver.observe(frames[index.index()]));
     mutate(frames[stage]);
     assert(!receiver.observe(frames[stage]) && receiver.state() == p::State::Failed);
     assert(receiver.source() == receiver_context.expected_source);

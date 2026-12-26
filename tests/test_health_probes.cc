@@ -4,6 +4,7 @@
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 #include <new>
@@ -81,10 +82,11 @@ struct ProbeRig {
         IoEvent events[32]{};
         const u32 kCount = loop->backend.wait(events, 32, loop->conns, initialized_slots(), 0);
         u32 kept = 0;
-        for (u32 i = 0; i < kCount; ++i) {
-            if (events[i].type == IoEventType::UpstreamRecv && events[i].result > 0)
-                test::add_test_count(upstream_recv_bytes, events[i].result);
-            if (events[i].type != IoEventType::Timeout) append_mock_entry(events, kept) = events[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kCount; ++i) {
+            if (events[i.index()].type == IoEventType::UpstreamRecv && events[i.index()].result > 0)
+                test::add_test_count(upstream_recv_bytes, events[i.index()].result);
+            if (events[i.index()].type != IoEventType::Timeout)
+                append_mock_entry(events, kept) = events[i.index()];
         }
         loop->dispatch_batch(events, kept);
         if constexpr (requires { loop->reclaim_pending(); }) loop->reclaim_pending();
@@ -92,7 +94,8 @@ struct ProbeRig {
 
     template <typename Predicate>
     bool until(Predicate predicate) {
-        for (u32 i = 0; i < 3000; ++i) {
+        for ([[maybe_unused]] const auto i :
+             ::safecpp::checked_index_range<3000>::constant<3000>()) {
             if (predicate()) return true;
             pump();
             usleep(1000);
@@ -102,8 +105,8 @@ struct ProbeRig {
 
     Connection* probe() {
         const auto slots = initialized_slots();
-        for (size_t i = 0; i < slots; test::add_test_count(i)) {
-            auto& c = loop->conns[i];
+        for (::safecpp::range_int<0> i; i < slots; ++i) {
+            auto& c = loop->conns.data()[i.index()];
             if (c.is_health_probe && c.upstream_fd >= 0) return &c;
         }
         return nullptr;
@@ -112,7 +115,7 @@ struct ProbeRig {
     bool receive_request(Socket& peer, char* request, u32 capacity) {
         u32 used = 0;
         if (capacity == 0) return false;
-        const auto limit = capacity - 1;
+        const auto limit = ::rut::test::checked_test_difference<unsigned int>(capacity, 1);
         request[0] = '\0';
         return until([&] {
             if (peer.fd < 0)
@@ -221,7 +224,8 @@ void health_thresholds(rut::test::TestCase* _tc) {
     Socket stalled;
     char request[512]{};
     REQUIRE(rig.receive_request(stalled, request, sizeof(request)));
-    for (u32 i = 0; i < 3; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
     CHECK_FALSE(backend_ejected(0, 0, ~u64{0}));
     REQUIRE(respond(false));
@@ -322,7 +326,8 @@ void timeout_and_reclaim(rut::test::TestCase* _tc) {
     REQUIRE(rig.receive_request(peer, request, sizeof(request)));
     Connection* probe = rig.probe();
     REQUIRE(probe);
-    for (u32 i = 0; i < 3; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     CHECK(backend_ejected(0, 0, ~u64{0}));
     if constexpr (requires { rig.loop->pending_free_count; }) {
         CHECK(probe_in_flight(0, 0));
@@ -372,7 +377,7 @@ void connect_timeout_wheel_ownership(rut::test::TestCase* _tc) {
     arm_connect_timeout(rig.loop, *c, target);
     CHECK_EQ(c->connect_timeout_episode, episode);
     u32 expired = 0;
-    for (size_t i = 0; i < 2; ++i)
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>())
         rig.loop->timer.advance([&](Connection*) { test::add_test_count(expired); });
     CHECK_EQ(expired, 0u);
     rig.loop->timer.advance([&](Connection* value) {
@@ -566,16 +571,16 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         IoEvent events[32]{};
         IoEvent terminal{};
         bool found = false;
-        for (u32 tries = 0; tries < 3000 && !found; ++tries) {
+        for (::safecpp::range_int<0, 3001> tries; tries < 3000 && !found; ++tries) {
             const u32 count =
                 rig.loop->backend.wait(events, 32, rig.loop->conns, rig.initialized_slots(), 0);
-            for (u32 i = 0; i < count; ++i) {
-                if (events[i].type == IoEventType::Recv && events[i].conn_id == c->id &&
-                    events[i].result <= 0) {
-                    terminal = events[i];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+                if (events[i.index()].type == IoEventType::Recv &&
+                    events[i.index()].conn_id == c->id && events[i.index()].result <= 0) {
+                    terminal = events[i.index()];
                     found = true;
-                } else if (events[i].type != IoEventType::Timeout) {
-                    rig.loop->dispatch(events[i]);
+                } else if (events[i.index()].type != IoEventType::Timeout) {
+                    rig.loop->dispatch(events[i.index()]);
                 }
             }
             if (!found) usleep(1000);
@@ -641,7 +646,8 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
         CHECK(current_tls_transport->id != old_transport_id ||
               rig.loop->conns[old_transport_id].pending_ops == 0);
         REQUIRE(rig.until([&] { return rig.loop->conns[old_transport_id].pending_ops == 0; }));
-        for (u32 i = 0; i < 10; ++i) rig.pump();
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+            rig.pump();
         CHECK(SSL_read(server, wire, sizeof(wire)) <= 0);
         Socket queued_filler;
         queued_filler.fd = accept4(rig.listener.fd, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -867,10 +873,10 @@ void tcp_health_and_recovery(rut::test::TestCase* _tc) {
     const u32 kFreeSlots = rig.loop->free_conn_slots();
     ::close(rig.listener.fd);
     rig.listener.fd = -1;
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         REQUIRE(start_health_probe(rig.loop, 0, 0));
         REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
-        CHECK_EQ(backend_ejected(0, 0, ~u64{0}), i == 1);
+        CHECK_EQ(backend_ejected(0, 0, ~u64{0}), i.to<unsigned>() == 1);
         CHECK_EQ(rig.loop->free_conn_slots(), kFreeSlots);
     }
     rig.listener.fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -883,8 +889,8 @@ void tcp_health_and_recovery(rut::test::TestCase* _tc) {
     REQUIRE_EQ(listen(rig.listener.fd, 16), 0);
     // TCP probes deliberately do not instantiate upstream TLS or HTTP/2 state.
     rig.owner.config->upstreams[0].tls.enabled = true;
-    for (u32 i = 0; i < 2; ++i) {
-        rig.owner.config->upstreams[0].http2 = i == 1;
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        rig.owner.config->upstreams[0].http2 = i.to<unsigned>() == 1;
         REQUIRE(start_health_probe(rig.loop, 0, 0));
         Connection* probe = rig.probe();
         REQUIRE(probe);
@@ -901,8 +907,9 @@ void tcp_health_and_recovery(rut::test::TestCase* _tc) {
         }));
         char data[64]{};
         CHECK_EQ(recv(peer.fd, data, sizeof(data), MSG_DONTWAIT), 0);  // EOF, no application bytes
-        CHECK_EQ(backend_ejected(0, 0, 0), i == 0);
-        CHECK_EQ(backend_initially_ready(rig.owner.config->upstreams[0], 0, 0), i == 1);
+        CHECK_EQ(backend_ejected(0, 0, 0), i.to<unsigned>() == 0);
+        CHECK_EQ(backend_initially_ready(rig.owner.config->upstreams[0], 0, 0),
+                 i.to<unsigned>() == 1);
         CHECK_EQ(rig.loop->free_conn_slots(), kFreeSlots);
     }
     CHECK_EQ(rig.loop->active_count(), 0u);
@@ -923,7 +930,8 @@ void tcp_pending_timeout_and_reload(rut::test::TestCase* _tc) {
     REQUIRE(rig.probe());
     // Expire before polling the queued Connect: late successful completion must
     // drain rather than restore health or release the guard twice.
-    for (u32 i = 0; i < 2; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>())
+        rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     CHECK(backend_ejected(0, 0, ~u64{0}));
     REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
     CHECK(backend_ejected(0, 0, ~u64{0}));
@@ -953,7 +961,8 @@ void explicit_http_probe_timeout(rut::test::TestCase* _tc) {
     Socket peer;
     char request[512]{};
     REQUIRE(rig.receive_request(peer, request, sizeof(request)));
-    for (u32 i = 0; i < 2; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>())
+        rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     CHECK(backend_ejected(0, 0, ~u64{0}));
     REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
     CHECK_EQ(rig.loop->active_count(), 0u);
@@ -1551,16 +1560,16 @@ TEST(health_probes, status_indices_preserve_endpoints) {
 
 TEST(health_probes, tls_dns_name_boundaries) {
     char name[254]{};
-    for (i64 i = 0; i < 63; ++i) name[i] = 'a';
+    for (const auto i : ::safecpp::checked_index_range<63>::constant<63>()) name[i.index()] = 'a';
     CHECK(valid_probe_tls_name({name, 63}));
     name[63] = 'a';
     CHECK_FALSE(valid_probe_tls_name({name, 64}));
     name[63] = '.';
-    for (i64 i = 64; i < 127; ++i) name[i] = 'b';
+    for (::safecpp::range_int<64, 128> i; i < 127; ++i) name[i.index()] = 'b';
     name[127] = '.';
-    for (i64 i = 128; i < 191; ++i) name[i] = 'c';
+    for (::safecpp::range_int<128, 192> i; i < 191; ++i) name[i.index()] = 'c';
     name[191] = '.';
-    for (i64 i = 192; i < 253; ++i) name[i] = 'd';
+    for (::safecpp::range_int<192, 254> i; i < 253; ++i) name[i.index()] = 'd';
     CHECK(valid_probe_tls_name({name, 253}));
     name[253] = 'd';
     CHECK_FALSE(valid_probe_tls_name({name, 254}));
@@ -1794,7 +1803,7 @@ void write_idle_stalled_body(rut::test::TestCase* _tc,
     REQUIRE_EQ(setsockopt(upstream[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)), 0);
     u8 fill[4096]{};
     bool blocked = false;
-    for (u32 i = 0; i < 4096; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<4096>::constant<4096>()) {
         const ssize_t n = send(upstream[0], fill, sizeof(fill), MSG_NOSIGNAL);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             blocked = true;
@@ -1913,7 +1922,7 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
     REQUIRE_EQ(setsockopt(upstream[0], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small)), 0);
     u8 fill[4096]{};
     bool blocked = false;
-    for (u32 i = 0; i < 4096; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<4096>::constant<4096>()) {
         const ssize_t n = send(upstream[0], fill, sizeof(fill), MSG_NOSIGNAL);
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             blocked = true;
@@ -1951,18 +1960,18 @@ void write_idle_terminal_same_batch(rut::test::TestCase* _tc, bool timeout_first
     IoEvent events[32]{};
     IoEvent terminal{};
     bool found = false;
-    for (u32 tries = 0; tries < 3000 && !found; ++tries) {
+    for (::safecpp::range_int<0, 3001> tries; tries < 3000 && !found; ++tries) {
         while (recv(origin.fd, received, sizeof(received), MSG_DONTWAIT) > 0) {
         }
         const u32 count =
             rig.loop->backend.wait(events, 32, rig.loop->conns, rig.initialized_slots(), 0);
-        for (u32 i = 0; i < count; ++i) {
-            if (events[i].type == IoEventType::UpstreamSend && events[i].conn_id == c->id &&
-                events[i].result > 0) {
-                terminal = events[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (events[i.index()].type == IoEventType::UpstreamSend &&
+                events[i.index()].conn_id == c->id && events[i.index()].result > 0) {
+                terminal = events[i.index()];
                 found = true;
-            } else if (events[i].type != IoEventType::Timeout) {
-                rig.loop->dispatch(events[i]);
+            } else if (events[i.index()].type != IoEventType::Timeout) {
+                rig.loop->dispatch(events[i.index()]);
             }
         }
         if (!found) usleep(1000);
@@ -2005,24 +2014,24 @@ TEST(health_probe, epoll_unhealthy_cadence_rotates_under_small_budget) {
     auto& up = rig.owner.config->upstreams[0];
     up.hc_unhealthy_interval_ms = 1000;
     up.addr_count = 3;
-    for (u32 b = 0; b < up.addr_count; ++b) {
-        up.addrs[b] = up.addrs[0];
-        up.weights[b] = 1;
-        rig.loop->health_probe_issued[0][b] = true;
-        rig.loop->health_probe_last_issue_ns[0][b] = 0;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.addr_count; ++b) {
+        up.addrs[b.index()] = up.addrs[0];
+        up.weights[b.index()] = 1;
+        rig.loop->health_probe_issued[0][b.index()] = true;
+        rig.loop->health_probe_last_issue_ns[0][b.index()] = 0;
     }
-    for (u32 expected = 0; expected < up.addr_count; ++expected) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> expected; expected < up.addr_count; ++expected) {
         REQUIRE(
             !sub_overflow(rig.loop->backend.kPendingCap, 17u, &rig.loop->backend.pending_count));
         rig.loop->sweep_health_probes();
-        CHECK(probe_in_flight(0, expected));
+        CHECK(probe_in_flight(0, expected.to<unsigned>()));
         Connection* c = rig.probe();
         REQUIRE(c);
-        CHECK_EQ(c->upstream_backend_idx, expected);
+        CHECK_EQ(c->upstream_backend_idx, expected.to<unsigned>());
         free_probe_conn(rig.loop, *c);
         rig.loop->backend.pending_count = 0;
         // A short interval can make an earlier target due again before the next sweep.
-        rig.loop->health_probe_last_issue_ns[0][expected] = 0;
+        rig.loop->health_probe_last_issue_ns[0][expected.index()] = 0;
     }
 }
 
@@ -2089,16 +2098,16 @@ void body_idle_same_batch_progress(rut::test::TestCase* _tc, bool timeout_first)
     IoEvent events[32]{};
     IoEvent progress{};
     bool found = false;
-    for (u32 tries = 0; tries < 3000 && !found; ++tries) {
+    for (::safecpp::range_int<0, 3001> tries; tries < 3000 && !found; ++tries) {
         const u32 count =
             rig.loop->backend.wait(events, 32, rig.loop->conns, rig.initialized_slots(), 0);
-        for (u32 i = 0; i < count; ++i) {
-            if (events[i].type == IoEventType::UpstreamRecv && events[i].conn_id == c->id &&
-                events[i].result > 0) {
-                progress = events[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (events[i.index()].type == IoEventType::UpstreamRecv &&
+                events[i.index()].conn_id == c->id && events[i.index()].result > 0) {
+                progress = events[i.index()];
                 found = true;
-            } else if (events[i].type != IoEventType::Timeout) {
-                rig.loop->dispatch(events[i]);
+            } else if (events[i.index()].type != IoEventType::Timeout) {
+                rig.loop->dispatch(events[i.index()]);
             }
         }
         if (!found) usleep(1000);
@@ -2130,22 +2139,22 @@ TEST(health_probe, epoll_unhealthy_cadence_rotates_upstreams_under_small_budget)
     REQUIRE(rig.init());
     REQUIRE(rig.owner.config->add_upstream("second", 0x7f000001u, rig.port));
     REQUIRE(rig.owner.config->set_upstream_health_check(1, "/healthz", 8, 1000, 200));
-    for (u32 u = 0; u < 2; ++u) {
-        rig.owner.config->upstreams[u].hc_unhealthy_interval_ms = 1000;
-        rig.loop->health_probe_issued[u][0] = true;
-        rig.loop->health_probe_last_issue_ns[u][0] = 0;
+    for (const auto u : ::safecpp::checked_index_range<2>::constant<2>()) {
+        rig.owner.config->upstreams[u.index()].hc_unhealthy_interval_ms = 1000;
+        rig.loop->health_probe_issued[u.index()][0] = true;
+        rig.loop->health_probe_last_issue_ns[u.index()][0] = 0;
     }
-    for (u32 expected = 0; expected < 2; ++expected) {
+    for (const auto expected : ::safecpp::checked_index_range<2>::constant<2>()) {
         REQUIRE(
             !sub_overflow(rig.loop->backend.kPendingCap, 17u, &rig.loop->backend.pending_count));
         rig.loop->sweep_health_probes();
-        CHECK(probe_in_flight(static_cast<u16>(expected), 0));
+        CHECK(probe_in_flight(::rut::test::checked_test_integer<u16>(expected.to<unsigned>()), 0));
         Connection* c = rig.probe();
         REQUIRE(c);
-        CHECK_EQ(c->upstream_idx, expected);
+        CHECK_EQ(c->upstream_idx, expected.to<unsigned>());
         free_probe_conn(rig.loop, *c);
         rig.loop->backend.pending_count = 0;
-        rig.loop->health_probe_last_issue_ns[expected][0] = 0;
+        rig.loop->health_probe_last_issue_ns[expected.index()][0] = 0;
     }
 }
 
@@ -2265,7 +2274,8 @@ void classified_probe_outcomes(rut::test::TestCase* _tc) {
     Socket peer;
     char request[512]{};
     REQUIRE(rig.receive_request(peer, request, sizeof(request)));
-    for (u32 i = 0; i < 3; ++i) rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        rig.loop->dispatch({0, 1, 0, 0, IoEventType::Timeout, 0});
     REQUIRE(rig.until([&] { return !probe_in_flight(0, 0); }));
     CHECK(backend_health(0, 0)->active_down);
     CHECK_EQ(backend_health(0, 0)->active_timeouts, 1);
@@ -2295,15 +2305,16 @@ TEST(backend_ranges, rotation_wraps_after_pool_resize) {
     detail::BackendRotation rotation;
     CHECK_FALSE(rotation.start(0, 0));
     CHECK_FALSE(rotation.start(9, 0));
-    for (i64 size = 1; size <= 8; ++size) {
-        REQUIRE(rotation.start(size, UINT16_MAX));
+    for (::safecpp::range_int<1, 10> size; size <= 8; ++size) {
+        REQUIRE(rotation.start(size.value(), UINT16_MAX));
         range_int<1, 9> divisor;
-        REQUIRE(divisor.try_set(size));
+        REQUIRE(divisor.try_set(size.value()));
         for (auto step : checked_index_range<16>::constant<16>()) {
             const auto slot = rotation.take();
             const auto position = range_constant<65535>() + step;
             CHECK_EQ(slot.value(), bounded_remainder(position.to_u64(), divisor).value());
-            CHECK_EQ(detail::backend_bit(slot), 1u << slot.value());
+            constexpr u8 masks[] = {1, 2, 4, 8, 16, 32, 64, 128};
+            CHECK_EQ(detail::backend_bit(slot), slot.at(masks));
         }
     }
 }
@@ -2318,10 +2329,10 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     target.minimum_healthy_weight_percent = 100;
     target.hc_require_initial_success = true;
     BackendHealth saved[8];
-    for (u8 i = 0; i < 8; ++i) {
-        target.weights[i] = UINT16_MAX;
-        auto& health = *backend_health(0, i);
-        saved[i] = health;
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        target.weights[i.index()] = UINT16_MAX;
+        auto& health = *backend_health(0, i.to<::safecpp::u8>());
+        saved[i.index()] = health;
         health = {};
         health.active_initial_success = true;
     }
@@ -2349,11 +2360,13 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0x7f, &target), 7u);
     CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0xff, &target), 8u);
     target.minimum_healthy_weight_percent = 0;
-    for (u8 i = 1; i < 7; ++i) backend_health(0, i)->active_down = true;
+    for (::safecpp::range_int<1, 8> i; i < 7; ++i)
+        backend_health(0, i.to<unsigned char>())->active_down = true;
     CHECK_EQ(failover_eligible(target, 0, 0), 128);
     target.addr_count = 7;
     CHECK_EQ(failover_eligible(target, 0, 0), 0);
-    for (u8 i = 0; i < 8; ++i) *backend_health(0, i) = saved[i];
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>())
+        *backend_health(0, i.to<::safecpp::u8>()) = saved[i.index()];
 }
 
 TEST(backend_ranges, probe_exact_space_and_invalid_lengths) {

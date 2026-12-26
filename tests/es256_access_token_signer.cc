@@ -1,3 +1,4 @@
+#include "../testing/test.h"
 #include "es256_fixture.h"
 #include <cstdio>
 #include <cstring>
@@ -14,8 +15,10 @@ int main() {
     char token[16384];
     while (fgets(line, sizeof(line), stdin) != nullptr) {
         const size_t line_length = strlen(line);
-        if (line_length < 2u || line[line_length - 1u] != '\n') return 2;
-        line[line_length - 1u] = '\0';
+        if (line_length < 2u ||
+            line[::rut::test::checked_test_difference<unsigned long>(line_length, 1u)] != '\n')
+            return 2;
+        line[::rut::test::checked_test_difference<unsigned long>(line_length, 1u)] = '\0';
         char* const separator = strchr(line, '\t');
         if (separator == nullptr) return 2;
         *separator = '\0';

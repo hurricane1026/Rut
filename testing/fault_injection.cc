@@ -1,6 +1,7 @@
 #include "fault_injection.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 #include <dlfcn.h>
@@ -473,8 +474,8 @@ ScopedRecvData::ScopedRecvData(int fd, const char* data, size_t len, int eintrs)
     g_state.recv_fd = fd;
     g_state.recv_eintrs = eintrs;
     g_state.recv_len = len < sizeof(g_state.recv_data) ? len : sizeof(g_state.recv_data);
-    for (size_t i = 0; i < g_state.recv_len; i++) {
-        g_state.recv_data[i] = static_cast<u8>(data[i]);
+    for (::safecpp::range_int<0> i; i < g_state.recv_len; ++i) {
+        g_state.recv_data[i.index()] = byte_value(data[i.index()]);
     }
 }
 
@@ -841,9 +842,7 @@ extern "C" ssize_t recv(int sockfd, void* buf, size_t len, int flags) {
             return -1;
         }
         const size_t n = len < state.recv_len ? len : state.recv_len;
-        for (size_t i = 0; i < n; i++) {
-            static_cast<rut::u8*>(buf)[i] = state.recv_data[i];
-        }
+        if (n != 0) __builtin_memcpy(buf, state.recv_data, n);
         state.recv_fd = -1;
         state.recv_len = 0;
         return static_cast<ssize_t>(n);

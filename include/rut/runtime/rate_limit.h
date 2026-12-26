@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 // Token-bucket rate limiter, implemented as GCRA (Generic Cell Rate Algorithm —
@@ -71,7 +72,8 @@ struct RateLimiter {
     Slot slots[kSlots];
 
     void reset() {
-        for (u32 i = 0; i < kSlots; i++) slots[i] = {};
+        for (::safecpp::range_int<0, __int128_t{kSlots} + 1> i; i < kSlots; ++i)
+            slots[i.index()] = {};
     }
 
     // Record one request against a precomputed metering `key` and report whether
@@ -139,7 +141,8 @@ struct GlobalRateLimiter {
     std::atomic<u64> slots[kSlots];
 
     void reset() {
-        for (u32 i = 0; i < kSlots; i++) slots[i].store(0, std::memory_order_relaxed);
+        for (::safecpp::range_int<0, __int128_t{kSlots} + 1> i; i < kSlots; ++i)
+            slots[i.index()].store(0, std::memory_order_relaxed);
     }
 
     [[nodiscard]] RateLimitDecision allow_key_detailed(u64 key,

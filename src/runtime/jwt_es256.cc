@@ -5,6 +5,7 @@
 #include "rut/runtime/ec_public_key.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -22,8 +23,8 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     const i64 input_len = input_size.value();
     range_int<0, __int128_t{UINT32_MAX} + 1> accumulator;
     range_int<0, 8> bits;
-    for (i64 i = 0; i < input_len; ++i) {
-        const char kC = in.ptr[i];
+    for (::safecpp::range_int<0> i; i < input_len; ++i) {
+        const char kC = in.ptr[i.index()];
         range_int<0, 64> value;
         const i64 ch = range_int{kC}.value();
         range_int<'A', 'Z' + 1> upper;
@@ -48,7 +49,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
         if (incoming_bits >= 8) {
             if (length == capacity) return false;
             reinterpret_cast<u8*>(out)[(length++).index()] =
-                bounded_remainder<256>(accumulator.to_u64() >> bits.to_u64()).to<u8>();
+                bounded_remainder<256>(bounded_shift_right(accumulator.to_u64(), bits)).to<u8>();
         }
     }
     if (bits == 0) {
@@ -58,7 +59,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     range_int<0, 8> tail_bits;
     if (!tail_bits.try_set(bits.value())) return false;
     range_int<1, 129> mask_limit;
-    if (!mask_limit.try_set(u64{1} << tail_bits.to_u64())) return false;
+    if (!mask_limit.try_set(bit_mask_at<u64>(tail_bits))) return false;
     const u32 mask = (mask_limit - range_int<1, 2>{}).to<u32>();
     if ((accumulator.to_u64() & mask) != 0) return false;
     *result_length = length.value();
@@ -91,8 +92,9 @@ struct Publication {
     if (required_type.len.value() > range_constant<kMaxEs256TypeBytes>().value() ||
         (required_type.len.value() && !required_type.ptr))
         return false;
-    for (i64 i = 0; i < required_type.len.value(); ++i)
-        if (required_type.ptr[i] < 0x21 || required_type.ptr[i] > 0x7e) return false;
+    for (::safecpp::range_int<0> i; i < required_type.len.value(); ++i)
+        if (required_type.ptr[i.index()] < 0x21 || required_type.ptr[i.index()] > 0x7e)
+            return false;
     if (capacity < 0 || (verifier == nullptr) == (keys == nullptr) ||
         (verifier && !verifier->valid()) || (keys && !keys->valid()) || !token.ptr ||
         !payload_out || token.len.value() > kMaxEncodedTokenBytes)
@@ -126,30 +128,30 @@ struct Publication {
     bool has_type = false;
     char kid[Es256KeySet::kMaxKidBytes];
     i64 kid_length = 0;
-    for (i64 node = document.nodes[0].child; node != json::kNone;
-         node = document.nodes[node].next) {
+    for (auto node : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[node].key, key)) return false;
+        if (!document.string(document.nodes[node.index()].key, key)) return false;
         const Str kName{document.scratch, key.len};
         if (kName.eq(lit_str("crit")) || kName.eq(lit_str("b64"))) return false;
         if (required_type.len.value() && kName.eq(lit_str("typ"))) {
             json::Writer value{document.other, kMaxEs256TypeBytes};
-            if (!document.string(node, value) || !value.ok ||
+            if (!document.string(node.value(), value) || !value.ok ||
                 !Str{document.other, value.len}.eq(required_type))
                 return false;
             has_type = true;
         }
         if (keys && kName.eq(lit_str("kid"))) {
-            if (has_kid || document.nodes[node].kind != json::Kind::String) return false;
+            if (has_kid || document.nodes[node.index()].kind != json::Kind::String) return false;
             json::Writer value{kid, sizeof(kid)};
-            if (!document.string(node, value) || value.len == 0) return false;
+            if (!document.string(node.value(), value) || value.len == 0) return false;
             kid_length = value.len;
             has_kid = true;
         }
         if (!kName.eq(lit_str("alg"))) continue;
-        if (has_algorithm || document.nodes[node].kind != json::Kind::String) return false;
+        if (has_algorithm || document.nodes[node.index()].kind != json::Kind::String) return false;
         json::Writer value{document.other};
-        if (!document.string(node, value) || !Str{document.other, value.len}.eq(lit_str("ES256")))
+        if (!document.string(node.value(), value) ||
+            !Str{document.other, value.len}.eq(lit_str("ES256")))
             return false;
         has_algorithm = true;
     }

@@ -387,17 +387,17 @@ TEST(http2_websocket, output_ledgers_reject_invalid_spans_and_preserve_close_sta
 
         const i64 lengths[] = {-1, 4, 4, SlicePool::kSliceSize + 1, 1};
         const i64 offsets[] = {0, -1, 5, 0, 0};
-        for (u32 i = 0; i < 5; ++i) {
-            session.output_length[index] = lengths[i];
-            session.output_offset[index] = offsets[i];
-            if (i == 4) buffer = {};
+        for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+            session.output_length[index] = lengths[i.index()];
+            session.output_offset[index] = offsets[i.index()];
+            if (i.to<unsigned>() == 4) buffer = {};
             i64 length = 99;
             CHECK(ws_h2_output(*f.x, from_client, &length) == nullptr);
             CHECK_EQ(length, 0);
             CHECK_EQ(f.x->failure, 13u);
             CHECK_FALSE(ws_h2_consume_output(*f.x, from_client, 0));
-            CHECK_EQ(session.output_length[index], lengths[i]);
-            CHECK_EQ(session.output_offset[index], offsets[i]);
+            CHECK_EQ(session.output_length[index], lengths[i.index()]);
+            CHECK_EQ(session.output_offset[index], offsets[i.index()]);
             f.x->failure = 0;
             buffer = original;
         }
@@ -509,18 +509,19 @@ TEST(http2_websocket, compressed_input_is_decoded_before_callback_and_reencoded_
 }
 
 TEST(http2_websocket, eof_rejects_incomplete_headers_payloads_and_fragmented_messages) {
-    for (u32 mode = 0; mode < 3; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<3>::constant<3>()) {
         WsH2Fixture f;
         REQUIRE(f.start());
         REQUIRE(ws_h2_open(*f.x));
         const u8 mask[] = {1, 2, 3, 4};
-        const u32 header = ws_write_header(f.x->upload, WsOpcode::Binary, mode != 2, true, mask, 5);
+        const unsigned header =
+            ws_write_header(f.x->upload, WsOpcode::Binary, mode.to<unsigned>() != 2, true, mask, 5);
         REQUIRE_LE(test::checked_test_sum(header, 5u), sizeof(f.x->upload));
         __builtin_memset(f.x->upload + header, 'a', 5);
         ws_unmask(f.x->upload + header, 5, mask);
-        f.x->upload_len = mode == 0   ? 1
-                          : mode == 1 ? test::checked_test_sum(header, 2)
-                                      : test::checked_test_sum(header, 5);
+        f.x->upload_len = mode.to<unsigned>() == 0   ? 1
+                          : mode.to<unsigned>() == 1 ? test::checked_test_sum(header, 2)
+                                                     : test::checked_test_sum(header, 5);
         REQUIRE(ws_h2_process(*f.x, true));
         CHECK_EQ(ws_h2_seen.messages, 0u);
         ws_h2_eof(*f.x, true);
@@ -585,8 +586,8 @@ TEST(http2_websocket, h1_response_translation_owns_accept_and_excludes_hop_field
     REQUIRE(parser.parse(output, parse_length, &response) == ParseStatus::Complete);
     CHECK_EQ(response.status_code, 101u);
     bool accept = false, protocol = false;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& h = response.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.header_count; ++i) {
+        const auto& h = response.headers[i.index()];
         CHECK(!http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "content-length", 14));
         if (http_header_name_eq_ci(h.name.ptr, h.name.len.value(), "sec-websocket-accept", 20))
             accept = h.value.eq(lit_str("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
@@ -641,10 +642,11 @@ TEST(http2_websocket, extended_connect_pseudo_headers_are_explicit_and_strict) {
                                  {{":authority", 10}, {"", 0}},
                                  {{":path", 5}, {"/chat#fragment", 14}},
                                  {{"connection", 10}, {"upgrade", 7}}};
-    for (u32 field = 0; field < 6; ++field) {
+    for (const auto field : ::safecpp::checked_index_range<6>::constant<6>()) {
         hpack::Header test[7];
-        for (u32 i = 0; i < 6; ++i) test[i] = valid[i];
-        test[field] = bad[field];
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+            test[i.index()] = valid[i.index()];
+        test[field.index()] = bad[field.index()];
         CHECK(!h2_headers_to_request(test, 6, &request, &protocol));
     }
     const hpack::Header forbidden[] = {{{"content-length", 14}, {"0", 1}},
@@ -654,16 +656,18 @@ TEST(http2_websocket, extended_connect_pseudo_headers_are_explicit_and_strict) {
                                        {{"sec-websocket-accept", 20}, {"accept", 6}}};
     for (const auto& field : forbidden) {
         hpack::Header test[7];
-        for (u32 i = 0; i < 6; ++i) test[i] = valid[i];
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+            test[i.index()] = valid[i.index()];
         test[6] = field;
         CHECK(!h2_headers_to_request(test, 7, &request, &protocol));
     }
-    for (u32 removed = 0; removed < 5; ++removed) {
-        if (removed == 1) continue;  // without :protocol this is a legacy request
+    for (const auto removed : ::safecpp::checked_index_range<5>::constant<5>()) {
+        if (removed.to<unsigned>() == 1) continue;  // without :protocol this is a legacy request
         hpack::Header test[5];
         u32 n = 0;
-        for (u32 i = 0; i < 6; ++i)
-            if (i != removed) rut::test::append_test_byte(test, n) = valid[i];
+        for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+            if (i.to<unsigned>() != removed.to<unsigned>())
+                rut::test::append_test_byte(test, n) = valid[i.index()];
         CHECK(!h2_headers_to_request(test, n, &request, &protocol));
     }
 }
@@ -734,13 +738,17 @@ void on_headers(
     cap->last_stream = sid;
     cap->nh = n;
     cap->end_stream = end_stream;
-    for (i64 i = 0; i < n && i < 16; i++) {
-        cap->nlen[i] = hs[i].name.len.value();
-        for (u32 j = 0; j < hs[i].name.len.value() && j < 64; j++)
-            cap->names[i][j] = hs[i].name.ptr[j];
-        cap->vlen[i] = hs[i].value.len.value();
-        for (u32 j = 0; j < hs[i].value.len.value() && j < 256; j++)
-            cap->vals[i][j] = hs[i].value.ptr[j];
+    for (::safecpp::range_int<0> i; i < n && i < 16; ++i) {
+        cap->nlen[i.index()] = hs[i.index()].name.len.value();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+             j < hs[i.index()].name.len.value() && j < 64;
+             ++j)
+            cap->names[i.index()][j.index()] = hs[i.index()].name.ptr[j.index()];
+        cap->vlen[i.index()] = hs[i.index()].value.len.value();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+             j < hs[i.index()].value.len.value() && j < 256;
+             ++j)
+            cap->vals[i.index()][j.index()] = hs[i.index()].value.ptr[j.index()];
     }
 }
 
@@ -786,8 +794,8 @@ void on_coalesced_head_headers(
     void* ctx, Http2Conn&, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
     auto* d = static_cast<H2Dispatch<CoalescedHeadLoop>*>(ctx);
     bool is_head = false;
-    for (i64 i = 0; i < n; i++)
-        if (hs[i].name.eq({":method", 7})) is_head = hs[i].value.eq({"HEAD", 4});
+    for (::safecpp::range_int<0> i; i < n; ++i)
+        if (hs[i.index()].name.eq({":method", 7})) is_head = hs[i.index()].value.eq({"HEAD", 4});
     JitDispatchOutcome outcome{};
     if (is_head) {
         outcome.kind = JitDispatchOutcome::Kind::ReturnStatus;
@@ -870,7 +878,8 @@ TEST(http2_conn, bad_preface_closes_with_goaway) {
     Capture cap;
     setup(c, cap);
     u8 bad[kClientPrefaceLen];
-    for (u32 i = 0; i < kClientPrefaceLen; i++) bad[i] = kClientPreface[i];
+    for (::safecpp::range_int<0, __int128_t{kClientPrefaceLen} + 1> i; i < kClientPrefaceLen; ++i)
+        bad[i.index()] = kClientPreface[i.index()];
     bad[0] = 'X';
     u8 out[256];
     i64 ow = 0;
@@ -1536,8 +1545,9 @@ namespace {
 bool req_has_header(const ParsedRequest& r, const char* name, const char* value) {
     const auto nl = __builtin_strlen(name);
     const auto vl = __builtin_strlen(value);
-    for (u32 i = 0; i < r.header_count; i++) {
-        if (r.headers[i].name.eq(Str{name, nl}) && r.headers[i].value.eq(Str{value, vl}))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < r.header_count; ++i) {
+        if (r.headers[i.index()].name.eq(Str{name, nl}) &&
+            r.headers[i.index()].value.eq(Str{value, vl}))
             return true;
     }
     return false;
@@ -1636,7 +1646,7 @@ TEST(h2_request, ignored_host_does_not_consume_request_header_capacity) {
     test::append_test_byte(hs, n) = {{":scheme", 7}, {"https", 5}};
     test::append_test_byte(hs, n) = {{":authority", 10}, {"authority.test", 14}};
     test::append_test_byte(hs, n) = {{":path", 5}, {"/", 1}};
-    for (size_t i = 0; i < kMaxHeaders - 1; i++)
+    for (::safecpp::range_int<0> i; i < kMaxHeaders - 1; ++i)
         test::append_test_byte(hs, n) = {{"x", 1}, {"v", 1}};
     test::append_test_byte(hs, n) = {{"host", 4}, {"authority.test", 14}};
     ParsedRequest req;
@@ -2453,7 +2463,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
     CHECK(stream->state == Http2StreamState::HalfClosedLocal);
     u8 in[512];
     u32 inlen = 0;
-    const u32 first = trailer_payload / 2;
+    const auto first = test::checked_test_integer<unsigned>(trailer_payload / 2);
     test::append_test_frame(in,
                             inlen,
                             put_frame_bounded,
@@ -2510,7 +2520,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
     const auto payload_len = test::checked_test_difference(frame_len, kFrameHeaderSize);
-    const u32 first = payload_len / 2;
+    const auto first = test::checked_test_integer<unsigned>(payload_len / 2);
     u8 fragments[256];
     u32 fragments_len = put_frame(fragments,
                                   Http2FrameType::Headers,
@@ -2764,7 +2774,7 @@ TEST(h2_serving, synth_request_respects_exact_and_insufficient_capacity) {
     __builtin_memset(output, 0xa5, sizeof(output));
     CHECK_EQ(h2_synth_h1_request(headers, 6, output, 7), 0);
     CHECK(__builtin_memcmp(output, "GET ", 4) == 0);
-    for (i64 i = 4; i < 8; ++i) CHECK_EQ(output[i], 0xa5);
+    for (::safecpp::range_int<4, 9> i; i < 8; ++i) CHECK_EQ(output[i.index()], 0xa5);
 }
 
 TEST(h2_serving, rate_limit_retry_after_header_failure_keeps_429) {
@@ -2905,7 +2915,9 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     CHECK_EQ(failed_enc.pending_min_size, -1);
 
     u8 negative_out[8];
-    for (u32 i = 0; i < sizeof(negative_out); i++) negative_out[i] = 0xa5;
+    for (::safecpp::range_int<0, __int128_t{sizeof(negative_out)} + 1> i; i < sizeof(negative_out);
+         ++i)
+        negative_out[i.index()] = 0xa5;
     hpack::Encoder negative_enc;
     negative_enc.init(4096);
     const u32 negative_entries = negative_enc.dyn.nent;
@@ -2921,7 +2933,9 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     CHECK_EQ(negative_enc.dyn.nent, negative_entries);
     CHECK_EQ(negative_enc.pending_size_update, -1);
     CHECK_EQ(negative_enc.pending_min_size, -1);
-    for (u32 i = 0; i < sizeof(negative_out); i++) CHECK_EQ(negative_out[i], 0xa5);
+    for (::safecpp::range_int<0, __int128_t{sizeof(negative_out)} + 1> i; i < sizeof(negative_out);
+         ++i)
+        CHECK_EQ(negative_out[i.index()], 0xa5);
 
     hpack::Encoder enc;
     enc.init(4096);
@@ -2931,7 +2945,9 @@ TEST(http2_conn, write_head_headers_with_representation_length_is_transactional)
     Http2FrameHeader h;
     REQUIRE(parse_frame_header(out, n, &h) == ParseStatus::Complete);
     CHECK_EQ(h.type, static_cast<u8>(Http2FrameType::Headers));
-    CHECK_EQ(n, kFrameHeaderSize + h.length.value());  // no trailing DATA frame
+    CHECK_EQ(n,
+             ::rut::test::checked_test_sum<long>(kFrameHeaderSize,
+                                                 h.length.value()));  // no trailing DATA frame
     CHECK((h.flags & http2_flag::kEndHeaders) != 0);
     CHECK((h.flags & http2_flag::kEndStream) != 0);
 
@@ -3007,7 +3023,7 @@ TEST(http2_conn, streaming_response_headers_encode_int64_max_length) {
     REQUIRE(length > 0);
     Http2FrameHeader frame;
     REQUIRE(parse_frame_header(output, length, &frame) == ParseStatus::Complete);
-    CHECK_EQ(length, kFrameHeaderSize + frame.length.value());
+    CHECK_EQ(length, ::rut::test::checked_test_sum<long>(kFrameHeaderSize, frame.length.value()));
     CHECK_FALSE(frame.flags & http2_flag::kEndStream);
     hpack::DynamicTable decoder;
     decoder.init(4096);
@@ -3023,9 +3039,9 @@ TEST(http2_conn, streaming_response_headers_encode_int64_max_length) {
                                        8,
                                        &count));
     bool found = false;
-    for (i64 i = 0; i < count; ++i)
-        if (headers[i].name.eq(Str{"content-length", 14}) &&
-            headers[i].value.eq(Str{"9223372036854775807", 19}))
+    for (::safecpp::range_int<0> i; i < count; ++i)
+        if (headers[i.index()].name.eq(Str{"content-length", 14}) &&
+            headers[i.index()].value.eq(Str{"9223372036854775807", 19}))
             found = true;
     CHECK(found);
 }
@@ -3043,13 +3059,13 @@ TEST(http2_conn, write_response_rejects_oversized_headers) {
                             // exceeds the 8 KiB hblock, so the bound must trip.
     char names[kN][5];
     hpack::Header hdrs[kN];
-    for (u32 i = 0; i < kN; i++) {
-        names[i][0] = 'x';
-        names[i][1] = '-';
-        names[i][2] = test::checked_test_sum<char>('a', i / 10);
-        names[i][3] = static_cast<char>('a' + i % 10);
-        hdrs[i].name = Str{names[i], 4};
-        hdrs[i].value = Str{val, sizeof(val)};
+    for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
+        names[i.index()][0] = 'x';
+        names[i.index()][1] = '-';
+        names[i.index()][2] = test::checked_test_sum<char>('a', i.to<unsigned>() / 10);
+        names[i.index()][3] = ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 10);
+        hdrs[i.index()].name = Str{names[i.index()], 4};
+        hdrs[i.index()].value = Str{val, sizeof(val)};
     }
     u8 out[32768];
     i64 n = http2_write_response(out, sizeof(out), enc, 1, 200, hdrs, kN, nullptr, 0);
@@ -3132,12 +3148,12 @@ TEST(http2_conn, header_writers_keep_zero_and_last_admitted_headers_bounded) {
     char names[64][4];
     hpack::Header headers[64];
     static constexpr char value[] = "v";
-    for (i64 i = 0; i < 64; ++i) {
-        names[i][0] = (i == 0 || i == 63) ? 'X' : 'x';
-        names[i][1] = '-';
-        names[i][2] = "abcdefghijklmnopqrstuvwxyz"[i % 26];
-        names[i][3] = 0;
-        headers[i] = {{names[i], 3}, {value, 1}};
+    for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
+        names[i.index()][0] = (i == 0 || i == 63) ? 'X' : 'x';
+        names[i.index()][1] = '-';
+        names[i.index()][2] = "abcdefghijklmnopqrstuvwxyz"[i.value() % 26];
+        names[i.index()][3] = 0;
+        headers[i.index()] = {{names[i.index()], 3}, {value, 1}};
     }
     hpack::Encoder enc;
     enc.init(4096);
@@ -3741,13 +3757,13 @@ struct FakeH2Loop {
     ~FakeH2Loop() { pool.destroy(); }
     [[nodiscard]] ConnHandle conn_handle_of(const Connection& conn) {
         auto* ptr = const_cast<Connection*>(&conn);
-        for (i64 i = 0; i < kMaxBound; ++i) {
-            if (bound_conns[i] == ptr) return ConnHandle{i, 1};
+        for (::safecpp::range_int<0, __int128_t{kMaxBound} + 1> i; i < kMaxBound; ++i) {
+            if (bound_conns[i.index()] == ptr) return ConnHandle{i.value(), 1};
         }
-        for (i64 i = 0; i < kMaxBound; ++i) {
-            if (bound_conns[i] == nullptr) {
-                bound_conns[i] = ptr;
-                return ConnHandle{i, 1};
+        for (::safecpp::range_int<0, __int128_t{kMaxBound} + 1> i; i < kMaxBound; ++i) {
+            if (bound_conns[i.index()] == nullptr) {
+                bound_conns[i.index()] = ptr;
+                return ConnHandle{i.value(), 1};
             }
         }
         RUT_TRAP("FakeH2Loop bound_conns table full");
@@ -3762,16 +3778,16 @@ struct FakeH2Loop {
             conn.h2.reset();
             return;
         }
-        for (i64 i = 0; i < kMaxBound; ++i) {
-            if (bound_h2[i] == h2) {
-                conn.h2.slot_handle = H2Handle{i, 1};
+        for (::safecpp::range_int<0, __int128_t{kMaxBound} + 1> i; i < kMaxBound; ++i) {
+            if (bound_h2[i.index()] == h2) {
+                conn.h2.slot_handle = H2Handle{i.value(), 1};
                 return;
             }
         }
-        for (i64 i = 0; i < kMaxBound; ++i) {
-            if (bound_h2[i] == nullptr) {
-                bound_h2[i] = h2;
-                conn.h2.slot_handle = H2Handle{i, 1};
+        for (::safecpp::range_int<0, __int128_t{kMaxBound} + 1> i; i < kMaxBound; ++i) {
+            if (bound_h2[i.index()] == nullptr) {
+                bound_h2[i.index()] = h2;
+                conn.h2.slot_handle = H2Handle{i.value(), 1};
                 return;
             }
         }
@@ -3865,7 +3881,10 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     input[6] = 0;
     input[7] = 0;
     input[8] = 0;
-    for (u32 i = kFrameHeaderSize; i < SlicePool::kSliceSize; i++) input[i] = 0;
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kFrameHeaderSize);
+         i < SlicePool::kSliceSize;
+         ++i)
+        input[i.index()] = 0;
     partial.recv_buf.commit(SlicePool::kSliceSize);
     on_h2_data<FakeH2Loop>(&loop, partial, {partial.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK_FALSE(loop.closed);
@@ -3873,7 +3892,8 @@ TEST(h2_serving, lazy_receive_promotion_happens_after_process_releases_input) {
     CHECK_EQ(partial.recv_buf.len(), SlicePool::kSliceSize);
     CHECK_EQ(partial.recv_buf.data()[3], 0xff);
 
-    for (u32 i = 0; i < 9; i++) partial.recv_buf.write_ptr()[i] = 0;
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>())
+        partial.recv_buf.write_ptr()[i.index()] = 0;
     partial.recv_buf.commit(9);
     on_h2_data<FakeH2Loop>(&loop, partial, {partial.id, 1, 0, 0, IoEventType::Recv, 0});
     CHECK_FALSE(loop.closed);
@@ -4009,7 +4029,8 @@ TEST(h2_serving, timer_resume_parks_grpc_local_result_and_preserves_mutation_ali
             "POST /svc HTTP/1.1\r\nhost: x\r\nx-source: on/g\r\ncontent-type: application/grpc\r\n"
             "content-length: 3\r\n\r\n";
         const u32 synth_len = static_cast<u32>(__builtin_strlen(synth));
-        for (u32 i = 0; i < synth_len; i++) h2.pending_synth[i] = static_cast<u8>(synth[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < synth_len; ++i)
+            h2.pending_synth[i.index()] = ::rut::byte_value(synth[i.index()]);
         ParsedRequest open;
         open.reset();
         open.has_content_length = true;
@@ -5145,7 +5166,8 @@ TEST(h2_serving, partial_frame_promotion_handles_nonzero_sub_frame_tail_capacity
     CHECK(loop.pool.is_bulk(conn.recv_slice.data()));
     CHECK_GE(conn.recv_buf.write_avail(), kDefaultMaxFrameSize);
     CHECK_EQ(conn.recv_buf.data()[3], 0xff);
-    for (u32 i = kFrameHeaderSize; i < partial; i++) CHECK_EQ(conn.recv_buf.data()[i], 0x5a);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kFrameHeaderSize); i < partial; ++i)
+        CHECK_EQ(conn.recv_buf.data()[i.index()], 0x5a);
     const auto already_buffered = test::checked_test_difference(SlicePool::kSliceSize, filled);
     const auto remaining = test::checked_test_difference(kDefaultMaxFrameSize, already_buffered);
     __builtin_memset(conn.recv_buf.write_ptr(), 0x5a, remaining);

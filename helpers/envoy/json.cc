@@ -2,6 +2,7 @@
 
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/trap.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::envoy {
 namespace {
@@ -119,7 +120,7 @@ private:
                                   lit_str("invalid UTF-8 byte in JSON string"));
         }
         advance();
-        for (u32 i = 0; i < length; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) {
             if (at_end() || static_cast<u8>(peek()) < lo || static_cast<u8>(peek()) > hi)
                 return frontend_error(FrontendError::UnexpectedChar,
                                       here(),
@@ -184,7 +185,8 @@ private:
                 if (e == 'u') {
                     advance();
                     u32 value = 0;
-                    for (u32 i = 0; i < 4u; i++) {
+                    for ([[maybe_unused]] const auto i :
+                         ::safecpp::checked_index_range<4>::constant<4>()) {
                         if (at_end() || !is_hex(peek()))
                             return frontend_error(FrontendError::UnexpectedChar,
                                                   here(),
@@ -279,7 +281,7 @@ private:
         auto end = pos_;
         if (!try_add_to(&end, n) || end > source_.len) return false;
         if (__builtin_memcmp(source_.ptr + pos_, word, n) != 0) return false;
-        for (u32 i = 0; i < n; i++) advance();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) advance();
         return true;
     }
 
@@ -463,9 +465,10 @@ u32 JsonDocument::member(u32 object, Str key) const {
     if (object == kJsonNoNode || object >= nodes.len) return kJsonNoNode;
     const JsonNode& parent = nodes[object];
     if (parent.kind != JsonKind::Object) return kJsonNoNode;
-    for (u32 child = parent.first_child; child != kJsonNoNode; child = nodes[child].next_sibling) {
-        const JsonNode& node = nodes[child];
-        if (node.key.eq(key)) return child;
+    for (auto child = range_int{parent.first_child}; child != kJsonNoNode;
+         child = range_int{nodes[child.index()].next_sibling}) {
+        const JsonNode& node = nodes[child.to<unsigned>()];
+        if (node.key.eq(key)) return child.to<unsigned>();
     }
     return kJsonNoNode;
 }

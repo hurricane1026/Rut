@@ -1,6 +1,7 @@
 #include "fixture_private_directory_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -136,7 +137,9 @@ bool PrivateDirectoryLease::next_name(bool creation, std::string& name, Diagnost
     else {
         std::array<unsigned char, 16> random{};
         std::size_t offset = 0;
-        for (unsigned call = 0; call < kAttempts && offset != random.size(); ++call) {
+        for (::safecpp::range_int<0, __int128_t{kAttempts} + 1> call;
+             call < kAttempts && offset != random.size();
+             ++call) {
             std::size_t remaining = 0;
             if (sub_overflow(random.size(), offset, &remaining))
                 return reject(diagnostic, FailurePhase::Random, EOVERFLOW);
@@ -180,7 +183,8 @@ bool PrivateDirectoryLease::create_impl(const HooksForTesting* hooks, Diagnostic
     if (!read_pair(parent_fd_, AT_FDCWD, kParent, held_parent, named_parent, parent_error) ||
         held_parent.st_dev != named_parent.st_dev || held_parent.st_ino != named_parent.st_ino)
         return reject(diagnostic, FailurePhase::Parent, parent_error == 0 ? ESTALE : parent_error);
-    for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
+    for (::safecpp::range_int<0, __int128_t{kAttempts} + 1> attempt; attempt < kAttempts;
+         ++attempt) {
         if (!next_name(true, receipt_->original_basename, diagnostic)) return false;
         current_basename_ = receipt_->original_basename;
         receipt_->path = std::string(kParent) + "/" + receipt_->original_basename;
@@ -262,7 +266,8 @@ bool PrivateDirectoryLease::settle(Diagnostic& diagnostic) {
         std::string candidate;
         candidate.reserve(64);
         bool renamed = false;
-        for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
+        for (::safecpp::range_int<0, __int128_t{kAttempts} + 1> attempt; attempt < kAttempts;
+             ++attempt) {
             if (!next_name(false, candidate, diagnostic)) return false;
             receipt_->last_candidate = candidate;
             if (rename_noreplace(parent_fd_, current_basename_.c_str(), candidate.c_str()) == 0) {

@@ -689,24 +689,24 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         const i64 len = range_int{old_len}.value();
         if (!reanchor_str_within(old_base, len, new_base, len, &req_path_override))
             req_header_override_overflow = true;
-        for (i64 i = 0; i < range_int{req_header_override_count}.value(); i++) {
+        for (::safecpp::range_int<0> i; i < range_int{req_header_override_count}.value(); ++i) {
             if (!reanchor_header_pair(old_base,
                                       len,
                                       new_base,
-                                      &req_header_overrides[i].name,
-                                      &req_header_overrides[i].value))
+                                      &req_header_overrides[i.index()].name,
+                                      &req_header_overrides[i.index()].value))
                 req_header_override_overflow = true;
         }
     }
 
     void reanchor_response_mutations(const u8* old_base, u32 old_len, const u8* new_base) {
         const i64 len = range_int{old_len}.value();
-        for (i64 i = 0; i < range_int{resp_header_mutation_count}.value(); i++) {
+        for (::safecpp::range_int<0> i; i < range_int{resp_header_mutation_count}.value(); ++i) {
             if (!reanchor_header_pair(old_base,
                                       len,
                                       new_base,
-                                      &resp_header_mutations[i].name,
-                                      &resp_header_mutations[i].value))
+                                      &resp_header_mutations[i.index()].name,
+                                      &resp_header_mutations[i.index()].value))
                 resp_header_mutation_overflow = true;
         }
     }
@@ -747,8 +747,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
             const auto& current = resp_header_mutations[index];
             if (current.mode == RespHeaderMutationMode::Remove) return false;
             const auto next = range_int(index) + range_int<1, 2>{};
-            for (u32 later_index = next.to<u32>(); later_index < count; later_index++) {
-                const auto& later = resp_header_mutations[later_index];
+            for (auto later_index =
+                     ::rut::checked_loop_start<UINT32_MAX + 1LL>(next.to<unsigned>());
+                 later_index < count;
+                 ++later_index) {
+                const auto& later = resp_header_mutations[later_index.index()];
                 if (later.mode != RespHeaderMutationMode::Add &&
                     http_header_name_eq_ci(current.name.ptr,
                                            current.name.len.value(),
@@ -761,9 +764,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
 
         const auto* source_chars = reinterpret_cast<const char*>(source);
         u32 remaining = response_header_buf.capacity_u32();
-        for (u8 i = 0; i < count; i++) {
-            if (!survives_folding(i)) continue;
-            const auto& value = resp_header_mutations[i].value;
+        for (::safecpp::range_int<0, 256> i; i < count; ++i) {
+            if (!survives_folding(i.to<unsigned char>())) continue;
+            const auto& value = resp_header_mutations[i.index()].value;
             if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
             // Both operands fit in u32. Their i64 difference fits in u32 only
             // when this value fits in the remaining space.
@@ -774,9 +777,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         }
 
         response_header_buf.reset();
-        for (u8 i = 0; i < count; i++) {
-            if (!survives_folding(i)) continue;
-            auto& value = resp_header_mutations[i].value;
+        for (::safecpp::range_int<0, 256> i; i < count; ++i) {
+            if (!survives_folding(i.to<unsigned char>())) continue;
+            auto& value = resp_header_mutations[i.index()].value;
             if (!byte_span_within(source_chars, source_len, value.ptr, value.len.value())) continue;
             const auto offset = range_int(response_header_buf.len());
             const auto* ptr = reinterpret_cast<const u8*>(value.ptr);
@@ -1984,8 +1987,8 @@ struct RUT_POOLED_OBJECT ConnectionBase {
                 if (kTarget.len.value() > range_constant<kAccessLogCompleteTargetMax>().value()) {
                     access_log_target_snapshot.target_state = AccessLogTargetState::OverLimit;
                 } else {
-                    for (i64 i = 0; i < kTarget.len.value(); i++)
-                        access_log_target_snapshot.path[i] = kTarget.ptr[i];
+                    for (::safecpp::range_int<0> i; i < kTarget.len.value(); ++i)
+                        access_log_target_snapshot.path[i.index()] = kTarget.ptr[i.index()];
                     access_log_target_snapshot.target_state = AccessLogTargetState::Complete;
                 }
             }

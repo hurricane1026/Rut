@@ -7,6 +7,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/tls_iouring.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <openssl/ssl.h>
@@ -395,8 +396,8 @@ bool h1_tls_connect(Loop* loop, Connection& owner, const void* addr, u32 addr_le
     state->tls_spec = upstream.tls;
     if (owner.is_health_probe && upstream.hc_https_sni_len) {
         const auto sni_end = range_int{upstream.hc_https_sni_len} + range_constant<1>();
-        for (i64 i = 0; i < sni_end.value(); ++i)
-            state->tls_spec.server_name[i] = upstream.hc_https_sni[i];
+        for (::safecpp::range_int<0> i; i < sni_end.value(); ++i)
+            state->tls_spec.server_name[i.index()] = upstream.hc_https_sni[i.index()];
     }
     if (!init_tls_client_context(state->context, state->tls_spec, false)) {
         state_lease.release(loop->pool);

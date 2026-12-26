@@ -1,5 +1,6 @@
 #include "rut/runtime/response_read_timer.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/types.h"
 #include "rut/runtime/io_event.h"
 #include "rut/runtime/io_timespec.h"
@@ -57,21 +58,26 @@ static_assert(timer_rearm_contract(), "Response timer violates rearm interval co
     constexpr u32 generations[] = {0, 1, 2, kResponseReadTimerGenerationMask};
     constexpr unsigned target = 1, cancel = 2;
     for (const auto phase : phases) {
-        for (unsigned owners = 0; owners <= (target | cancel); ++owners) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> owners; owners <= (target | cancel);
+             ++owners) {
             for (const auto owner_generation : generations) {
                 for (const auto generation : generations) {
-                    for (unsigned arriving = target; arriving <= cancel; ++arriving) {
+                    for (auto arriving = ::rut::checked_loop_start<UINT32_MAX + 1LL>(target);
+                         arriving <= cancel;
+                         ++arriving) {
                         const bool live =
                             phase == CancelPending || (phase == Armed && owners == target);
                         const bool accepts = live && generation != 0 &&
                                              generation == owner_generation &&
-                                             (owners & arriving) != 0;
-                        const unsigned remaining = accepts ? owners & ~arriving : owners;
+                                             (owners.to<unsigned>() & arriving.to<unsigned>()) != 0;
+                        const unsigned remaining =
+                            accepts ? owners.to<unsigned>() & ~arriving.to<unsigned>()
+                                    : owners.to<unsigned>();
                         const auto expected = !accepts    ? TimerCompletion::Rejected
                                               : remaining ? TimerCompletion::Pending
                                                           : TimerCompletion::Drained;
-                        bool target_owned = owners & target;
-                        bool cancel_owned = owners & cancel;
+                        bool target_owned = owners.to<unsigned>() & target;
+                        bool cancel_owned = owners.to<unsigned>() & cancel;
                         const u32 tag =
                             generation | (arriving == cancel ? kResponseReadTimerCancelBit : 0);
                         const auto result = consume_response_read_timer_owner(
@@ -99,23 +105,24 @@ static_assert(timer_ownership_conserved(),
         kGeneration,
         (range_constant<kGeneration>() + range_constant<(1u << 16u)>())
             .to<decltype(IoEvent::non_upstream_generation)>()};
-    for (unsigned prior = 0; prior < 4; ++prior) {
-        for (unsigned kind = 1; kind <= 2; ++kind) {
+    for (::safecpp::range_int<0, 5> prior; prior < 4; ++prior) {
+        for (::safecpp::range_int<1, 4> kind; kind <= 2; ++kind) {
             for (const u32 kId : kIncoming) {
-                for (unsigned flags = 0; flags < 4; ++flags) {
-                    const bool kOwnerValid = (flags & 1u) != 0;
-                    const bool kCleanPayload = (flags & 2u) == 0;
+                for (::safecpp::range_int<0, 5> flags; flags < 4; ++flags) {
+                    const bool kOwnerValid = (flags.to<unsigned>() & 1u) != 0;
+                    const bool kCleanPayload = (flags.to<unsigned>() & 2u) == 0;
                     IoEvent event{};
                     event.type = IoEventType::ResponseReadTimer;
                     event.non_upstream_generation =
                         kId | (kind == 2 ? kResponseReadTimerCancelBit : 0);
                     event.result = kind == 2 ? 0 : -ETIME;
                     event.more = !kCleanPayload;
-                    ResponseReadTimerBatch batch{bool(prior & 1u), bool(prior & 2u)};
-                    const bool kExpected =
-                        (prior & kind) == 0 && kOwnerValid && kId == kGeneration && kCleanPayload;
+                    ResponseReadTimerBatch batch{bool(prior.to<unsigned>() & 1u),
+                                                 bool(prior.to<unsigned>() & 2u)};
+                    const bool kExpected = (prior.to<unsigned>() & kind.to<unsigned>()) == 0 &&
+                                           kOwnerValid && kId == kGeneration && kCleanPayload;
                     if (batch.observe(event, kOwnerValid, kGeneration) != kExpected) return false;
-                    const unsigned kAfter = prior | kind;
+                    const unsigned kAfter = prior.to<unsigned>() | kind.to<unsigned>();
                     if (batch.target_seen != bool(kAfter & 1u) ||
                         batch.cancel_seen != bool(kAfter & 2u))
                         return false;
@@ -134,9 +141,9 @@ static_assert(timer_batch_observation_contract(),
 [[nodiscard]] consteval bool timer_timespec_contract() {
     constexpr u32 kBases[] = {0, 1000, UINT32_MAX - 999};
     for (const u32 kBase : kBases) {
-        for (u32 fraction = 0; fraction < 1000; ++fraction) {
+        for (const auto fraction : ::safecpp::checked_index_range<1000>::constant<1000>()) {
             u32 ms = 0;
-            if (!(range_int(kBase) + range_int(fraction)).to(&ms)) return false;
+            if (!(range_int(kBase) + range_int(fraction.to<unsigned>())).to(&ms)) return false;
             const auto kTime = io_timespec_from_ms(ms);
             i64 whole_nanos = 0;
             i64 total_nanos = 0;

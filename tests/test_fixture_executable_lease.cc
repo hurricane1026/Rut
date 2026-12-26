@@ -1,5 +1,6 @@
 #include "../testing/test_buffer.h"
 #include "fixture_executable_lease.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -321,7 +322,7 @@ bool argument_and_policy_rejection_test() {
                  "initial identity mismatch inherited ambient errno") &&
            okay;
     if (geteuid() == 0) {
-        if (fchownat(directory.descriptor, "program", 1, static_cast<gid_t>(-1), 0) != 0)
+        if (fchownat(directory.descriptor, "program", 1, ~gid_t{0}, 0) != 0)
             return check(false, "root wrong-owner setup");
         executable::ExecutableLease lease;
         executable::Diagnostic diagnostic;
@@ -333,15 +334,14 @@ bool argument_and_policy_rejection_test() {
     std::array<gid_t, 32> groups{};
     const int group_count = getgroups(static_cast<int>(groups.size()), groups.data());
     gid_t alternate_group = getegid();
-    for (int index = 0; index < group_count; ++index)
-        if (groups[static_cast<std::size_t>(index)] != getegid()) {
-            alternate_group = groups[static_cast<std::size_t>(index)];
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> index; index < group_count; ++index)
+        if (groups[::rut::test::checked_test_integer<std::size_t>(index.to<int>())] != getegid()) {
+            alternate_group =
+                groups[::rut::test::checked_test_integer<std::size_t>(index.to<int>())];
             break;
         }
     if (alternate_group != getegid() && directory.executable("alternate-gid", 0700) &&
-        fchownat(
-            directory.descriptor, "alternate-gid", static_cast<uid_t>(-1), alternate_group, 0) ==
-            0) {
+        fchownat(directory.descriptor, "alternate-gid", ~uid_t{0}, alternate_group, 0) == 0) {
         executable::ExecutableLease lease;
         executable::Diagnostic diagnostic;
         const bool accepted = executable::ExecutableLease::create(
@@ -735,12 +735,13 @@ bool uncertain_close_case(unsigned fail_call, int failure) {
     const std::array<const executable::CloseOutcome*, 3> outcomes = {
         &evidence->observation, &evidence->authority_one, &evidence->authority_two};
     bool outcomes_exact = true;
-    for (std::size_t index = 0; index < outcomes.size(); ++index)
-        outcomes_exact =
-            outcomes_exact && outcomes[index]->attempts == 1u &&
-            (rut::test::checked_test_sum<size_t>(index, 1u) == fail_call
-                 ? (!outcomes[index]->succeeded && outcomes[index]->error_number == failure)
-                 : (outcomes[index]->succeeded && outcomes[index]->error_number == 0));
+    for (::safecpp::range_int<0> index; index < outcomes.size(); ++index)
+        outcomes_exact = outcomes_exact && outcomes[index.index()]->attempts == 1u &&
+                         (rut::test::checked_test_sum<size_t>(index.to_u64(), 1u) == fail_call
+                              ? (!outcomes[index.index()]->succeeded &&
+                                 outcomes[index.index()]->error_number == failure)
+                              : (outcomes[index.index()]->succeeded &&
+                                 outcomes[index.index()]->error_number == 0));
     return check(!closed && !lease.active() &&
                      diagnostic.phase == executable::FailurePhase::Close &&
                      diagnostic.error_number == failure && injection.calls == 3u,
@@ -928,12 +929,12 @@ bool destructor_single_replacement_test(std::size_t slot_index) {
         evidence = lease.cleanup_state();
     }
     bool majority_closed = evidence->custody_validation.succeeded;
-    for (std::size_t index = 0; index < 3u; ++index) {
-        const auto& outcome = close_outcome(*evidence, index);
+    for (const auto index : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto& outcome = close_outcome(*evidence, index.to_u64());
         majority_closed =
             majority_closed &&
-            (index == slot_index ? (!outcome.attempted && outcome.error_number == EXDEV)
-                                 : (outcome.attempted && outcome.succeeded));
+            (index.to_u64() == slot_index ? (!outcome.attempted && outcome.error_number == EXDEV)
+                                          : (outcome.attempted && outcome.succeeded));
     }
     const bool foreign_preserved = fcntl(foreign_slot, F_GETFD) >= 0 &&
                                    fcntl(foreign_saved, F_GETFD) >= 0 &&
@@ -1103,10 +1104,10 @@ int main() {
     okay = metadata_and_link_test() && okay;
     okay = uncertain_close_test() && okay;
     okay = destructor_close_uncertainty_test() && okay;
-    for (std::size_t slot = 0u; slot < 3u; ++slot) {
-        okay = slot_mutation_test(slot, SlotMutation::DifferentInode) && okay;
-        okay = slot_mutation_test(slot, SlotMutation::SameInodeNewOfd) && okay;
-        okay = slot_mutation_test(slot, SlotMutation::ClearCloexec) && okay;
+    for (::safecpp::range_int<0, 4> slot; slot < 3u; ++slot) {
+        okay = slot_mutation_test(slot.to_u64(), SlotMutation::DifferentInode) && okay;
+        okay = slot_mutation_test(slot.to_u64(), SlotMutation::SameInodeNewOfd) && okay;
+        okay = slot_mutation_test(slot.to_u64(), SlotMutation::ClearCloexec) && okay;
     }
     okay = canonical_destructor_test() && okay;
     okay = destructor_single_replacement_test(0u) && okay;

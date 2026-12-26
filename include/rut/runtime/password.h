@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -18,9 +19,9 @@ inline bool password_record_valid(Str record) {
         !Str{record.ptr, kPrefix.len.value()}.eq(kPrefix) ||
         record.ptr[range_int{kPrefix.len.value()}.template to<i64>() + 32] != '$')
         return false;
-    for (i64 i = kPrefix.len.value(); i < record.len.value(); ++i) {
+    for (auto i = ::rut::checked_loop_start(kPrefix.len.value()); i < record.len.value(); ++i) {
         if (i == kPrefix.len.value() + 32) continue;
-        const char c = record.ptr[i];
+        const char c = record.ptr[i.index()];
         if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
     }
     return true;
@@ -29,8 +30,8 @@ inline bool password_header_policy_valid(Str header, Str record, u32 timeout_ms)
     if (!header.ptr || header.len.value() == 0 || header.len.value() > 128 || timeout_ms == 0 ||
         timeout_ms > 60000 || !password_record_valid(record))
         return false;
-    for (i64 i = 0; i < header.len.value(); ++i)
-        if (!is_http_tchar(byte_value(header.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < header.len.value(); ++i)
+        if (!is_http_tchar(byte_value(header.ptr[i.index()]))) return false;
     return true;
 }
 

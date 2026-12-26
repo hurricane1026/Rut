@@ -17,7 +17,9 @@ template <typename Pool>
     if (conn.slice_sends.request_pending() || conn.tls_borrows_slice(conn.recv_slice)) return false;
     const i64 used = conn.recv_buf.len();
     constexpr i64 kCapacity = SlicePool::kBulkSliceSize;
-    if (minimum > kCapacity || used > kCapacity - minimum) return false;
+    i64 required;
+    if (minimum > kCapacity || add_overflow(used, minimum, &required) || required > kCapacity)
+        return false;
     SliceLease storage = pool.alloc_bulk_lease();
     if (!storage) return false;
     if (used)

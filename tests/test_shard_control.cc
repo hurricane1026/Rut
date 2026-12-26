@@ -5,6 +5,7 @@
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #ifdef __linux__
 #include "rut/runtime/iouring_event_loop.h"
 #endif
@@ -288,13 +289,15 @@ TEST_F(RealLoopF, rate_limit_key_length_boundaries_are_atomic) {
     const u8 before_count = cfg.routes[0].rate_limit.rules[0].key.count;
     const char exact_name[] = "abcdefghijklmnopqrstuvwxyz123456";
     REQUIRE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, 32));
-    CHECK_EQ(cfg.routes[0].rate_limit.rules[0].key.count, before_count + 1);
+    CHECK_EQ(cfg.routes[0].rate_limit.rules[0].key.count,
+             ::rut::test::checked_test_sum<int>(before_count, 1));
     CHECK_NE(cfg.routes[0].rate_limit_ids[0], 0u);
     const auto saved = cfg.routes[0].rate_limit;
     const auto rules_equal = [&]() {
         if (cfg.routes[0].rate_limit.count != saved.count) return false;
-        for (u32 i = 0; i < saved.count; ++i)
-            if (!rate_limit_rule_identity_equal(cfg.routes[0].rate_limit.rules[i], saved.rules[i]))
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < saved.count; ++i)
+            if (!rate_limit_rule_identity_equal(cfg.routes[0].rate_limit.rules[i.index()],
+                                                saved.rules[i.index()]))
                 return false;
         return true;
     };
@@ -308,13 +311,14 @@ TEST_F(RealLoopF, rate_limit_key_length_boundaries_are_atomic) {
     for (const i64 invalid : invalid_lengths) {
         CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Header, exact_name, invalid));
         CHECK(rules_equal());
-        for (u32 i = 0; i < kMaxRateLimitRules; ++i)
-            CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+        for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules;
+             ++i)
+            CHECK_EQ(cfg.routes[0].rate_limit_ids[i.index()], before_rules[i.index()]);
     }
     CHECK_FALSE(cfg.add_route_rate_limit_key(0, RateLimitKeyKind::Ip, exact_name, 1));
     CHECK(rules_equal());
-    for (u32 i = 0; i < kMaxRateLimitRules; ++i)
-        CHECK_EQ(cfg.routes[0].rate_limit_ids[i], before_rules[i]);
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        CHECK_EQ(cfg.routes[0].rate_limit_ids[i.index()], before_rules[i.index()]);
     RouteConfig same{};
     REQUIRE(same.add_static("/keys", kRouteMethodGet, 204));
     REQUIRE(same.add_route_rate_limit_rule(0, 3, 60, RateLimitScope::Shard, 4));
@@ -843,7 +847,7 @@ TEST(shard_control, shard_reload_config) {
 
     // Give the shard thread time to process the command.
     // Poll until active_config is updated or timeout after ~100ms.
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         const RouteConfig* cur = shard.active_config.config_ptr();
         if (cur == cfg) break;
         usleep(1000);
@@ -877,7 +881,7 @@ TEST(shard_control, shard_swap_jit) {
     shard.swap_jit(&fake_jit);
 
     // Poll until jit_code is updated.
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         OpaqueJitCode* cur = shard.jit_code;
         if (cur == &fake_jit) break;
         usleep(1000);
@@ -1477,18 +1481,20 @@ TEST_F(EpochLoopF, concurrent_requests) {
 
 TEST_F(EpochLoopF, monotonic_under_load) {
     // 5 full request cycles → epoch = 10.
-    for (u32 i = 0; i < 5; i++) {
-        auto fake_fd = test::checked_test_sum<int>(100, i);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        auto fake_fd = test::checked_test_sum<int>(100, i.to<unsigned>());
         self.loop.inject_and_dispatch(make_ev(0, IoEventType::Accept, fake_fd));
         auto* c = self.loop.find_fd(fake_fd);
         REQUIRE(c != nullptr);
 
         REQUIRE(self.dispatch_complete_request(*c));
-        CHECK_EQ(self.ep.epoch, test::checked_test_sum(test::checked_test_product(i, 2), 1));
+        CHECK_EQ(self.ep.epoch,
+                 test::checked_test_sum(test::checked_test_product(i.to<unsigned>(), 2), 1));
 
         self.loop.inject_and_dispatch(
             make_ev(c->id, IoEventType::Send, static_cast<i32>(c->send_buf.len())));
-        CHECK_EQ(self.ep.epoch, test::checked_test_sum(test::checked_test_product(i, 2), 2));
+        CHECK_EQ(self.ep.epoch,
+                 test::checked_test_sum(test::checked_test_product(i.to<unsigned>(), 2), 2));
     }
     CHECK_EQ(self.ep.epoch, 10u);
 }
@@ -1688,7 +1694,7 @@ TEST(shard_control, real_shard_simultaneous_config_and_jit) {
     shard.swap_jit(&fake_jit);
 
     // Poll until both applied (up to 2s).
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         const RouteConfig* cur_cfg = shard.active_config.config_ptr();
         OpaqueJitCode* cur_jit = shard.jit_code;
         if (cur_cfg == cfg && cur_jit == &fake_jit) break;
@@ -1754,7 +1760,7 @@ TEST(shard_capture, enable_after_spawn_via_control_block) {
     REQUIRE(ring != nullptr);
     // Connect a dummy client to wake epoll_wait so poll_command() runs.
     i32 dummy = connect_to(port);
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         if (shard.loop->capture_ring == ring) break;
         usleep(1000);
     }
@@ -1779,14 +1785,14 @@ TEST(shard_capture, disable_after_spawn_via_control_block) {
     REQUIRE(ring != nullptr);
     // Dummy connection to wake epoll_wait for poll_command.
     i32 dummy = connect_to(port);
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         if (shard.loop->capture_ring == ring) break;
         usleep(1000);
     }
     shard.disable_capture();
     // Another dummy to wake for disable poll_command.
     i32 dummy2 = connect_to(port);
-    for (u32 i = 0; i < 2000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>()) {
         if (shard.loop->capture_ring == nullptr) break;
         usleep(1000);
     }
@@ -1901,15 +1907,16 @@ void es256_reload_cancels_retired_refresh(rut::test::TestCase* _tc) {
     REQUIRE(old_key.init());
     REQUIRE(new_key.init());
     char configuration[4096];
-    const int size = snprintf(configuration,
-                              sizeof(configuration),
-                              "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
-                              "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
-                              "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":60}}",
-                              test::format_precision(old_key.policy.len.value() - 1),
-                              old_key.policy.ptr,
-                              get_port(listener.fd),
-                              RUT_TESTDATA_DIR "/localhost_cert.pem");
+    const int size = snprintf(
+        configuration,
+        sizeof(configuration),
+        "%.*s,\"remoteJwks\":{\"address\":\"127.0.0.1\",\"port\":%u,"
+        "\"serverName\":\"localhost\",\"ca\":\"%s\",\"path\":\"/keys\","
+        "\"refreshSeconds\":1,\"maxAgeSeconds\":2,\"timeoutSeconds\":60}}",
+        test::format_precision(::rut::test::checked_test_difference(old_key.policy.len.value(), 1)),
+        old_key.policy.ptr,
+        get_port(listener.fd),
+        RUT_TESTDATA_DIR "/localhost_cert.pem");
     REQUIRE(size > 0 && static_cast<u32>(size) < sizeof(configuration));
     const Str remote{configuration, static_cast<u32>(size)};
     Es256Policies old_owner, new_owner;

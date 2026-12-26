@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/ebpf_handoff.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -155,14 +156,14 @@ void* write_response(void* argument) {
     if (writer.delay) usleep(writer.delay);
     constexpr char kSuccessor[] = "next-response-1234";
     u8 block[65536 + sizeof(kSuccessor) - 1];
-    for (u32 offset = writer.prequeue; offset < writer.size;) {
-        const auto left = range_int{writer.size} - range_int{offset};
+    for (auto offset = range_int{writer.prequeue}; offset < writer.size;) {
+        const auto left = range_int{writer.size} - offset;
         const auto count = left.min(range_int{writer.chunk_bytes});
         checked_index_range<65536> slots;
         if (count == 0 || !decltype(slots)::try_make(count.value(), &slots)) return nullptr;
         for (const auto slot : slots) {
-            slot.at(block) = payload(offset);
-            if (!try_add_to(&offset, 1u)) return nullptr;
+            slot.at(block) = payload(offset.to<unsigned>());
+            if (!offset.try_set((offset + range_constant<1>()).value())) return nullptr;
         }
         auto send_size = slots.size().index();
         if (writer.coalesced_tail && offset == writer.size) {
@@ -195,8 +196,8 @@ void* read_response(void* argument) {
     if (kHeaderSize > sizeof(block) || !read_exact(reader.fd, block, kHeaderSize) ||
         memcmp(block, reader.header, kHeaderSize) != 0)
         return nullptr;
-    for (u32 offset = 0; offset < reader.size;) {
-        const auto left = range_int{reader.size} - range_int{offset};
+    for (range_int<0, __int128_t{UINT32_MAX} + 1> offset; offset < reader.size;) {
+        const auto left = range_int{reader.size} - offset;
         const auto count = left.min(range_int{reader.chunk_bytes});
         checked_index_range<sizeof(block)> capacity;
         if (count == 0 || !decltype(capacity)::try_make(count.value(), &capacity)) return nullptr;
@@ -207,11 +208,11 @@ void* read_response(void* argument) {
             received.size().value() > capacity.size().value())
             return nullptr;
         for (const auto slot : received) {
-            if (slot.at(block) != payload(offset)) {
-                fprintf(stderr, "response mismatch at %u\n", offset);
+            if (slot.at(block) != payload(offset.to<unsigned>())) {
+                fprintf(stderr, "response mismatch at %u\n", offset.to<unsigned>());
                 return nullptr;
             }
-            if (!try_add_to(&offset, 1u)) return nullptr;
+            if (!offset.try_set((offset + range_constant<1>()).value())) return nullptr;
         }
     }
     reader.ok = true;
@@ -312,15 +313,15 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
     static u64 cookies[kMaxCapacity + 3u]{};
     i64 iterations = 0;
     if (kCapacity > kMaxCapacity || add_overflow(kCapacity, 3u, &iterations)) return false;
-    for (i64 i = 0; i < iterations; ++i) {
+    for (::safecpp::range_int<0> i; i < iterations; ++i) {
         Connection source, target;
         u64 target_cookie = 0;
         decltype(ebpf::HandoffNotification::generation) generation = 0;
-        if (add_overflow(i, 1u, &generation)) return false;
+        if (add_overflow(i.value(), 1u, &generation)) return false;
         if (!source.open() || !target.open() ||
             !kernel.enroll(
-                source.relay, target.relay, &cookies[i], &target_cookie, 7, generation) ||
-            kernel.commit(cookies[i], 0, 1) != EbpfHandoffKernel::Result::Committed)
+                source.relay, target.relay, &cookies[i.index()], &target_cookie, 7, generation) ||
+            kernel.commit(cookies[i.index()], 0, 1) != EbpfHandoffKernel::Result::Committed)
             return false;
         // A packet crossing the body end passes intact to userspace and emits
         // a terminal event. Receiving it proves the verdict helper has returned.
@@ -329,19 +330,19 @@ bool notification_selftest(EbpfHandoffKernel& kernel) {
             memcmp(received, "ab", 2) != 0)
             return false;
         ebpf::HandoffState state{};
-        if (!kernel.inspect(cookies[i], state) || ebpf::handoff_budget(state.control) ||
-            state.tail_body != 1 || (state.failed != 0) != (i >= kCapacity))
+        if (!kernel.inspect(cookies[i.index()], state) || ebpf::handoff_budget(state.control) ||
+            state.tail_body != 1 || (state.failed != 0) != (i.value() >= kCapacity))
             return false;
-        if (i < kCapacity && (!send_all(source.client, "c", 1) ||
-                              !read_exact(source.relay, received, 1) || received[0] != 'c'))
+        if (i.value() < kCapacity && (!send_all(source.client, "c", 1) ||
+                                      !read_exact(source.relay, received, 1) || received[0] != 'c'))
             return false;
-        if (!kernel.retire(cookies[i], target_cookie)) return false;
+        if (!kernel.retire(cookies[i.index()], target_cookie)) return false;
     }
     ebpf::HandoffNotification event{};
-    for (i64 i = 0; i < kCapacity; ++i) {
+    for (::safecpp::range_int<0> i; i < kCapacity; ++i) {
         decltype(ebpf::HandoffNotification::generation) generation = 0;
-        if (add_overflow(i, 1u, &generation) || !kernel.next_notification(event) ||
-            event.source_cookie != cookies[i] || event.connection_id != 7 ||
+        if (add_overflow(i.value(), 1u, &generation) || !kernel.next_notification(event) ||
+            event.source_cookie != cookies[i.index()] || event.connection_id != 7 ||
             event.generation != generation)
             return false;
     }
@@ -434,11 +435,15 @@ int main(int argc, char** argv) {
         if (!load_export(export_prefix,
                          "packet-verdict.bpf",
                          emitted.verdict,
-                         emitted.verdict_count * sizeof(ebpf::Instruction)) ||
+                         ::rut::range_int{emitted.verdict_count}
+                             .scaled_by<sizeof(ebpf::Instruction)>()
+                             .to_u64()) ||
             !load_export(export_prefix,
                          "handoff-commit.bpf",
                          emitted.commit,
-                         emitted.commit_count * sizeof(ebpf::Instruction))) {
+                         ::rut::range_int{emitted.commit_count}
+                             .scaled_by<sizeof(ebpf::Instruction)>()
+                             .to_u64())) {
             fprintf(stderr, "invalid handoff export files\n");
             return 2;
         }
@@ -577,25 +582,26 @@ int main(int argc, char** argv) {
                 ok = false;
                 break;
             }
-            for (ssize_t pending = kN; pending > 0;) {
-                const ssize_t kSent =
-                    splice(pipe.fds[0],
-                           nullptr,
-                           target.relay,
-                           nullptr,
-                           range_int(i64{pending}).max(range_int<0, 1>{}).to_u64(),
-                           SPLICE_F_MOVE);
+            range_int<0, kI64ExclusiveEnd> pending;
+            if (!pending.try_set(kN)) {
+                ok = false;
+                break;
+            }
+            for (; pending > 0;) {
+                const ssize_t kSent = splice(
+                    pipe.fds[0], nullptr, target.relay, nullptr, pending.to_u64(), SPLICE_F_MOVE);
                 if (kSent < 0 && errno == EINTR) continue;
                 if (kSent <= 0) {
                     ok = false;
                     break;
                 }
                 u32 sent;
+                range_int<1, kI64ExclusiveEnd> sent_amount;
                 decltype(size) remaining = 0;
-                if (kSent > pending || !range_int(i64{kSent}).to(&sent) ||
-                    sub_overflow(size, copied, &remaining) || sent > remaining ||
-                    !try_subtract_from(&pending, kSent) || !try_add_to(&copied, sent) ||
-                    !try_add_to(&spliced, sent)) {
+                if (!sent_amount.try_set(kSent) || kSent > pending ||
+                    !range_int(i64{kSent}).to(&sent) || sub_overflow(size, copied, &remaining) ||
+                    sent > remaining || !pending.try_set((pending - sent_amount).value()) ||
+                    !try_add_to(&copied, sent) || !try_add_to(&spliced, sent)) {
                     ok = false;
                     break;
                 }
@@ -675,11 +681,12 @@ int main(int argc, char** argv) {
             usleep(100);
         }
         if (sub_overflow(now_ns(), kBarrierStart, &barrier_ns)) ok = false;
-        for (u32 left = state.tail_body; ok && left;) {
-            const u32 kCount = left < sizeof(buffer) ? left : sizeof(buffer);
+        for (auto left = range_int{state.tail_body}; ok && left != 0;) {
+            const unsigned kCount = left < sizeof(buffer) ? left.to<unsigned>() : sizeof(buffer);
             if (!read_exact(source.relay, buffer, kCount) ||
                 !send_all(target.relay, buffer, kCount) || !try_add_to(&copied, kCount) ||
-                !try_subtract_from(&redirected, kCount) || !try_subtract_from(&left, kCount)) {
+                !try_subtract_from(&redirected, kCount) ||
+                !left.try_set((left - range_int{kCount}).value())) {
                 ok = false;
                 break;
             }

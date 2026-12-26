@@ -1,5 +1,6 @@
 #include "../testing/posix.h"
 #include "../testing/test.h"
+#include "safecpp/checked_index_range.h"
 // Standalone #358 Stage 2a1 protocol self-check.
 //
 // This test intentionally has no Docker, sudo, namespace, IP socket, or shell
@@ -72,8 +73,8 @@ bool run_transport_tests(const Token& token, std::string& error) {
         bool wrote = true;
         if (fragment) {
             if (bytes_to_write > bytes.size()) wrote = false;
-            for (size_t i = 0; i < bytes_to_write && wrote; rut::test::add_test_count(i))
-                wrote = write(sockets[0], bytes.data() + i, 1) == 1;
+            for (::safecpp::range_int<0> i; i < bytes_to_write && wrote; ++i)
+                wrote = write(sockets[0], bytes.data() + i.to_u64(), 1) == 1;
         } else if (bytes_to_write != 0) {
             wrote = write(sockets[0], bytes.data(), bytes_to_write) ==
                     static_cast<ssize_t>(bytes_to_write);
@@ -286,7 +287,8 @@ int wrapper_main(const char* executable, const char* path, const char* token, co
             // wrapper_pid == getppid() == wrapper) before the wrapper is
             // scheduled to _exit, so the mutation silently did not happen.
             // getppid() changes only once the kernel has reparented us.
-            for (int waited_ms = 0; getppid() == wrapper; rut::test::add_test_count(waited_ms, 5)) {
+            for (::safecpp::range_int<0, INT32_MAX + 1LL> waited_ms; getppid() == wrapper;
+                 rut::test::add_test_count(waited_ms, 5)) {
                 if (waited_ms >= kHandshakeMs) _exit(126);
                 (void)poll(nullptr, 0, 5);
             }
@@ -400,7 +402,7 @@ bool run_ready_case(const std::string& executable, std::string& error, const cha
                      static_cast<u64>(std::chrono::steady_clock::now().time_since_epoch().count());
     for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
         const auto shift = rut::bounded_remainder<8>(i.to_u64()).scaled_by<8>();
-        const auto seed_byte = rut::bounded_remainder<256>(seed >> shift.value());
+        const auto seed_byte = rut::bounded_remainder<256>(rut::bounded_shift_right(seed, shift));
         const auto mixed = seed_byte + i.scaled_by<17>() + rut::range_constant<3>();
         token.bytes[i.index()] = rut::bounded_remainder<256>(mixed.to_u64()).to<rut::u8>();
     }

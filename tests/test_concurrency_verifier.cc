@@ -1,6 +1,7 @@
 #include "concurrency_reference.h"
 #include "rut/common/range_int.h"
 #include "rut/compiler/concurrency_verifier.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <stdio.h>
@@ -27,10 +28,11 @@ void replay(rut::test::TestCase* _tc, const Model& model, const Result& result) 
     REQUIRE(result.trace_count > 0);
     State state{};
     state.bits = model.initial_bits;
-    for (u32 a = 0; a < model.actor_count; ++a) state.locations[a] = model.actors[a].initial;
-    for (u32 i = 0; i < result.trace_count; ++i) {
-        const auto& trace = result.trace[i];
-        if (i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> a; a < model.actor_count; ++a)
+        state.locations[a.index()] = model.actors[a.index()].initial;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < result.trace_count; ++i) {
+        const auto& trace = result.trace[i.index()];
+        if (i.to<unsigned>()) {
             REQUIRE(trace.action < model.action_count);
             const auto& action = model.actions[trace.action];
             CHECK_EQ(state.locations[action.actor], action.from);
@@ -42,14 +44,14 @@ void replay(rut::test::TestCase* _tc, const Model& model, const Result& result) 
             CHECK_EQ(trace.action, kNoIndex);
         }
         CHECK_EQ(state.bits, trace.state.bits);
-        for (u32 a = 0; a < model.actor_count; ++a)
-            CHECK_EQ(state.locations[a], trace.state.locations[a]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> a; a < model.actor_count; ++a)
+            CHECK_EQ(state.locations[a.index()], trace.state.locations[a.index()]);
     }
     if (result.cycle_start != kNoIndex && !result.trace_truncated) {
         const auto& begin = result.trace[result.cycle_start].state;
         CHECK_EQ(state.bits, begin.bits);
-        for (u32 a = 0; a < model.actor_count; ++a)
-            CHECK_EQ(state.locations[a], begin.locations[a]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> a; a < model.actor_count; ++a)
+            CHECK_EQ(state.locations[a.index()], begin.locations[a.index()]);
         CHECK(result.trace_count > test::checked_test_sum(result.cycle_start, 1));
     }
 }
@@ -76,7 +78,8 @@ TEST(ConcurrencyVerifier, TimeoutBreaksMutualWait) {
     actions[2].fairness = 0;
     Model model{};
     model.actor_count = 3;
-    for (u32 a = 0; a < 3; ++a) model.actors[a] = {2, 0, 1};
+    for (const auto a : ::safecpp::checked_index_range<3>::constant<3>())
+        model.actors[a.index()] = {2, 0, 1};
     model.actions = actions;
     model.action_count = 3;
     model.weak_fairness = 1;
@@ -211,9 +214,10 @@ TEST(ConcurrencyVerifier, IndependentActorOrdersMergeWithoutLosingStates) {
     model.actor_count = kMaxActors;
     model.actions = actions;
     model.action_count = kMaxActors;
-    for (u8 actor = 0; actor < kMaxActors; ++actor) {
-        model.actors[actor] = {2, 0, 1};
-        actions[actor] = step(actor, 0, 1, 0, test::test_bit<u64>(actor));
+    for (::safecpp::range_int<0, __int128_t{kMaxActors} + 1> actor; actor < kMaxActors; ++actor) {
+        model.actors[actor.index()] = {2, 0, 1};
+        actions[actor.index()] = step(
+            actor.to<::safecpp::u8>(), 0, 1, 0, test::test_bit<u64>(actor.to<::safecpp::u8>()));
     }
     const auto result = check(model, {256, 1024});
     CHECK(result.ok);
@@ -228,7 +232,9 @@ TEST(ConcurrencyVerifier, LongCounterexampleTruncationDoesNotTurnFailureIntoSucc
     model.actors[0] = {152, 0, 151};
     model.actions = actions;
     model.action_count = 150;
-    for (u16 i = 0; i < 149; ++i) actions[i] = step(0, i, test::checked_test_sum<u16>(i, 1));
+    for (const auto i : ::safecpp::checked_index_range<149>::constant<149>())
+        actions[i.index()] =
+            step(0, i.to<::safecpp::u16>(), test::checked_test_sum<u16>(i.to<::safecpp::u16>(), 1));
     actions[149] = step(0, 149, 149);
     const auto result = check(model, {152, 152});
     CHECK_EQ(result.issue, Issue::Livelock);
@@ -238,18 +244,20 @@ TEST(ConcurrencyVerifier, LongCounterexampleTruncationDoesNotTurnFailureIntoSucc
 }
 
 TEST(ConcurrencyVerifier, AllSupportedWaitMasksHandleCloseCancelAndNextGeneration) {
-    for (u8 mask = 1; mask < 64; ++mask) {
+    for (::safecpp::range_int<1, 65> mask; mask < 64; ++mask) {
         WaitProtocolModel protocol{};
-        const bool built = build_wait_protocol_model(mask, protocol);
-        const u32 count = static_cast<u32>(__builtin_popcount(mask));
+        const bool built = build_wait_protocol_model(mask.to<unsigned char>(), protocol);
+        const unsigned count = ::rut::test::checked_test_integer<unsigned>(
+            __builtin_popcount(mask.to<unsigned char>()));
         CHECK_EQ(built, count <= 2);
         if (!built) continue;
         const auto result = check(protocol.model, {32768, 262144});
         CHECK(result.ok);
         CHECK(result.state_count > 10);
-        for (u8 next = 1; next < 64; ++next) {
-            if (__builtin_popcount(next) > 2) continue;
-            REQUIRE(build_wait_protocol_model(mask, next, protocol));
+        for (::safecpp::range_int<1, 65> next; next < 64; ++next) {
+            if (__builtin_popcount(next.to<unsigned char>()) > 2) continue;
+            REQUIRE(build_wait_protocol_model(
+                mask.to<unsigned char>(), next.to<unsigned char>(), protocol));
             CHECK(check(protocol.model, {32768, 262144}).ok);
         }
     }
@@ -299,16 +307,16 @@ TEST(ConcurrencyVerifier, PrematureReclaimIsRejectedBeforeSlotReuse) {
 }
 
 TEST(ConcurrencyVerifier, CancelTargetAndAcknowledgementCanArriveInEitherOrder) {
-    for (u32 target_first = 0; target_first < 2; ++target_first) {
+    for (const auto target_first : ::safecpp::checked_index_range<2>::constant<2>()) {
         WaitProtocolModel protocol{};
         REQUIRE(build_wait_protocol_model(3, protocol));
-        for (u32 op = 0; op < protocol.operation_count; ++op) {
-            if (target_first)
-                protocol.actions[protocol.cancel_ack_actions[op]].guard_clear |=
-                    test::test_bit<u64>(op);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> op; op < protocol.operation_count; ++op) {
+            if (target_first.to<unsigned>())
+                protocol.actions[protocol.cancel_ack_actions[op.index()]].guard_clear |=
+                    test::test_bit<u64>(op.to<unsigned>());
             else
-                protocol.actions[protocol.drain_actions[op]].guard_clear |=
-                    test::test_bit<u64>(test::checked_test_sum(20u, op));
+                protocol.actions[protocol.drain_actions[op.index()]].guard_clear |=
+                    test::test_bit<u64>(test::checked_test_sum(20u, op.to<unsigned>()));
         }
         CHECK(check(protocol.model).ok);
     }
@@ -534,11 +542,11 @@ TEST(ConcurrencyVerifier, SynchronizationReferenceCasesHaveExpectedVerdicts) {
                               Issue::None,
                               Issue::Deadlock,
                               Issue::UnsafeAction};
-    for (u32 i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(names) / sizeof(names[0]); ++i) {
         ReferenceCase fixture{};
-        REQUIRE(reference_case(names[i], fixture));
+        REQUIRE(reference_case(names[i.index()], fixture));
         const auto result = check(fixture.model);
-        CHECK_EQ(result.issue, expected[i]);
+        CHECK_EQ(result.issue, expected[i.index()]);
         if (!result.ok) replay(_tc, fixture.model, result);
     }
 }
@@ -553,15 +561,17 @@ TEST(ConcurrencyVerifier, WorkBudgetIncludesFailedCheckAndAcceptsFullUnsignedDom
     model.action_count = 2;
     model.invariants = &invariant;
     model.invariant_count = 1;
-    for (i64 budget = 0; budget <= 5; ++budget) {
+    for (::safecpp::range_int<0, 7> budget; budget <= 5; ++budget) {
         Limits limits{3, 2};
         range_int<0, 6> admitted;
-        REQUIRE(admitted.try_set(budget));
+        REQUIRE(admitted.try_set(budget.value()));
         limits.action_checks = admitted.to_u64();
         const auto result = check(model, limits);
         CHECK_EQ(result.ok, budget == 5);
         CHECK_EQ(result.issue, budget == 5 ? Issue::None : Issue::WorkLimit);
-        CHECK_EQ(result.work_count, budget == 5 ? 5u : admitted.to_u64() + 1);
+        CHECK_EQ(
+            result.work_count,
+            budget == 5 ? 5u : ::rut::test::checked_test_sum<unsigned long>(admitted.to_u64(), 1));
         if (!result.ok) replay(_tc, model, result);
     }
     const decltype(Limits::action_checks) large[] = {INT64_MAX, u64{1} << 63, UINT64_MAX};
@@ -639,13 +649,13 @@ TEST(ConcurrencyVerifier, CounterexampleBoundaryKeepsTerminalCountAndTruncation)
                                   (i + range_constant<1>()).to<decltype(Action::to)>());
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    for (i64 length = 127; length <= 128; ++length) {
+    for (::safecpp::range_int<127, 130> length; length <= 128; ++length) {
         Model model{};
         model.actor_count = 1;
         model.actors[0] = {130, 0, 129};
         model.actions = actions;
         range_int<127, 129> count;
-        REQUIRE(count.try_set(length));
+        REQUIRE(count.try_set(length.value()));
         model.action_count = count.to<decltype(model.action_count)>();
         const auto result = check(model, {130, 128, UINT64_MAX});
         CHECK_EQ(result.issue, Issue::Deadlock);

@@ -127,6 +127,19 @@ Add `--require-arithmetic-proofs` without a migration baseline to enforce the
 entire scanned scope, or repeat `--strict-arithmetic-proofs-in PATH` to enforce
 specific first-party files and directories during migration.
 
+Rut also enables `--require-checked-operands` with `--scan-all-arithmetic`.
+The plugin rejects built-in integer shifts, division and remainder, including
+compound assignments, when the right operand is not an integer constant
+expression. This rule applies to compiled application code, including template
+instantiations. Operators spelled in system headers and the SafeCpp primitives
+are outside this extra rule. The regular arithmetic audit still checks SafeCpp.
+
+Use `ModularBits::shift_left` and `shift_right` with a `range_int` distance
+inside the word width. For signed operands of the same type, use
+`try_signed_divide` or `try_signed_remainder`. Both leave the output unchanged
+on failure. Zero divisors fail. For the signed minimum and −1, division fails
+and remainder succeeds with zero.
+
 ### 3. TLA+ Formal Verification Tooling (`tla/`)
 - `acquire_tla2tools.py`: Pinned, SHA-256 verified, atomic downloader for `tla2tools.jar`.
 - `tlc_runner.py`: Reusable TLC model-checking runner and verdict classifier (`success`, `safety`, `liveness`, `error`).

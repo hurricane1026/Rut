@@ -1,6 +1,7 @@
 // Tests for the HTTP/2 framing layer (src/runtime/http2_frame.cc): frame
 // header parse/serialize, the client connection preface, and SETTINGS.
 
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/http2_frame.h"
 #include "test_buffer.h"
 
@@ -86,7 +87,8 @@ TEST(http2_preface, prefix_is_incomplete) {
 
 TEST(http2_preface, mismatch_is_error) {
     u8 bad[kClientPrefaceLen];
-    for (u32 i = 0; i < kClientPrefaceLen; i++) bad[i] = kClientPreface[i];
+    for (::safecpp::range_int<0, __int128_t{kClientPrefaceLen} + 1> i; i < kClientPrefaceLen; ++i)
+        bad[i.index()] = kClientPreface[i.index()];
     bad[0] = 'X';  // "XRI * HTTP/2.0..."
     CHECK(match_client_preface(bad, kClientPrefaceLen) == ParseStatus::Error);
     // An HTTP/1.1 request line must not be mistaken for the preface.
@@ -209,32 +211,33 @@ TEST(http2_settings, serialize_then_parse_nondefaults) {
 }
 
 TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
-    for (i64 mask = 0; mask < 64; ++mask) {
+    for (::safecpp::range_int<0, 65> mask; mask < 64; ++mask) {
         Http2Settings settings;
         settings.set_defaults();
-        if (mask & 1) settings.enable_connect_protocol = 1;
-        if (mask & 2) settings.header_table_size = kDefaultHeaderTableSize + 1;
-        if (mask & 4) settings.enable_push = 0;
-        if (mask & 8) {
+        if (mask.value() & 1) settings.enable_connect_protocol = 1;
+        if (mask.value() & 2) settings.header_table_size = kDefaultHeaderTableSize + 1;
+        if (mask.value() & 4) settings.enable_push = 0;
+        if (mask.value() & 8) {
             settings.has_max_concurrent_streams = true;
             settings.max_concurrent_streams = 73;
         }
-        if (mask & 16) settings.initial_window_size = kDefaultInitialWindowSize + 1;
-        if (mask & 32) settings.max_frame_size = 32768;
+        if (mask.value() & 16) settings.initial_window_size = kDefaultInitialWindowSize + 1;
+        if (mask.value() & 32) settings.max_frame_size = 32768;
         u8 output[54];
         __builtin_memset(output, 0xa5, sizeof(output));
         const auto size = write_settings_frame(output, settings);
         i64 entries = 0;
-        for (i64 bit = 0; bit < 6; ++bit)
-            if (mask & (test::test_bit<u64>(bit))) test::add_test_count(entries);
+        for (const auto bit : ::safecpp::checked_index_range<6>::constant<6>())
+            if (mask.value() & (test::test_bit<u64>(bit.value()))) test::add_test_count(entries);
         CHECK_EQ(size.value(),
                  test::checked_test_sum<i64>(kFrameHeaderSize,
                                              test::checked_test_product<i64>(6, entries)));
         Http2Settings parsed;
         parsed.set_defaults();
-        REQUIRE(parse_settings(output + kFrameHeaderSize,
-                               size.value() - kFrameHeaderSize,
-                               &parsed) == Http2Error::NoError);
+        REQUIRE(parse_settings(
+                    output + kFrameHeaderSize,
+                    ::rut::test::checked_test_difference<long>(size.value(), kFrameHeaderSize),
+                    &parsed) == Http2Error::NoError);
         CHECK_EQ(parsed.enable_connect_protocol, settings.enable_connect_protocol);
         CHECK_EQ(parsed.header_table_size, settings.header_table_size);
         CHECK_EQ(parsed.enable_push, settings.enable_push);
@@ -242,8 +245,8 @@ TEST(http2_settings, every_append_combination_preserves_length_and_canaries) {
         CHECK_EQ(parsed.max_concurrent_streams, settings.max_concurrent_streams);
         CHECK_EQ(parsed.initial_window_size, settings.initial_window_size);
         CHECK_EQ(parsed.max_frame_size, settings.max_frame_size);
-        for (i64 at = size.value(); at < sizeof(output); test::add_test_count(at))
-            CHECK_EQ(output[at], 0xa5u);
+        for (auto at = ::rut::checked_loop_start(size.value()); at < sizeof(output); ++at)
+            CHECK_EQ(output[at.index()], 0xa5u);
     }
 }
 

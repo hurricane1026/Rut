@@ -9,6 +9,7 @@
 #include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/timer_wheel.h"
+#include "safecpp/checked_index_range.h"
 
 // Bridge header: copy the RIR module's declarative content (upstreams
 // with addresses, response bodies, response header sets) into a
@@ -80,19 +81,19 @@ inline bool redirect_references_valid(const rir::Module& mod) {
     if (!redirect_policy_table_valid(mod.redirect_policies, mod.redirect_policy_count))
         return false;
     if (mod.func_count != 0 && mod.functions == nullptr) return false;
-    for (u32 fi = 0; fi < mod.func_count; fi++) {
-        const auto& fn = mod.functions[fi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < mod.func_count; ++fi) {
+        const auto& fn = mod.functions[fi.index()];
         if (fn.block_count != 0 && fn.blocks == nullptr) return false;
-        for (u32 bi = 0; bi < fn.block_count; bi++) {
-            const auto& block = fn.blocks[bi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+            const auto& block = fn.blocks[bi.index()];
             if (block.inst_count != 0 && block.insts == nullptr) return false;
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                const auto& inst = block.insts[ii];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii.index()];
                 if (inst.op != rir::Opcode::RetRedirect) continue;
                 const i64 id = inst.imm.i32_val;
                 if (inst.operand_count != 0 || id <= 0 ||
                     id > range_int{mod.redirect_policy_count}.value() ||
-                    !redirect_policy_spec_valid(mod.redirect_policies[id - 1]))
+                    !redirect_policy_spec_valid(mod.redirect_policies[::rut::one_based_index(id)]))
                     return false;
             }
         }
@@ -117,11 +118,11 @@ static_assert(HirModule::kMaxSets <= RouteConfig::kMaxSetInstances,
 
 inline bool rir_function_needs_req_body(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& block = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& block = fn.blocks[bi.index()];
         if (block.insts == nullptr) continue;
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            if (block.insts[ii].op == rir::Opcode::ReqBody) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            if (block.insts[ii.index()].op == rir::Opcode::ReqBody) return true;
         }
     }
     return false;
@@ -129,11 +130,11 @@ inline bool rir_function_needs_req_body(const rir::Function& fn) {
 
 inline bool rir_function_buffers_h2_forward_body(const rir::Function& fn, const rir::Module& mod) {
     if (fn.blocks == nullptr) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& block = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& block = fn.blocks[bi.index()];
         if (block.insts == nullptr) return false;
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if ((inst.op == rir::Opcode::ReqSetPath || inst.op == rir::Opcode::ReqSetBody) &&
                 inst.imm.i32_val == 1)
                 return true;
@@ -167,12 +168,12 @@ inline bool configure_route_dispatch(RouteConfig& cfg, const rir::Module& mod) {
     // kMaxRoutes + kMaxTimers), and (b) let a timer name influence trie selection.
     Str paths[RouteConfig::kMaxRoutes];
     range_int<0, RouteConfig::kMaxRoutes + 1> route_count;
-    for (u32 i = 0; i < mod.func_count; i++) {
-        if (mod.functions[i].is_timer) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.func_count; ++i) {
+        if (mod.functions[i.index()].is_timer) continue;
         range_int<0, RouteConfig::kMaxRoutes> index;
         if (!index.try_set(route_count.value())) return false;
         auto& path = index.at(paths);
-        path = mod.functions[i].route_pattern;
+        path = mod.functions[i.index()].route_pattern;
         if (path.len.value() > 0 && path.ptr == nullptr) return false;
         route_count = index + range_constant<1>();
     }
@@ -186,9 +187,11 @@ inline bool module_has_strict_local_response_metadata(const rir::Module& mod) {
                    exact_strict_local_response_inventory_present(
                        mod.exact_strict_local_response_bindings,
                        mod.exact_strict_local_response_binding_count);
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-        present |= mod.pre_route_policy_ids[slot] != 0;
-        present |= mod.unmatched_policy_ids[slot] != 0;
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        present |= mod.pre_route_policy_ids[slot.index()] != 0;
+        present |= mod.unmatched_policy_ids[slot.index()] != 0;
     }
     return present;
 }
@@ -210,32 +213,42 @@ inline bool strict_local_response_activation_matches_expected(const RouteConfig&
     // Policy IDs are representation-local. Compare policy semantics and then
     // resolve every selector through its table's owned ID, so an independently
     // built but correctly remapped destination is accepted.
-    for (u32 wanted = 0; wanted < expected.strict_local_response_policy_count; wanted++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> wanted;
+         wanted < expected.strict_local_response_policy_count;
+         ++wanted) {
         bool found = false;
-        for (u32 actual = 0; actual < cfg.strict_local_response_policy_count; actual++)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> actual;
+             actual < cfg.strict_local_response_policy_count;
+             ++actual)
             found |= strict_local_response_policy_spec_equal(
-                cfg.strict_local_response_policies[actual],
-                expected.strict_local_response_policies[wanted]);
+                cfg.strict_local_response_policies[actual.index()],
+                expected.strict_local_response_policies[wanted.index()]);
         if (!found) return false;
     }
     auto mapped_policy_equal = [&](u16 actual_id, u16 wanted_id) {
         if (actual_id == 0 || wanted_id == 0) return actual_id == wanted_id;
         return strict_local_response_policy_spec_equal(
-            cfg.strict_local_response_policies[actual_id - 1],
-            expected.strict_local_response_policies[wanted_id - 1]);
+            cfg.strict_local_response_policies[::rut::one_based_index(actual_id)],
+            expected.strict_local_response_policies[::rut::one_based_index(wanted_id)]);
     };
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-        if (!mapped_policy_equal(cfg.pre_route_policy_ids[slot],
-                                 expected.pre_route_policy_ids[slot]) ||
-            !mapped_policy_equal(cfg.unmatched_policy_ids[slot],
-                                 expected.unmatched_policy_ids[slot]))
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        if (!mapped_policy_equal(cfg.pre_route_policy_ids[slot.index()],
+                                 expected.pre_route_policy_ids[slot.index()]) ||
+            !mapped_policy_equal(cfg.unmatched_policy_ids[slot.index()],
+                                 expected.unmatched_policy_ids[slot.index()]))
             return false;
     }
-    for (u32 i = 0; i < expected.exact_strict_local_response_binding_count; i++) {
-        const auto& wanted = expected.exact_strict_local_response_bindings[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < expected.exact_strict_local_response_binding_count;
+         ++i) {
+        const auto& wanted = expected.exact_strict_local_response_bindings[i.index()];
         bool found = false;
-        for (u32 j = 0; j < cfg.exact_strict_local_response_binding_count; j++) {
-            const auto& actual = cfg.exact_strict_local_response_bindings[j];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+             j < cfg.exact_strict_local_response_binding_count;
+             ++j) {
+            const auto& actual = cfg.exact_strict_local_response_bindings[j.index()];
             if (actual.path_len == wanted.path_len && actual.method == wanted.method &&
                 actual.path_view == wanted.path_view &&
                 __builtin_memcmp(actual.path, wanted.path, actual.path_len) == 0 &&
@@ -306,11 +319,11 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
         mod.func_count > RouteConfig::kMaxRoutes + RouteConfig::kMaxTimers)
         return false;
     if (cfg.policy_bundle_count != mod.policy_bundle_count) return false;
-    for (u32 i = 0; i < mod.policy_bundle_count; i++) {
-        const auto& expected = mod.policy_bundles[i];
-        const auto& actual = cfg.policy_bundles[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.policy_bundle_count; ++i) {
+        const auto& expected = mod.policy_bundles[i.index()];
+        const auto& actual = cfg.policy_bundles[i.index()];
         u16 bundle_id = 0;
-        if (!(range_int{i} + range_constant<1>()).to(&bundle_id) ||
+        if (!(range_int{i.to<unsigned>()} + range_constant<1>()).to(&bundle_id) ||
             !cfg.policy_bundle_id_is_valid(bundle_id) ||
             expected.response_policy_id != actual.response_policy_id ||
             expected.failure_policy_id != actual.failure_policy_id ||
@@ -321,8 +334,8 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
     }
 
     jit::HandlerFn handlers[RouteConfig::kMaxRoutes + RouteConfig::kMaxTimers]{};
-    for (u32 i = 0; i < mod.func_count; i++) {
-        const auto& fn = mod.functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.func_count; ++i) {
+        const auto& fn = mod.functions[i.index()];
         if (fn.route_pattern.len.value() >= range_constant<RouteEntry::kMaxPathLen>().value())
             return false;
         if (fn.route_pattern.len.value() > 0 && fn.route_pattern.ptr == nullptr) return false;
@@ -332,14 +345,14 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
         jit::format_handler_symbol(fn.name, symbol, sizeof(symbol));
         auto* addr = engine.lookup(symbol);
         if (!addr) return false;
-        handlers[i] = reinterpret_cast<jit::HandlerFn>(addr);
+        handlers[i.index()] = reinterpret_cast<jit::HandlerFn>(addr);
     }
 
     auto replay = [&](RouteConfig& target) {
         if (!configure_route_dispatch(target, mod)) return false;
-        for (u32 i = 0; i < mod.func_count; i++) {
-            const auto& fn = mod.functions[i];
-            const auto handler = handlers[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.func_count; ++i) {
+            const auto& fn = mod.functions[i.index()];
+            const auto handler = handlers[i.index()];
 
             // A timer compiles like a route but is fired on schedule, not matched
             // against requests: register it into the timer table (route_pattern holds
@@ -382,13 +395,13 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             // @rateLimit decorators → stacked token-bucket rules, each with its own
             // metering key (the route just added is at index route_count - 1).
             if (fn.rate_limit.count > 0) {
-                for (u32 ri = 0; ri < fn.rate_limit.count; ri++) {
-                    const RateLimitRule& rule = fn.rate_limit.rules[ri];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ri; ri < fn.rate_limit.count; ++ri) {
+                    const RateLimitRule& rule = fn.rate_limit.rules[ri.index()];
                     if (!target.add_route_rate_limit_rule(
                             route_index, rule.max, rule.window_sec, rule.scope, rule.burst))
                         return false;
-                    for (u32 ki = 0; ki < rule.key.count; ki++) {
-                        const RateLimitKeyComponent& kc = rule.key.comps[ki];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ki; ki < rule.key.count; ++ki) {
+                        const RateLimitKeyComponent& kc = rule.key.comps[ki.index()];
                         if (!target.add_route_rate_limit_key(
                                 route_index, kc.kind, kc.name, range_int{kc.name_len}.to<i64>()))
                             return false;
@@ -416,14 +429,22 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
         u16 expected = 0;
         return (range_int{index} + range_constant<1>()).to(&expected) && actual == expected;
     };
-    for (u32 i = 0; probe_policies_valid && i < cfg.response_policy_count; i++)
-        probe_policies_valid = expect_id(i, probe->add_response_policy(cfg.response_policies[i]));
-    for (u32 i = 0; probe_policies_valid && i < cfg.failure_policy_count; i++)
-        probe_policies_valid = expect_id(i, probe->add_failure_policy(cfg.failure_policies[i]));
-    for (u32 i = 0; probe_policies_valid && i < cfg.policy_bundle_count; i++) {
-        const auto& bundle = cfg.policy_bundles[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         probe_policies_valid && i < cfg.response_policy_count;
+         ++i)
+        probe_policies_valid = expect_id(
+            i.to<unsigned>(), probe->add_response_policy(cfg.response_policies[i.index()]));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         probe_policies_valid && i < cfg.failure_policy_count;
+         ++i)
         probe_policies_valid =
-            expect_id(i,
+            expect_id(i.to<unsigned>(), probe->add_failure_policy(cfg.failure_policies[i.index()]));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         probe_policies_valid && i < cfg.policy_bundle_count;
+         ++i) {
+        const auto& bundle = cfg.policy_bundles[i.index()];
+        probe_policies_valid =
+            expect_id(i.to<unsigned>(),
                       probe->add_policy_bundle(bundle.response_policy_id,
                                                bundle.failure_policy_id,
                                                bundle.timeout_failure_policy_id,
@@ -464,10 +485,10 @@ inline void cache_registry_publish_config(const RouteConfig& cfg, const void* ow
     const i64 n = cfg.cache_instance_count < RouteConfig::kMaxCacheInstances
                       ? cfg.cache_instance_count
                       : RouteConfig::kMaxCacheInstances;
-    for (i64 i = 0; i < n; i++) {
-        caps[i] = cfg.cache_instances[i].capacity;
-        idents[i] =
-            cache_instance_identity(cfg.cache_instances[i].name, cfg.cache_instances[i].name_len);
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        caps[i.index()] = cfg.cache_instances[i.index()].capacity;
+        idents[i.index()] = cache_instance_identity(cfg.cache_instances[i.index()].name,
+                                                    cfg.cache_instances[i.index()].name_len);
     }
     cache_registry_publish(caps, idents, n, owner);
 }
@@ -573,28 +594,29 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     range_int<0, __int128_t{rir::Module::kMaxHeaderPoolEntries} + 1> header_pool_end;
     if (!header_pool_end.try_set(mod.header_pool_used)) return false;
     if (mod.response_policy_count > kMaxResponsePolicies) return false;
-    for (u32 i = 0; i < mod.response_policy_count; i++) {
-        if (!response_policy_spec_valid(mod.response_policies[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.response_policy_count; ++i) {
+        if (!response_policy_spec_valid(mod.response_policies[i.index()])) return false;
     }
     if (mod.failure_policy_count > kMaxForwardFailurePolicies ||
         mod.policy_bundle_count > RouteConfig::kMaxForwardPolicyBundles ||
         mod.target_transform_count > kMaxForwardTargetTransforms ||
         mod.redirect_policy_count > kMaxRedirectPolicies)
         return false;
-    for (u32 i = 0; i < mod.failure_policy_count; i++) {
-        if (!forward_failure_policy_table_spec_valid(mod.failure_policies[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.failure_policy_count; ++i) {
+        if (!forward_failure_policy_table_spec_valid(mod.failure_policies[i.index()])) return false;
     }
     // A failure policy can stand alone. A duration also makes a bundle
     // meaningful without either response policy; an all-zero bundle is invalid.
-    for (u32 i = 0; i < mod.policy_bundle_count; i++) {
-        const auto& bundle = mod.policy_bundles[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.policy_bundle_count; ++i) {
+        const auto& bundle = mod.policy_bundles[i.index()];
         if ((bundle.failure_policy_id != 0 &&
              (bundle.failure_policy_id > mod.failure_policy_count ||
               !forward_failure_policy_spec_valid(
-                  mod.failure_policies[bundle.failure_policy_id - 1]))) ||
+                  mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)]))) ||
             (bundle.response_policy_id != 0 &&
              (bundle.response_policy_id > mod.response_policy_count ||
-              !response_policy_spec_valid(mod.response_policies[bundle.response_policy_id - 1]))) ||
+              !response_policy_spec_valid(
+                  mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]))) ||
             (bundle.response_read_timeout_seconds != 0 &&
              !response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds)) ||
             !forward_response_buffering_mode_valid(bundle.response_buffering) ||
@@ -605,8 +627,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // rejection here in case a hand-built module skipped analyze.
             (bundle.response_policy_id != 0 &&
              bundle.response_policy_id <= mod.response_policy_count &&
-             mod.response_policies[bundle.response_policy_id - 1].header_order ==
-                 ResponsePolicyHeaderOrder::Upstream &&
+             mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]
+                     .header_order == ResponsePolicyHeaderOrder::Upstream &&
              (bundle.response_read_timeout_seconds != 0 ||
               bundle.response_buffering != ForwardResponseBufferingMode::None ||
               bundle.timeout_failure_policy_id != 0)) ||
@@ -620,7 +642,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // analyze.
             (bundle.failure_policy_id != 0 &&
              bundle.failure_policy_id <= mod.failure_policy_count &&
-             mod.failure_policies[bundle.failure_policy_id - 1].header_order ==
+             mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)].header_order ==
                  FailurePolicyHeaderOrder::LengthTypeDateServer &&
              bundle.response_read_timeout_seconds != 0))
             return false;
@@ -631,25 +653,25 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
              bundle.timeout_failure_policy_id == 0 ||
              bundle.timeout_failure_policy_id > mod.failure_policy_count ||
              !complete_content_length_buffering_policies_valid(
-                 mod.response_policies[bundle.response_policy_id - 1],
-                 mod.failure_policies[bundle.failure_policy_id - 1],
-                 mod.failure_policies[bundle.timeout_failure_policy_id - 1])))
+                 mod.response_policies[::rut::one_based_index(bundle.response_policy_id)],
+                 mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)],
+                 mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)])))
             return false;
         if (bundle.timeout_failure_policy_id != 0) {
             if (bundle.response_policy_id == 0 || bundle.failure_policy_id == 0 ||
                 bundle.timeout_failure_policy_id > mod.failure_policy_count ||
                 !forward_timeout_failure_policy_spec_valid(
-                    mod.failure_policies[bundle.timeout_failure_policy_id - 1]))
+                    mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)]))
                 return false;
             const bool response_suppress =
-                mod.response_policies[bundle.response_policy_id - 1].head_mode ==
-                ResponsePolicyHeadMode::SuppressBody;
+                mod.response_policies[::rut::one_based_index(bundle.response_policy_id)]
+                    .head_mode == ResponsePolicyHeadMode::SuppressBody;
             const bool failure_suppress =
-                mod.failure_policies[bundle.failure_policy_id - 1].head_mode ==
+                mod.failure_policies[::rut::one_based_index(bundle.failure_policy_id)].head_mode ==
                 FailurePolicyHeadMode::SuppressBody;
             const bool timeout_suppress =
-                mod.failure_policies[bundle.timeout_failure_policy_id - 1].head_mode ==
-                FailurePolicyHeadMode::SuppressBody;
+                mod.failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)]
+                    .head_mode == FailurePolicyHeadMode::SuppressBody;
             if (response_suppress != failure_suppress || failure_suppress != timeout_suppress)
                 return false;
         }
@@ -658,37 +680,37 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         return false;
     if (!redirect_policy_table_valid(mod.redirect_policies, mod.redirect_policy_count))
         return false;
-    for (u32 i = 0; i < mod.header_set_count; i++) {
-        const auto& ref = mod.header_sets[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.header_set_count; ++i) {
+        const auto& ref = mod.header_sets[i.index()];
         if ((range_int{ref.offset} + range_int{ref.count}).value() >
             range_int{mod.header_pool_used}.value())
             return false;
         if (ref.count > RouteConfig::kMaxHeadersPerSet) return false;
     }
 
-    for (u32 i = 0; i < mod.upstream_count; ++i)
-        if (mod.upstreams[i].minimum_healthy_weight_percent > 100 ||
-            !mod.upstreams[i].passive_health.valid() ||
-            (mod.upstreams[i].passive_health.enabled && mod.upstreams[i].http2) ||
-            mod.upstreams[i].connect_attempts == 0 ||
-            mod.upstreams[i].connect_attempts > UpstreamTarget::kMaxBackends ||
-            (mod.upstreams[i].connect_timeout_seconds >= TimerWheel::kSlots ||
-             mod.upstreams[i].response_header_timeout_seconds >= TimerWheel::kSlots ||
-             mod.upstreams[i].response_body_idle_timeout_seconds >= TimerWheel::kSlots ||
-             mod.upstreams[i].write_timeout_seconds >= TimerWheel::kSlots))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i)
+        if (mod.upstreams[i.index()].minimum_healthy_weight_percent > 100 ||
+            !mod.upstreams[i.index()].passive_health.valid() ||
+            (mod.upstreams[i.index()].passive_health.enabled && mod.upstreams[i.index()].http2) ||
+            mod.upstreams[i.index()].connect_attempts == 0 ||
+            mod.upstreams[i.index()].connect_attempts > UpstreamTarget::kMaxBackends ||
+            (mod.upstreams[i.index()].connect_timeout_seconds >= TimerWheel::kSlots ||
+             mod.upstreams[i.index()].response_header_timeout_seconds >= TimerWheel::kSlots ||
+             mod.upstreams[i.index()].response_body_idle_timeout_seconds >= TimerWheel::kSlots ||
+             mod.upstreams[i.index()].write_timeout_seconds >= TimerWheel::kSlots))
             return false;
 
-    for (u32 i = 0; i < mod.upstream_count; ++i) {
-        const auto& up = mod.upstreams[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i) {
+        const auto& up = mod.upstreams[i.index()];
         if (up.dns_host.len.value() != 0) {
             if (!allow_unresolved_dns || !upstreams_empty || !up.dns_host.ptr ||
                 up.dns_host.len.value() >= 254 || !up.has_address || up.port == 0 ||
                 up.extra_count != 0 || up.weight_count != 0 || up.failover_mask != 0)
                 return false;
             char name[254]{};
-            for (i64 j = 0; j < up.dns_host.len.value(); ++j) {
-                if (up.dns_host.ptr[j] == 0) return false;
-                name[j] = up.dns_host.ptr[j];
+            for (::safecpp::range_int<0> j; j < up.dns_host.len.value(); ++j) {
+                if (up.dns_host.ptr[j.index()] == 0) return false;
+                name[j.index()] = up.dns_host.ptr[j.index()];
             }
             if (!dns_hostname(name)) return false;
         }
@@ -696,12 +718,13 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         if (!up.has_address || up.extra_count >= UpstreamTarget::kMaxBackends) return false;
         UpstreamTarget target{};
         if (!target.add_addr(up.ip, up.port)) return false;
-        for (i64 j = 0; j < range_int{up.extra_count}.value(); ++j)
-            if (!target.add_addr(up.extra_ips[j], up.extra_ports[j])) return false;
+        for (::safecpp::range_int<0> j; j < range_int{up.extra_count}.value(); ++j)
+            if (!target.add_addr(up.extra_ips[j.index()], up.extra_ports[j.index()])) return false;
         target.failover_mask = up.failover_mask;
         if (up.weight_count != 0 && up.weight_count != target.addr_count) return false;
         if (up.weight_count != 0)
-            for (u32 j = 0; j < target.addr_count; ++j) target.weights[j] = up.backend_weights[j];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < target.addr_count; ++j)
+                target.weights[j.index()] = up.backend_weights[j.index()];
         if (!target.failover_valid()) return false;
     }
 
@@ -716,11 +739,11 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // DSL (`upstream X at "..."` / `{ host, port }`) or use the
         // pre-bound mode: add_upstream manually in DSL order, then
         // call the helper just for bodies / headers.
-        for (u32 i = 0; i < mod.upstream_count; i++) {
-            if (!mod.upstreams[i].has_address) return false;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i) {
+            if (!mod.upstreams[i.index()].has_address) return false;
         }
-        for (u32 i = 0; i < mod.upstream_count; i++) {
-            const auto& up = mod.upstreams[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i) {
+            const auto& up = mod.upstreams[i.index()];
             // add_upstream's name parameter is a NUL-terminated C
             // string; rir::Module stores Str (ptr + len) where the
             // bytes may not be NUL-terminated. Copy into a buffer
@@ -733,9 +756,9 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             copy_config_text(name_buf, up.name.ptr, name_end);
             auto r = cfg.add_upstream(name_buf, up.ip, up.port);
             if (!r.has_value()) return false;
-            if (r.value() != range_int{i}.value()) return false;
+            if (r.value() != range_int{i.to<unsigned>()}.value()) return false;
             if (up.dns_host.len.value() != 0) {
-                auto& target = cfg.upstreams[i];
+                auto& target = cfg.upstreams[i.index()];
                 range_int<0, sizeof(target.dns_host)> host_end;
                 if (!host_end.try_set(up.dns_host.len.value())) return false;
                 copy_config_text(target.dns_host, up.dns_host.ptr, host_end);
@@ -746,37 +769,41 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             // Append any extra load-balancing endpoints (primary was the
             // ip/port above). add_upstream_backend fails only on a full
             // backend list, which the frontend already bounds.
-            for (u32 b = 0; b < up.extra_count; b++) {
-                if (!cfg.add_upstream_backend(i, up.extra_ips[b], up.extra_ports[b])) return false;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.extra_count; ++b) {
+                if (!cfg.add_upstream_backend(
+                        i.to<unsigned>(), up.extra_ips[b.index()], up.extra_ports[b.index()]))
+                    return false;
             }
             // Attach active health-check config (data only; the frontend already
             // validated path/interval). Fails only on an over-long path.
             if (!valid_upstream_tls(up.tls) ||
                 (up.http2 && up.hc_enabled && up.hc_type != ActiveHealthType::Tcp))
                 return false;
-            cfg.upstreams[i].tls = up.tls;
-            cfg.upstreams[i].http2 = up.http2;
-            cfg.upstreams[i].failover_mask = up.failover_mask;
-            cfg.upstreams[i].minimum_healthy_weight_percent = up.minimum_healthy_weight_percent;
-            cfg.upstreams[i].passive_health = up.passive_health;
-            cfg.upstreams[i].connect_attempts = up.connect_attempts;
-            cfg.upstreams[i].connect_timeout_seconds = up.connect_timeout_seconds;
-            cfg.upstreams[i].response_header_timeout_seconds = up.response_header_timeout_seconds;
-            cfg.upstreams[i].response_body_idle_timeout_seconds =
+            cfg.upstreams[i.index()].tls = up.tls;
+            cfg.upstreams[i.index()].http2 = up.http2;
+            cfg.upstreams[i.index()].failover_mask = up.failover_mask;
+            cfg.upstreams[i.index()].minimum_healthy_weight_percent =
+                up.minimum_healthy_weight_percent;
+            cfg.upstreams[i.index()].passive_health = up.passive_health;
+            cfg.upstreams[i.index()].connect_attempts = up.connect_attempts;
+            cfg.upstreams[i.index()].connect_timeout_seconds = up.connect_timeout_seconds;
+            cfg.upstreams[i.index()].response_header_timeout_seconds =
+                up.response_header_timeout_seconds;
+            cfg.upstreams[i.index()].response_body_idle_timeout_seconds =
                 up.response_body_idle_timeout_seconds;
-            cfg.upstreams[i].write_timeout_seconds = up.write_timeout_seconds;
+            cfg.upstreams[i.index()].write_timeout_seconds = up.write_timeout_seconds;
             if (up.weight_count != 0) {
                 if (up.weight_count > UpstreamTarget::kMaxBackends ||
-                    up.weight_count != cfg.upstreams[i].addr_count)
+                    up.weight_count != cfg.upstreams[i.index()].addr_count)
                     return false;
-                for (u32 b = 0; b < up.weight_count; ++b) {
-                    cfg.upstreams[i].weights[b] = up.backend_weights[b];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.weight_count; ++b) {
+                    cfg.upstreams[i.index()].weights[b.index()] = up.backend_weights[b.index()];
                 }
             }
             if (up.hc_enabled) {
                 u32 physical_path_len = 0;
                 if (!up.hc_path.len.to(&physical_path_len)) return false;
-                if (!cfg.set_upstream_health_check(i,
+                if (!cfg.set_upstream_health_check(i.to<unsigned>(),
                                                    up.hc_path.ptr,
                                                    physical_path_len,
                                                    up.hc_interval_ms,
@@ -810,18 +837,20 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // The empty-cfg branch above can tolerate truncation (it's
         // the one doing the bind, and forward() resolves by index,
         // not by name) but this branch can't.
-        for (u32 i = 0; i < mod.upstream_count; i++) {
-            const auto& up = mod.upstreams[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i) {
+            const auto& up = mod.upstreams[i.index()];
             if (up.name.len.value() > 0 && up.name.ptr == nullptr) return false;
             if (up.name.len.value() >=
                 range_constant<UpstreamTarget::kMaxUpstreamNameLen>().value())
                 return false;
-            if (range_int{cfg.upstreams[i].name_len}.value() != up.name.len.value()) return false;
-            for (i64 j = 0; j < up.name.len.value(); j++) {
-                if (cfg.upstreams[i].name[j] != up.name.ptr[j]) return false;
+            if (range_int{cfg.upstreams[i.index()].name_len}.value() != up.name.len.value())
+                return false;
+            for (::safecpp::range_int<0> j; j < up.name.len.value(); ++j) {
+                if (cfg.upstreams[i.index()].name[j.index()] != up.name.ptr[j.index()])
+                    return false;
             }
             if (up.failover_mask != 0) {
-                auto target = cfg.upstreams[i];
+                auto target = cfg.upstreams[i.index()];
                 range_int<0, UpstreamTarget::kMaxBackends> extras;
                 if (!extras.try_set(up.extra_count) ||
                     (extras + range_constant<1>()) != target.addr_count)
@@ -847,34 +876,36 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         // the caller bound only addresses, so without this the hc fields stay at
         // their defaults (hc_enabled == false) and no probes ever run. Mirrors the
         // empty-upstreams branch above. Fails only on an over-long path.
-        for (u32 i = 0; i < mod.upstream_count; i++) {
-            const auto& up = mod.upstreams[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.upstream_count; ++i) {
+            const auto& up = mod.upstreams[i.index()];
             if (!valid_upstream_tls(up.tls) ||
                 (up.http2 && up.hc_enabled && up.hc_type != ActiveHealthType::Tcp))
                 return false;
-            cfg.upstreams[i].tls = up.tls;
-            cfg.upstreams[i].http2 = up.http2;
-            cfg.upstreams[i].failover_mask = up.failover_mask;
-            cfg.upstreams[i].minimum_healthy_weight_percent = up.minimum_healthy_weight_percent;
-            cfg.upstreams[i].passive_health = up.passive_health;
-            cfg.upstreams[i].connect_attempts = up.connect_attempts;
-            cfg.upstreams[i].connect_timeout_seconds = up.connect_timeout_seconds;
-            cfg.upstreams[i].response_header_timeout_seconds = up.response_header_timeout_seconds;
-            cfg.upstreams[i].response_body_idle_timeout_seconds =
+            cfg.upstreams[i.index()].tls = up.tls;
+            cfg.upstreams[i.index()].http2 = up.http2;
+            cfg.upstreams[i.index()].failover_mask = up.failover_mask;
+            cfg.upstreams[i.index()].minimum_healthy_weight_percent =
+                up.minimum_healthy_weight_percent;
+            cfg.upstreams[i.index()].passive_health = up.passive_health;
+            cfg.upstreams[i.index()].connect_attempts = up.connect_attempts;
+            cfg.upstreams[i.index()].connect_timeout_seconds = up.connect_timeout_seconds;
+            cfg.upstreams[i.index()].response_header_timeout_seconds =
+                up.response_header_timeout_seconds;
+            cfg.upstreams[i.index()].response_body_idle_timeout_seconds =
                 up.response_body_idle_timeout_seconds;
-            cfg.upstreams[i].write_timeout_seconds = up.write_timeout_seconds;
+            cfg.upstreams[i.index()].write_timeout_seconds = up.write_timeout_seconds;
             if (up.weight_count != 0) {
                 if (up.weight_count > UpstreamTarget::kMaxBackends ||
-                    up.weight_count != cfg.upstreams[i].addr_count)
+                    up.weight_count != cfg.upstreams[i.index()].addr_count)
                     return false;
-                for (u32 b = 0; b < up.weight_count; ++b) {
-                    cfg.upstreams[i].weights[b] = up.backend_weights[b];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < up.weight_count; ++b) {
+                    cfg.upstreams[i.index()].weights[b.index()] = up.backend_weights[b.index()];
                 }
             }
             if (up.hc_enabled) {
                 u32 physical_path_len = 0;
                 if (!up.hc_path.len.to(&physical_path_len)) return false;
-                if (!cfg.set_upstream_health_check(i,
+                if (!cfg.set_upstream_health_check(i.to<unsigned>(),
                                                    up.hc_path.ptr,
                                                    physical_path_len,
                                                    up.hc_interval_ms,
@@ -978,8 +1009,8 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
     // the target table empty.
     if (cfg.cache_instance_count != 0) return false;
     if (mod.cache_instance_count > RouteConfig::kMaxCacheInstances) return false;
-    for (u32 i = 0; i < mod.cache_instance_count; i++) {
-        const auto& ci = mod.cache_instances[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.cache_instance_count; ++i) {
+        const auto& ci = mod.cache_instances[i.index()];
         if (ci.name.len.value() > 0 && ci.name.ptr == nullptr) return false;
         if (!cfg.add_cache_instance(ci.name.ptr, ci.name.len.value(), ci.capacity)) return false;
     }
@@ -1044,12 +1075,12 @@ inline bool populate_rs256_configurations(RouteConfig& cfg, const rir::Module& m
     bool ok = true;
     // The analyzer materializes every static trust policy as a literal.
     // Verify this again at the RIR boundary (including hand-built modules).
-    for (u32 fi = 0; ok && fi < mod.func_count; ++fi) {
-        const auto& fn = mod.functions[fi];
-        for (u32 bi = 0; ok && bi < fn.block_count; ++bi) {
-            const auto& block = fn.blocks[bi];
-            for (u32 ii = 0; ok && ii < block.inst_count; ++ii) {
-                const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; ok && fi < mod.func_count; ++fi) {
+        const auto& fn = mod.functions[fi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; ok && bi < fn.block_count; ++bi) {
+            const auto& block = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ok && ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii.index()];
                 if (inst.op != rir::Opcode::JsonOp) continue;
                 const bool reissue =
                     inst.imm.i32_val == decltype(inst.imm.i32_val)(json::Op::JwtReissueRs256Async);
@@ -1092,12 +1123,12 @@ inline bool populate_es256_configurations(RouteConfig& cfg, const rir::Module& m
     bool ok = true;
     // The analyzer materializes every static trust policy as a literal.
     // Verify this again at the RIR boundary (including hand-built modules).
-    for (u32 fi = 0; ok && fi < mod.func_count; ++fi) {
-        const auto& fn = mod.functions[fi];
-        for (u32 bi = 0; ok && bi < fn.block_count; ++bi) {
-            const auto& block = fn.blocks[bi];
-            for (u32 ii = 0; ok && ii < block.inst_count; ++ii) {
-                const auto& inst = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; ok && fi < mod.func_count; ++fi) {
+        const auto& fn = mod.functions[fi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; ok && bi < fn.block_count; ++bi) {
+            const auto& block = fn.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ok && ii < block.inst_count; ++ii) {
+                const auto& inst = block.insts[ii.index()];
                 if (inst.op != rir::Opcode::JsonOp ||
                     inst.imm.i32_val !=
                         range_int{std::to_underlying(json::Op::JwtVerifyEs256)}.value())

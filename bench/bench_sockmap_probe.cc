@@ -4,6 +4,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/ebpf_bytecode.h"
 #include "rut/common/range_int.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -187,12 +188,12 @@ const char* setup(Resources& resources,
     if (prefix && (!artifact(prefix,
                              bounded ? "body-parser" : "parser",
                              selected_parser,
-                             parser_count * sizeof(bpf_insn),
+                             ::rut::range_int{parser_count}.scaled_by<sizeof(bpf_insn)>().to_u64(),
                              false) ||
                    !artifact(prefix,
                              bounded ? "body-verdict" : "verdict",
                              selected_verdict,
-                             verdict_count * sizeof(bpf_insn),
+                             ::rut::range_int{verdict_count}.scaled_by<sizeof(bpf_insn)>().to_u64(),
                              false)))
         return "artifact_read";
     // The prototype accepts only the fixed tunnel or fixed-budget templates.
@@ -202,10 +203,10 @@ const char* setup(Resources& resources,
     body_templates(expected_body_parser, expected_body_verdict);
     if (memcmp(selected_parser,
                bounded ? expected_body_parser : expected_parser,
-               parser_count * sizeof(bpf_insn)) != 0 ||
+               ::rut::range_int{parser_count}.scaled_by<sizeof(bpf_insn)>().to_u64()) != 0 ||
         memcmp(selected_verdict,
                bounded ? expected_body_verdict : expected_verdict,
-               verdict_count * sizeof(bpf_insn)) != 0) {
+               ::rut::range_int{verdict_count}.scaled_by<sizeof(bpf_insn)>().to_u64()) != 0) {
         errno = EINVAL;
         return "artifact_validate";
     }
@@ -305,13 +306,28 @@ void* copy_transfer(void* argument) {
 void* write_transfer(void* argument) {
     auto& transfer = *reinterpret_cast<Transfer*>(argument);
     u8 bytes[4113];
-    for (size_t i = 0; i < sizeof(bytes); ++i) bytes[i] = bounded_remainder<251>(i % 4096).to<u8>();
-    for (size_t left = transfer.size; left != 0;) {
-        // Put the last body bytes and successor in one send(), exercising a split at the budget.
-        size_t n = left <= sizeof(bytes) ? left : 4096;
-        if (!send_all(transfer.from, bytes, n)) return nullptr;
-        if (!try_subtract_from(&left, n)) return nullptr;
+    for (::safecpp::range_int<0, __int128_t{sizeof(bytes)} + 1> i; i < sizeof(bytes); ++i)
+        bytes[i.index()] = bounded_remainder<251>(i.to_u64() % 4096).to<u8>();
+    // Send 4096-byte chunks until the remaining suffix fits in one final send.
+    // The quotient fits in i64 even when size spans the full size_t domain.
+    constexpr i64 kMaxChunks = __int128_t{UINT64_MAX} / 4096 + 1;
+    range_int<0, kMaxChunks + 1> bulk_count;
+    if (transfer.size > sizeof(bytes)) {
+        size_t excess = 0;
+        if (sub_overflow(transfer.size, sizeof(bytes), &excess)) return nullptr;
+        const auto quotient = bounded_quotient<4096>(excess);
+        if (!bulk_count.try_set(quotient.value())) return nullptr;
+        if (bounded_remainder<4096>(excess) != 0 && !bulk_count.try_increment()) return nullptr;
     }
+    size_t bulk_bytes = 0, tail = 0;
+    if (mul_overflow(bulk_count.to_u64(), 4096u, &bulk_bytes) ||
+        sub_overflow(transfer.size, bulk_bytes, &tail))
+        return nullptr;
+    checked_index_range<kMaxChunks> bulk;
+    if (!decltype(bulk)::try_make(bulk_count.value(), &bulk)) return nullptr;
+    for ([[maybe_unused]] const auto chunk : bulk)
+        if (!send_all(transfer.from, bytes, 4096)) return nullptr;
+    if (tail != 0 && !send_all(transfer.from, bytes, tail)) return nullptr;
     transfer.ok = true;
     return nullptr;
 }
@@ -358,15 +374,15 @@ bool exchange(int sender,
             break;
         }
         const u64 count = range_int(i64{n}).max(range_int<0, 1>{}).to_u64();
-        for (size_t i = 0; i < count; ++i) {
+        for (::safecpp::range_int<0> i; i < count; ++i) {
             size_t position = 0;
-            if (add_overflow(received, i, &position)) {
+            if (add_overflow(received, i.to_u64(), &position)) {
                 ok = false;
                 break;
             }
-            if (bytes[i] != bounded_remainder<251>(position % 4096).to<u8>()) {
+            if (bytes[i.index()] != bounded_remainder<251>(position % 4096).to<u8>()) {
                 if (ok) {
-                    const unsigned byte = bytes[i];
+                    const unsigned byte = bytes[i.index()];
                     fprintf(stderr, "payload mismatch at %zu: %u\n", position, byte);
                 }
                 ok = false;
@@ -385,8 +401,10 @@ bool exchange(int sender,
             recv(relay_from, successor, sizeof(successor), MSG_WAITALL) != sizeof(successor))
             ok = false;
         else
-            for (size_t i = 0; i < sizeof(successor); ++i)
-                if (successor[i] != i) ok = false;
+            for (::safecpp::range_int<0, __int128_t{sizeof(successor)} + 1> i;
+                 i < sizeof(successor);
+                 ++i)
+                if (successor[i.index()] != i.to_u64()) ok = false;
     }
     if (tail) {
         char extra;
@@ -471,7 +489,9 @@ int main(int argc, char** argv) {
         u8* body = queued + sizeof(kOriginal) - 1;
         for (auto i : checked_index_range<4096>::constant<4096>())
             body[i.index()] = bounded_remainder<251>(i.to_u64()).to<u8>();
-        if (!send_all(front.client, queued, sizeof(kOriginal) - 1 + (prequeued ? 4096 : 0)) ||
+        if (!send_all(front.client,
+                      queued,
+                      (prequeued ? sizeof(kOriginal) - 1 + 4096 : sizeof(kOriginal) - 1)) ||
             recv(front.relay, received, sizeof(kOriginal) - 1, MSG_WAITALL) !=
                 sizeof(kOriginal) - 1 ||
             memcmp(received, kOriginal, sizeof(kOriginal) - 1) != 0 ||

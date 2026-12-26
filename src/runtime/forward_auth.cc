@@ -9,6 +9,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 #include <new>
 #include <utility>
 
@@ -43,8 +44,8 @@ bool safe_field(Str name) {
 }
 [[nodiscard]] bool wire_value(Str value, i64 max) {
     if (max < 0 || !value.ptr || value.len.value() <= 0 || value.len.value() > max) return false;
-    for (i64 i = 0; i < value.len.value(); ++i) {
-        const u8 byte = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const u8 byte = byte_value(value.ptr[i.index()]);
         if (byte < 0x21 || byte > 0x7e) return false;
     }
     return true;
@@ -59,9 +60,9 @@ bool ForwardAuthPolicy::load(Str configuration) {
         return false;
     u32 seen = 0;
     endpoint.tls.enabled = true;
-    for (i64 n = document.nodes[0].child; n != json::kNone; n = document.nodes[n].next) {
+    for (auto n : document.children(0)) {
         json::Writer key{document.scratch};
-        if (!document.string(document.nodes[n].key, key)) return false;
+        if (!document.string(document.nodes[n.index()].key, key)) return false;
         const Str kName{document.scratch, key.len};
         char* out = nullptr;
         i64 cap = 0;
@@ -88,8 +89,8 @@ bool ForwardAuthPolicy::load(Str configuration) {
             bit = 16;
         } else if (kName.eq(lit_str("port"))) {
             i64 port = 0;
-            if ((seen & 32u) || document.nodes[n].kind != json::Kind::Number ||
-                !json::integer(document.raw(n), port) || port < 1 || port > 65535)
+            if ((seen & 32u) || document.nodes[n.index()].kind != json::Kind::Number ||
+                !json::integer(document.raw(n.value()), port) || port < 1 || port > 65535)
                 return false;
             range_int<1, 65536> checked_port;
             if (!checked_port.try_set(port)) return false;
@@ -99,21 +100,22 @@ bool ForwardAuthPolicy::load(Str configuration) {
         } else
             return false;
         if ((seen & bit) || cap <= 0) return false;
-        json::Writer value{out, cap - 1};
-        if (!document.string(n, value) || !value.ok || !value.len) return false;
-        for (i64 i = 0; i < value.len; ++i)
-            if (out[i] == 0) return false;
+        json::Writer value{out,
+                           (range_int{cap}.max(range_constant<1>()) - range_constant<1>()).value()};
+        if (!document.string(n.value(), value) || !value.ok || !value.len) return false;
+        for (::safecpp::range_int<0> i; i < value.len; ++i)
+            if (out[i.index()] == 0) return false;
         out[value.len] = 0;
         seen |= bit;
     }
     return (seen & 31u) == 31u && valid();
 }
 bool ForwardAuthPolicy::valid() const {
-    i64 length = 0;
     constexpr i64 kCapacity = range_constant<sizeof(identity_header)>().value();
-    while (length < kCapacity && identity_header[length]) ++length;
+    range_int<0, kCapacity + 1> length;
+    while (length < kCapacity && identity_header[length.index()]) ++length;
     if (length == kCapacity) return false;
-    const Str kIdentity{identity_header, length};
+    const Str kIdentity{identity_header, length.value()};
     return endpoint.valid() && safe_field(kIdentity) && kIdentity.len.value() > 2 &&
            (kIdentity.ptr[0] == 'X' || kIdentity.ptr[0] == 'x') && kIdentity.ptr[1] == '-';
 }
@@ -273,9 +275,9 @@ void ForwardAuthWorker::run() {
     HttpsFetch fetches[kCapacity];
     const timespec kIdle{0, 1000000};
     while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-        for (u32 i = 0; i < kCapacity; ++i) {
-            auto& slot = slots[i];
-            auto& fetch = fetches[i];
+        for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+            auto& slot = slots[i.index()];
+            auto& fetch = fetches[i.index()];
             auto state = __atomic_load_n(&slot.state, __ATOMIC_ACQUIRE);
             if (state == Empty || state == Done) continue;
             if (state == Cancelled) {

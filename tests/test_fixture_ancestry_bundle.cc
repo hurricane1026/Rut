@@ -1,4 +1,5 @@
 #include "fixture_ancestry_bundle.h"
+#include "fixture_cmsg_sizes.h"
 #include "fixture_wire.h"
 #include "rut/common/range_int.h"
 #include <algorithm>
@@ -62,8 +63,10 @@ struct Children {
 
 bool spawn_children(size_t count, Children& children) {
     const pid_t parent = getpid();
-    for (size_t remaining = count; remaining != 0;) {
-        if (!rut::try_subtract_from(&remaining, 1u)) return false;
+    rut::range_int<0, rut::kI64ExclusiveEnd> remaining;
+    if (!remaining.try_set(count)) return false;
+    for (; remaining != 0;) {
+        --remaining;
         const pid_t child = fork();
         if (child < 0) return false;
         if (child == 0) {
@@ -132,14 +135,16 @@ bool send_raw(int fd,
     message.msg_iovlen = 1;
     if (shape != CmsgShape::Missing) {
         message.msg_control = control.data();
-        message.msg_controllen = CMSG_SPACE(rights_bytes.to_u64());
+        message.msg_controllen = rut::test::RightsCmsgSizes<ancestry::kMaxFdCount + 1>::table
+                                     .spaces[bounded_count.index()];
         if (shape == CmsgShape::Credentials &&
             !rut::try_add_to(&message.msg_controllen, CMSG_SPACE(sizeof(ucred))))
             return false;
         cmsghdr* header = CMSG_FIRSTHDR(&message);
         header->cmsg_level = SOL_SOCKET;
         header->cmsg_type = SCM_RIGHTS;
-        header->cmsg_len = CMSG_LEN(rights_bytes.to_u64());
+        header->cmsg_len = rut::test::RightsCmsgSizes<ancestry::kMaxFdCount + 1>::table
+                               .lengths[bounded_count.index()];
         memcpy(CMSG_DATA(header), rights.data(), rights_bytes.to_u64());
         if (shape == CmsgShape::Credentials) {
             cmsghdr* credentials = CMSG_NXTHDR(&message, header);

@@ -1,6 +1,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/http_cache.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstdio>
 #include <cstring>
@@ -257,9 +258,10 @@ TEST(http_cache, incomplete_cancelled_evicted_and_invalidated_fills_cannot_publi
     CHECK(!cache->commit(token, reinterpret_cast<const u8*>(wire.data()), wire.size(), 1, kWall));
     REQUIRE(cache->begin(request, 60, 1, true, out, sizeof(out), &written, token) ==
             HttpCache::Result::Miss);
-    for (u32 i = 0; i < MemoryHttpCacheStore::kCapacity + 1; ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < MemoryHttpCacheStore::kCapacity + 1;
+         ++i) {
         auto another = request;
-        another.bytes[0] = test::checked_test_sum<char>(i, 1);
+        another.bytes[0] = test::checked_test_sum<char>(i.to<unsigned>(), 1);
         HttpCache::Token ignored;
         [[maybe_unused]] const auto result =
             cache->begin(another, 60, 1, true, out, sizeof(out), &written, ignored);

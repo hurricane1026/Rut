@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
@@ -68,18 +69,17 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
 
 [[nodiscard]] inline ConsistentHashCost consistent_hash_cost(u64 hash) {
     if (hash == 0) hash = 1;
-    constexpr u64 kFractionBits = 32u;
+    constexpr i64 kFractionBits = 32;
     using LeadingZeros = range_int<0, 65>;
     range_int<0, 64> leading_zeros;
     if (!leading_zeros.try_set(LeadingZeros::count_leading_zeros(hash).value())) return {};
     using Wide = unsigned __int128;
     const Wide wide_hash{hash};
-    Wide x = wide_hash << leading_zeros.to_u64();
+    Wide x = ModularBits<Wide>{wide_hash}.shift_left(leading_zeros).bits();
     u64 fraction = 0;
     // Visit each fractional bit exactly once, from most to least significant.
-    for (u64 bit = u64{1} << (range_constant<kFractionBits>() - range_constant<1>()).to_u64();
-         bit != 0;
-         bit >>= 1u) {
+    for (const auto position : checked_index_range<kFractionBits>::constant<kFractionBits>()) {
+        const u64 bit = bit_mask_at<u64>(range_constant<kFractionBits - 1>() - position);
         if (x >= (Wide{1} << 64u)) return {};
         const u64 hi_bits = (x >> 32u) & 0xffffffffu;
         const u64 lo_bits = x & 0xffffffffu;
@@ -88,7 +88,9 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
         if (!hi.try_set(hi_bits) || !lo.try_set(lo_bits)) return {};
         const u64 x_u64 = (hi.to_u64() << 32u) | lo.to_u64();
         const Wide wide_x = x_u64;
-        Wide y = (wide_x * wide_x) / (Wide{1} << 63u);
+        Wide square;
+        if (::safecpp::mul_overflow(wide_x, wide_x, &square)) return {};
+        Wide y = square / (Wide{1} << 63u);
         if (y >= (Wide{1} << 64u)) {
             y /= 2;
             fraction |= bit;
@@ -96,7 +98,7 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
         x = y;
     }
     const auto whole = leading_zeros + range_int<1, 2>::constant<1>();
-    constexpr i64 kFractionScale = u64{1} << kFractionBits;
+    constexpr i64 kFractionScale = u64{1} << range_constant<kFractionBits>().to_u64();
     const auto cost =
         whole.scaled_by<kFractionScale>() - bounded_remainder<kFractionScale>(fraction);
     return cost;
@@ -161,7 +163,7 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
         }
         const auto weight = weights[slot.index()];
         const u64 kEligibleMask = eligible;
-        if (weight == 0 || !(kEligibleMask & (u64{1} << slot.to_u64()))) continue;
+        if (weight == 0 || !(kEligibleMask & bit_mask_at<u64>(slot))) continue;
         ConsistentHashCost cost;
         if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
         if (!found) {

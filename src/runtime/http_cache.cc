@@ -7,6 +7,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/http_parser.h"
+#include "safecpp/checked_index_range.h"
 
 #include <time.h>
 
@@ -28,8 +29,8 @@ constexpr i64 kMaxBufferedResponse =
 
 [[nodiscard]] bool valid_name(Str name) {
     if (!name.ptr || !name.len.value()) return false;
-    for (i64 i = 0; i < name.len.value(); ++i)
-        if (!is_http_tchar(byte_value(name.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < name.len.value(); ++i)
+        if (!is_http_tchar(byte_value(name.ptr[i.index()]))) return false;
     return true;
 }
 [[nodiscard]] bool eq(Str value, const char* text, i64 length) {
@@ -38,7 +39,7 @@ constexpr i64 kMaxBufferedResponse =
 [[nodiscard]] Str trim(Str text) {
     while (text.len.value() && (*text.ptr == ' ' || *text.ptr == '\t')) {
         ++text.ptr;
-        if (!text.try_set_len(text.len.value() - 1)) return text;
+        if (!text.try_set_len((text.len - ::rut::range_constant<1>()).value())) return text;
     }
     range_int<1, kI64ExclusiveEnd> text_len;
     while (text_len.try_set(text.len.value())) {
@@ -60,8 +61,8 @@ constexpr i64 kMaxBufferedResponse =
     if (!text.len.value()) return false;
     CacheDeltaSeconds result;
     constexpr auto kMax = range_constant<UINT32_MAX>();
-    for (i64 i = 0; i < text.len.value(); ++i) {
-        const char byte = text.ptr[i];
+    for (::safecpp::range_int<0> i; i < text.len.value(); ++i) {
+        const char byte = text.ptr[i.index()];
         if (byte < '0' || byte > '9') return false;
         static_assert('0' == 0x30 && '9' == 0x39);
         const auto digit = bounded_remainder<16>(byte_value(byte));
@@ -189,8 +190,8 @@ bool hop_header(Str name) {
 }
 [[nodiscard]] u64 hash_bytes(u64 hash, const void* bytes, i64 size) {
     const auto* data = static_cast<const u8*>(bytes);
-    for (i64 i = 0; i < size; ++i)
-        hash = (ModularBits{hash ^ data[i]} * ModularBits{u64{1099511628211ull}}).bits();
+    for (::safecpp::range_int<0> i; i < size; ++i)
+        hash = (ModularBits{hash ^ data[i.index()]} * ModularBits{u64{1099511628211ull}}).bits();
     return hash;
 }
 [[nodiscard]] bool append(HttpCachePolicy::Key& key, const void* bytes, i64 size) {
@@ -241,13 +242,14 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     constexpr char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     constexpr i32 kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     constexpr u16 kDaysBeforeMonth[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-    u32 month = 0;
-    while (month < 12 && !Str{p + 8, 3}.eq({kMonths + range_int{month}.scaled_by<3>().index(), 3}))
-        ++month;
+    range_int<0, 13> month;
+    while (month < 12 && !Str{p + 8, 3}.eq({kMonths + month.scaled_by<3>().index(), 3})) ++month;
     if (month == 12) return false;
     const bool kLeap =
         year.value() % 4 == 0 && (year.value() % 100 != 0 || year.value() % 400 == 0);
-    if (day.value() == 0 || day.value() > range_int{kDays[month]}.to<i64>() + (month == 1 && kLeap))
+    if (day.value() == 0 ||
+        day.value() >
+            (range_int{kDays[month.index()]} + range_int{u8{month == 1 && kLeap}}).value())
         return false;
 
     constexpr range_int<0, 1> kZero{};
@@ -261,7 +263,7 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     const auto leap_days =
         leap_years((year - kOne).max(kZero)) - leap_years(range_int<1969, 1970>{});
     const auto month_days =
-        range_int(kDaysBeforeMonth[month]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
+        range_int(kDaysBeforeMonth[month.index()]) + range_int(u8{month > 1 && kLeap}) + day - kOne;
     const auto days = (year_days + leap_days + month_days).max(kZero);
     constexpr char kWeekdays[] = "SunMonTueWedThuFriSat";
     const auto weekday = bounded_remainder<7>((days + range_constant<4>()).to_u64()).scaled_by<3>();
@@ -290,19 +292,19 @@ struct ResponseInfo {
         response.content_length < 0 ||
         range_int{parser.header_end}.value() > kMaxBufferedResponse ||
         response.content_length >
-            kMaxBufferedResponse - range_int{parser.header_end}.template to<i64>())
+            (range_constant<kMaxBufferedResponse>() - range_int{parser.header_end}).value())
         return false;
     info.header_end = parser.header_end;
     Controls policy;
     CacheDeltaSeconds age;
     bool age_seen = false, date_seen = false, expires_seen = false;
     HttpDateSeconds date, expires;
-    for (u32 i = 0; i < response.header_count; ++i) {
-        const auto& header = response.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response.header_count; ++i) {
+        const auto& header = response.headers[i.index()];
         const Str name = header.name;
         if (!valid_name(name)) return false;
-        for (i64 j = 0; j < header.value.len.value(); ++j) {
-            const u8 c = byte_value(header.value.ptr[j]);
+        for (::safecpp::range_int<0> j; j < header.value.len.value(); ++j) {
+            const u8 c = byte_value(header.value.ptr[j.index()]);
             if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
         }
         if (eq(name, "cache-control", 13)) {
@@ -480,8 +482,8 @@ struct ResponseInfo {
                    (req.has_content_length && req.content_length != 0);
     key.unsafe = req.method != HttpMethod::GET && req.method != HttpMethod::HEAD &&
                  req.method != HttpMethod::OPTIONS && req.method != HttpMethod::TRACE;
-    for (u32 i = 0; i < req.header_count; ++i) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         const Str name = header.name;
         if (eq(name, "host", 4)) {
             host = header.value;
@@ -514,8 +516,8 @@ struct ResponseInfo {
     if (hosts != 1 || host.len.value() == 0 || req.path.len.value() == 0 || req.path.ptr[0] != '/')
         return false;
     u64 host_hash = hash_bytes(1469598103934665603ull, &tls, sizeof(tls));
-    for (i64 i = 0; i < host.len.value(); ++i) {
-        const u8 c = ascii_lower(host.ptr[i]);
+    for (::safecpp::range_int<0> i; i < host.len.value(); ++i) {
+        const u8 c = ascii_lower(host.ptr[i.index()]);
         host_hash = hash_bytes(host_hash, &c, 1);
     }
     key.host = host_hash;
@@ -524,11 +526,11 @@ struct ResponseInfo {
         !append(key, &tls, sizeof(tls)) || !append(key, &peer, sizeof(peer)) ||
         !append(key, req.path.ptr, req.path.len.value()) || !append(key, "\n", 1))
         return true;
-    for (u32 i = 0; i < req.header_count; ++i) {
-        const auto& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const auto& header = req.headers[i.index()];
         if (ignored_key_header(header.name)) continue;
-        for (i64 j = 0; j < header.name.len.value(); ++j) {
-            const u8 c = ascii_lower(header.name.ptr[j]);
+        for (::safecpp::range_int<0> j; j < header.name.len.value(); ++j) {
+            const u8 c = ascii_lower(header.name.ptr[j.index()]);
             if (!append(key, &c, 1)) return true;
         }
         if (!append(key, ":", 1) || !append(key, header.value.ptr, header.value.len.value()) ||
@@ -609,7 +611,7 @@ bool HttpCachePolicy::prepare_record(
     ResponseInfo info;
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
         range_int{info.header_end}.value() > length || info.parsed.content_length < 0 ||
-        info.parsed.content_length != length - range_int{info.header_end}.template to<i64>())
+        info.parsed.content_length != (response_length - range_int{info.header_end}).value())
         return false;
     const u64 kRemainingUs = info.remaining_us;
     u64 max_remaining = 0;
@@ -642,7 +644,8 @@ u64 http_cache_config_identity() {
     range_int<1, kMaxWholeSeconds + 1> seconds;
     range_int<0, 1'000'000'000> nanos;
     if (!seconds.try_set(now.tv_sec) || !nanos.try_set(now.tv_nsec)) return 0;
-    const u64 whole = seconds.to_u64() * kMicrosPerSecond;
+    u64 whole;
+    if (mul_overflow(seconds.to_u64(), kMicrosPerSecond, &whole)) return 0;
     const u64 fractional = nanos.divided_by<1000>().to_u64();
     u64 result;
     if (add_overflow(whole, fractional, &result)) return 0;

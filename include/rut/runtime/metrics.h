@@ -4,6 +4,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/rate_limit.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -27,7 +28,8 @@ struct LatencyHistogram {
     u64 count;   // total number of samples
 
     void init() {
-        for (u32 i = 0; i < kBucketCount; i++) buckets[i] = 0;
+        for (::safecpp::range_int<0, __int128_t{kBucketCount} + 1> i; i < kBucketCount; ++i)
+            buckets[i.index()] = 0;
         sum_us = 0;
         count = 0;
     }
@@ -110,9 +112,10 @@ struct ShardMetrics {
 
     void on_background_timer(BackgroundTimerEvent event) {
         const i64 count = background_timer_count(event);
-        if (count < INT64_MAX)
+        i64 next = count;
+        if (try_add_to(&next, 1))
             __atomic_store_n(
-                &background_timer_events[std::to_underlying(event)], count + 1, __ATOMIC_RELAXED);
+                &background_timer_events[std::to_underlying(event)], next, __ATOMIC_RELAXED);
     }
 
     // --- Connection metrics ---
@@ -136,10 +139,13 @@ struct ShardMetrics {
         rate_limit_rejected_total = 0;
         for (auto& count : rate_limit_rejected_by_reason) count = 0;
         constexpr i64 kScopeCount = kRateLimitScopeCount;
-        for (i64 scope = 0; scope < kScopeCount; scope++) {
-            rate_limit_rules_evaluated_by_scope[scope] = 0;
-            for (u32 reason = 0; reason < kRateLimitRuleReasonCount; reason++)
-                rate_limit_rules_rejected_by_scope_reason[scope][reason] = 0;
+        for (::safecpp::range_int<0, __int128_t{kScopeCount} + 1> scope; scope < kScopeCount;
+             ++scope) {
+            rate_limit_rules_evaluated_by_scope[scope.index()] = 0;
+            for (::safecpp::range_int<0, __int128_t{kRateLimitRuleReasonCount} + 1> reason;
+                 reason < kRateLimitRuleReasonCount;
+                 ++reason)
+                rate_limit_rules_rejected_by_scope_reason[scope.index()][reason.index()] = 0;
         }
         grpc_started = grpc_active = 0;
         for (auto& count : grpc_completed) count = 0;
@@ -163,7 +169,8 @@ struct ShardMetrics {
     }
 
     void on_close() {
-        if (connections_active > 0) connections_active--;
+        if (connections_active > 0 && !try_subtract_from(&connections_active, u64{1}))
+            RUT_TRAP("active connection count underflow");
         TelemetryCounter<u64>::increment(&connections_closed);
     }
 
@@ -173,7 +180,8 @@ struct ShardMetrics {
     }
 
     void on_grpc_complete(u8 status, u64 duration_us) {
-        if (grpc_active > 0) grpc_active--;
+        if (grpc_active > 0 && !try_subtract_from(&grpc_active, u64{1}))
+            RUT_TRAP("active gRPC count underflow");
         range_int<0, sizeof(grpc_completed) / sizeof(grpc_completed[0])> status_slot;
         if (!status_slot.try_set(status)) status_slot = range_constant<2>();
         auto& completed = status_slot.at(grpc_completed);
@@ -189,13 +197,14 @@ struct ShardMetrics {
         TelemetryCounter<u64>::increment(&rate_limit_attempts_total);
         constexpr i64 kScopeCount = kRateLimitScopeCount;
         constexpr i64 kReasonCount = kRateLimitRuleReasonCount;
-        for (i64 scope = 0; scope < kScopeCount; scope++) {
-            TelemetryCounter<u64>::increment(&rate_limit_rules_evaluated_by_scope[scope],
-                                             decision.rules_evaluated_by_scope[scope]);
-            for (i64 i = 0; i < kReasonCount; i++)
+        for (::safecpp::range_int<0, __int128_t{kScopeCount} + 1> scope; scope < kScopeCount;
+             ++scope) {
+            TelemetryCounter<u64>::increment(&rate_limit_rules_evaluated_by_scope[scope.index()],
+                                             decision.rules_evaluated_by_scope[scope.index()]);
+            for (::safecpp::range_int<0, __int128_t{kReasonCount} + 1> i; i < kReasonCount; ++i)
                 TelemetryCounter<u64>::increment(
-                    &rate_limit_rules_rejected_by_scope_reason[scope][i],
-                    decision.rules_rejected_by_scope_reason[scope][i]);
+                    &rate_limit_rules_rejected_by_scope_reason[scope.index()][i.index()],
+                    decision.rules_rejected_by_scope_reason[scope.index()][i.index()]);
         }
         if (decision.allowed) return;
         TelemetryCounter<u64>::increment(&rate_limit_rejected_total);
@@ -224,9 +233,14 @@ struct ShardMetrics {
         TelemetryCounter<u64>::increment(&rejected);
     }
 
+    void on_request_inactive() {
+        if (requests_active > 0 && !try_subtract_from(&requests_active, u64{1}))
+            RUT_TRAP("active request count underflow");
+    }
+
     void on_request_complete(u32 duration_us) {
         TelemetryCounter<u64>::increment(&requests_total);
-        if (requests_active > 0) requests_active--;
+        on_request_inactive();
         request_latency.record(duration_us);
     }
 };
@@ -238,38 +252,52 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
     ShardMetrics agg;
     agg.init();
 
-    for (u32 i = 0; i < count; i++) {
-        const auto& s = *shards[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        const auto& s = *shards[i.index()];
         TelemetryCounter<u64>::increment(&agg.requests_total, s.requests_total);
         TelemetryCounter<u64>::increment(&agg.requests_active, s.requests_active);
         TelemetryCounter<u64>::increment(&agg.rate_limit_attempts_total,
                                          s.rate_limit_attempts_total);
         TelemetryCounter<u64>::increment(&agg.rate_limit_rejected_total,
                                          s.rate_limit_rejected_total);
-        for (u32 reason = 0; reason < ShardMetrics::kRateLimitReasonCount; reason++)
-            TelemetryCounter<u64>::increment(&agg.rate_limit_rejected_by_reason[reason],
-                                             s.rate_limit_rejected_by_reason[reason]);
-        for (u32 scope = 0; scope < ShardMetrics::kRateLimitScopeCount; scope++) {
-            TelemetryCounter<u64>::increment(&agg.rate_limit_rules_evaluated_by_scope[scope],
-                                             s.rate_limit_rules_evaluated_by_scope[scope]);
-            for (u32 reason = 0; reason < ShardMetrics::kRateLimitRuleReasonCount; reason++)
+        for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitReasonCount} + 1> reason;
+             reason < ShardMetrics::kRateLimitReasonCount;
+             ++reason)
+            TelemetryCounter<u64>::increment(&agg.rate_limit_rejected_by_reason[reason.index()],
+                                             s.rate_limit_rejected_by_reason[reason.index()]);
+        for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitScopeCount} + 1> scope;
+             scope < ShardMetrics::kRateLimitScopeCount;
+             ++scope) {
+            TelemetryCounter<u64>::increment(
+                &agg.rate_limit_rules_evaluated_by_scope[scope.index()],
+                s.rate_limit_rules_evaluated_by_scope[scope.index()]);
+            for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitRuleReasonCount} + 1>
+                     reason;
+                 reason < ShardMetrics::kRateLimitRuleReasonCount;
+                 ++reason)
                 TelemetryCounter<u64>::increment(
-                    &agg.rate_limit_rules_rejected_by_scope_reason[scope][reason],
-                    s.rate_limit_rules_rejected_by_scope_reason[scope][reason]);
+                    &agg.rate_limit_rules_rejected_by_scope_reason[scope.index()][reason.index()],
+                    s.rate_limit_rules_rejected_by_scope_reason[scope.index()][reason.index()]);
         }
-        for (i64 event = 0; event < ShardMetrics::kBackgroundTimerEventCount; ++event) {
-            i64 sum = 0;
-            const i64 count = s.background_timer_count(static_cast<BackgroundTimerEvent>(event));
-            agg.background_timer_events[event] =
-                add_overflow(agg.background_timer_events[event], count, &sum) ? INT64_MAX : sum;
+        for (::safecpp::range_int<0, __int128_t{ShardMetrics::kBackgroundTimerEventCount} + 1>
+                 event;
+             event < ShardMetrics::kBackgroundTimerEventCount;
+             ++event) {
+            const i64 count =
+                __atomic_load_n(&s.background_timer_events[event.index()], __ATOMIC_RELAXED);
+            if (!try_add_to(&agg.background_timer_events[event.index()], count))
+                agg.background_timer_events[event.index()] = INT64_MAX;
         }
         TelemetryCounter<u64>::increment(&agg.grpc_started, s.grpc_started);
         TelemetryCounter<u64>::increment(&agg.grpc_active, s.grpc_active);
-        for (u32 code = 0; code < 17; code++)
-            TelemetryCounter<u64>::increment(&agg.grpc_completed[code], s.grpc_completed[code]);
-        for (u32 b = 0; b < LatencyHistogram::kBucketCount; b++)
-            TelemetryCounter<u64>::increment(&agg.grpc_latency.buckets[b],
-                                             s.grpc_latency.buckets[b]);
+        for (const auto code : ::safecpp::checked_index_range<17>::constant<17>())
+            TelemetryCounter<u64>::increment(&agg.grpc_completed[code.index()],
+                                             s.grpc_completed[code.index()]);
+        for (::safecpp::range_int<0, __int128_t{LatencyHistogram::kBucketCount} + 1> b;
+             b < LatencyHistogram::kBucketCount;
+             ++b)
+            TelemetryCounter<u64>::increment(&agg.grpc_latency.buckets[b.index()],
+                                             s.grpc_latency.buckets[b.index()]);
         TelemetryCounter<u64>::increment(&agg.grpc_latency.sum_us, s.grpc_latency.sum_us);
         TelemetryCounter<u64>::increment(&agg.grpc_latency.count, s.grpc_latency.count);
         TelemetryCounter<u64>::increment(&agg.connections_total, s.connections_total);
@@ -280,9 +308,11 @@ inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
         TelemetryCounter<u64>::increment(&agg.memory_slices_free, s.memory_slices_free);
         TelemetryCounter<u64>::increment(&agg.memory_connections_used, s.memory_connections_used);
 
-        for (u32 b = 0; b < LatencyHistogram::kBucketCount; b++) {
-            TelemetryCounter<u64>::increment(&agg.request_latency.buckets[b],
-                                             s.request_latency.buckets[b]);
+        for (::safecpp::range_int<0, __int128_t{LatencyHistogram::kBucketCount} + 1> b;
+             b < LatencyHistogram::kBucketCount;
+             ++b) {
+            TelemetryCounter<u64>::increment(&agg.request_latency.buckets[b.index()],
+                                             s.request_latency.buckets[b.index()]);
         }
         TelemetryCounter<u64>::increment(&agg.request_latency.sum_us, s.request_latency.sum_us);
         TelemetryCounter<u64>::increment(&agg.request_latency.count, s.request_latency.count);

@@ -1,6 +1,7 @@
 #include "../testing/posix.h"
 #include "../testing/test_buffer.h"
 #include "fixture_privileged_ancestry.h"
+#include "safecpp/checked_index_range.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -28,7 +29,7 @@ bool check(bool condition, const char* message) {
 bool parser_tests() {
     ancestry::RetainedAnchorEvidence stat;
     std::string valid_stat = "1234 (fixture) S 42 1234 42";
-    for (int field = 7; field <= 21; ++field) valid_stat += " 0";
+    for (::safecpp::range_int<7, 23> field; field <= 21; ++field) valid_stat += " 0";
     valid_stat += " 987654321";
     bool ok =
         check(ancestry::parse_retained_anchor_stat(valid_stat, stat) && stat.pid == 1234 &&

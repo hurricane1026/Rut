@@ -596,9 +596,11 @@ bool consumer_registry_authenticate_mtls_at(json::Document& document,
 }
 namespace {
 i32 field_hex(char byte) {
-    if (byte >= '0' && byte <= '9') return byte - '0';
-    if (byte >= 'a' && byte <= 'f') return byte - 'a' + 10;
-    if (byte >= 'A' && byte <= 'F') return byte - 'A' + 10;
+    if (byte >= '0' && byte <= '9') return (range_int{byte} - range_constant<'0'>()).to<int>();
+    if (byte >= 'a' && byte <= 'f')
+        return (range_int{byte} - range_constant<'a'>() + range_constant<10>()).to<int>();
+    if (byte >= 'A' && byte <= 'F')
+        return (range_int{byte} - range_constant<'A'>() + range_constant<10>()).to<int>();
     return -1;
 }
 template <size_t Capacity>

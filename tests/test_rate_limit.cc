@@ -1,4 +1,5 @@
 #include "rut/runtime/rate_limit_enforce.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <string.h>
@@ -188,7 +189,8 @@ TEST(rate_limit_enforce, key_hash_boundaries_fail_closed_and_exact_four_succeeds
     CHECK_FALSE(rl_detail::try_mix(1, nullptr, -1, &out));
     CHECK_EQ(out, 0xabcdef);
     RateLimitKeyComponent components[4]{};
-    for (u32 i = 0; i < 4; ++i) components[i].kind = RateLimitKeyKind::Ip;
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        components[i.index()].kind = RateLimitKeyKind::Ip;
     CHECK(try_rate_limit_key(1, components, 4, RateLimitKeyInput{}, &out));
     const u64 exact = out;
     CHECK_FALSE(try_rate_limit_key(1, components, -1, RateLimitKeyInput{}, &out));
@@ -303,7 +305,7 @@ TEST(rate_limit_enforce, rejecting_rule_still_meters_later_rule_in_each_scope) {
                 shard, &global, rules, kTestRateLimitIds, input, 1000));
             // Rejections do not create debt or extend either GCRA recovery time.
             rules.rules[0].emit_interval_us = 60000000;
-            for (u32 i = 0; i < 3; ++i)
+            for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>())
                 CHECK(rate_limit_exceeded_with_limiters(
                     shard, &global, rules, kTestRateLimitIds, input, 1005));
             CHECK(!rate_limit_exceeded_with_limiters(
@@ -390,9 +392,12 @@ TEST(rate_limit_enforce, first_rejection_still_meters_every_tail_of_four_rule_st
     GlobalRateLimiter global{};
     global.reset();
     RateLimitRuleSet rules{};
-    for (u32 i = 0; i < kMaxRateLimitRules; ++i) {
-        REQUIRE_EQ(rules.add_rule(1, 60, 1, i % 2 ? RateLimitScope::Global : RateLimitScope::Shard),
-                   static_cast<i32>(i));
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules;
+         ++i) {
+        REQUIRE_EQ(
+            rules.add_rule(
+                1, 60, 1, i.to<unsigned>() % 2 ? RateLimitScope::Global : RateLimitScope::Shard),
+            ::rut::test::checked_test_integer<int>(i.to<unsigned>()));
     }
     RateLimitKeyInput input{};
     input.peer_addr = 1;
@@ -402,11 +407,12 @@ TEST(rate_limit_enforce, first_rejection_still_meters_every_tail_of_four_rule_st
     rules.count = kMaxRateLimitRules;
     CHECK(rate_limit_exceeded_with_limiters(shard, &global, rules, kTestRateLimitIds, input, 1000));
     for (auto& rule : rules.rules) rule.emit_interval_us = 0;
-    for (u32 i = 1; i < kMaxRateLimitRules; ++i) {
-        rules.rules[i].emit_interval_us = 60000000;
+    for (::safecpp::range_int<1, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules;
+         ++i) {
+        rules.rules[i.index()].emit_interval_us = 60000000;
         CHECK(rate_limit_exceeded_with_limiters(
             shard, &global, rules, kTestRateLimitIds, input, 1000));
-        rules.rules[i].emit_interval_us = 0;
+        rules.rules[i.index()].emit_interval_us = 0;
     }
 }
 
@@ -654,7 +660,9 @@ int main(int argc, char** argv) {
 
 TEST(rate_limit_spec, bounded_append_preserves_full_and_invalid_lists) {
     RateLimitKeySpec key{};
-    for (u8 i = 0; i < kMaxRateLimitKeyComponents; ++i)
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitKeyComponents} + 1> i;
+         i < kMaxRateLimitKeyComponents;
+         ++i)
         REQUIRE(key.add(RateLimitKeyKind::Header, "x", 1));
     CHECK_EQ(key.count, kMaxRateLimitKeyComponents);
     CHECK(!key.add(RateLimitKeyKind::Ip, nullptr, 0));
@@ -665,9 +673,10 @@ TEST(rate_limit_spec, bounded_append_preserves_full_and_invalid_lists) {
     CHECK_EQ(key.comps[0].name[0], 'x');
 
     RateLimitRuleSet rules{};
-    for (u8 i = 0; i < kMaxRateLimitRules; ++i) {
-        REQUIRE_EQ(rules.add_rule(3, 1, 2), i);
-        rules.rules[i].key = key;
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules;
+         ++i) {
+        REQUIRE_EQ(rules.add_rule(3, 1, 2), i.to<::safecpp::u8>());
+        rules.rules[i.index()].key = key;
     }
     CHECK_EQ(rules.add_rule(7, 1, 3), -1);
     CHECK_EQ(rules.count, kMaxRateLimitRules);

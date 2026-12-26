@@ -1,6 +1,7 @@
 #pragma once
 
 #include "safecpp/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -215,7 +216,9 @@ inline void fallback_control_cleanup(FILE* children,
     // Keep retrying enumeration for a fixed number of passes. A broken clock
     // must not turn cleanup into an unbounded wait, and a broken procfs must
     // never cause a broad kill of unrelated processes.
-    for (unsigned pass = 0; pass < kControlFallbackPasses; ++pass) {
+    for (::safecpp::range_int<0, __int128_t{kControlFallbackPasses} + 1> pass;
+         pass < kControlFallbackPasses;
+         ++pass) {
         int status = 0;
         for (;;) {
             const pid_t result = waitpid(-1, &status, WNOHANG);

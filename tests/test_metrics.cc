@@ -1,6 +1,7 @@
 // Per-shard metrics tests: counters, histograms, aggregation, callback integration.
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/prometheus.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -12,8 +13,8 @@ namespace {
 bool prom_contains(const char* hay, u32 hlen, const char* needle) {
     const u32 nlen = static_cast<u32>(strlen(needle));
     if (nlen > hlen) return false;
-    for (size_t i = 0; test::checked_test_sum(i, nlen) <= hlen; test::add_test_count(i))
-        if (memcmp(hay + i, needle, nlen) == 0) return true;
+    for (::safecpp::range_int<0> i; test::checked_test_sum(i.value(), nlen) <= hlen; ++i)
+        if (memcmp(hay + i.to_u64(), needle, nlen) == 0) return true;
     return false;
 }
 }  // namespace
@@ -89,7 +90,8 @@ TEST(histogram, record_multiple_buckets) {
 TEST(histogram, record_same_bucket_accumulates) {
     LatencyHistogram h;
     h.init();
-    for (u32 i = 0; i < 100; i++) h.record(50);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<100>::constant<100>())
+        h.record(50);
     CHECK_EQ(h.buckets[0], 100u);
     CHECK_EQ(h.count, 100u);
     CHECK_EQ(h.sum_us, 5000u);
@@ -107,8 +109,10 @@ TEST(shard_metrics, init_zeros) {
     CHECK_EQ(m.connections_closed, 0u);
     CHECK_EQ(m.rate_limit_attempts_total, 0u);
     CHECK_EQ(m.rate_limit_rejected_total, 0u);
-    for (u32 i = 0; i < ShardMetrics::kRateLimitReasonCount; i++)
-        CHECK_EQ(m.rate_limit_rejected_by_reason[i], 0u);
+    for (::safecpp::range_int<0, __int128_t{ShardMetrics::kRateLimitReasonCount} + 1> i;
+         i < ShardMetrics::kRateLimitReasonCount;
+         ++i)
+        CHECK_EQ(m.rate_limit_rejected_by_reason[i.index()], 0u);
 }
 
 TEST(shard_metrics, rate_limit_rejection_has_one_stable_reason) {
@@ -168,6 +172,20 @@ TEST(shard_metrics, on_close_floor_at_zero) {
     m.on_close();  // should not underflow
     CHECK_EQ(m.connections_active, 0u);
     CHECK_EQ(m.connections_closed, 1u);
+}
+
+TEST(shard_metrics, inactive_request_does_not_record_completion_or_underflow) {
+    ShardMetrics m;
+    m.init();
+    m.on_request_start();
+    m.on_request_inactive();
+    CHECK_EQ(m.requests_active, 0u);
+    m.on_request_inactive();
+    CHECK_EQ(m.requests_active, 0u);
+    CHECK_EQ(m.requests_total, 0u);
+    CHECK_EQ(m.request_latency.count, 0u);
+    m.on_grpc_complete(0, 1);
+    CHECK_EQ(m.grpc_active, 0u);
 }
 
 TEST(shard_metrics, request_lifecycle) {

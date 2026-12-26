@@ -8,6 +8,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/format_integer.h"
+#include "safecpp/checked_index_range.h"
 #ifdef __APPLE__
 #include "rut/runtime/kqueue_event_loop.h"  // IWYU pragma: keep
 #else
@@ -56,8 +57,8 @@ template void expire_connect_attempt<IoUringEventLoop>(IoUringEventLoop*, Connec
 bool h2_apply_forward_request_overrides(Connection& conn, const RouteConfig* config) {
     if (conn.target_transform_recorded &&
         (config == nullptr || !config->target_transform_id_is_valid(conn.target_transform_id) ||
-         config->target_transforms[range_int{conn.target_transform_id}.template to<i64>() - 1]
-                 .mode == ForwardTargetTransformMode::CleanPrefix ||
+         config->target_transforms[::rut::one_based_index(conn.target_transform_id)].mode ==
+             ForwardTargetTransformMode::CleanPrefix ||
          !materialize_request_target_transform(conn, *config)))
         return false;
     return rewrite_request_line_path(conn) && apply_request_header_overrides(conn);
@@ -390,12 +391,12 @@ void capture_request_metadata(Connection& conn) {
         conn.req_client_has_content_length = req.has_content_length;
         conn.req_client_content_length_count = req.content_length_count;
         conn.req_client_transfer_encoding = req.transfer_encoding;
-        for (u32 i = 0; i < req.header_count; i++) {
-            const Str name = req.headers[i].name;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+            const Str name = req.headers[i.index()].name;
             const bool is_transfer_encoding =
                 http_header_name_eq_ci(name.ptr, name.len.value(), "transfer-encoding", 17);
             if (is_transfer_encoding) {
-                const Str value = req.headers[i].value;
+                const Str value = req.headers[i.index()].value;
                 conn.req_client_single_chunked =
                     !conn.req_client_has_transfer_encoding &&
                     req.transfer_encoding == RequestTransferEncoding::FinalChunked &&
@@ -407,10 +408,15 @@ void capture_request_metadata(Connection& conn) {
                 http_header_name_eq_ci(name.ptr, name.len.value(), "expect", 6);
             conn.req_client_has_upgrade_header |=
                 http_header_name_eq_ci(name.ptr, name.len.value(), "upgrade", 7);
-            if (http_header_name_eq_ci(
-                    req.headers[i].name.ptr, req.headers[i].name.len.value(), "connection", 10)) {
+            if (http_header_name_eq_ci(req.headers[i.index()].name.ptr,
+                                       req.headers[i.index()].name.len.value(),
+                                       "connection",
+                                       10)) {
                 conn.req_client_upgrade_token |= http_outbound_connection_value_nominates(
-                    req.headers[i].value.ptr, req.headers[i].value.len.value(), "upgrade", 7);
+                    req.headers[i.index()].value.ptr,
+                    req.headers[i.index()].value.len.value(),
+                    "upgrade",
+                    7);
                 if (conn.req_client_connection_count < 255) {
                     range_int<0, 255> previous;
                     if (!previous.try_set(conn.req_client_connection_count))
@@ -422,18 +428,21 @@ void capture_request_metadata(Connection& conn) {
             }
         }
         if (conn.req_client_connection_count == 1) {
-            for (u32 i = 0; i < req.header_count; i++) {
-                if (http_header_name_eq_ci(req.headers[i].name.ptr,
-                                           req.headers[i].name.len.value(),
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+                if (http_header_name_eq_ci(req.headers[i.index()].name.ptr,
+                                           req.headers[i.index()].name.len.value(),
                                            "connection",
                                            10)) {
                     conn.req_client_connection_close_exact =
-                        req.headers[i].value.len.value() == 5 &&
-                        http_header_name_eq_ci(
-                            req.headers[i].value.ptr, req.headers[i].value.len.value(), "close", 5);
+                        req.headers[i.index()].value.len.value() == 5 &&
+                        http_header_name_eq_ci(req.headers[i.index()].value.ptr,
+                                               req.headers[i.index()].value.len.value(),
+                                               "close",
+                                               5);
                     conn.req_client_connection_keep_alive_exact =
-                        http_connection_value_is_exact_keep_alive(req.headers[i].value.ptr,
-                                                                  req.headers[i].value.len.value());
+                        http_connection_value_is_exact_keep_alive(
+                            req.headers[i.index()].value.ptr,
+                            req.headers[i.index()].value.len.value());
                     break;
                 }
             }
@@ -442,7 +451,8 @@ void capture_request_metadata(Connection& conn) {
         i64 copy_len = req.path.len.value();
         constexpr i64 kPathLimit = sizeof(conn.req_path) - 1;
         if (copy_len > kPathLimit) copy_len = kPathLimit;
-        for (i64 i = 0; i < copy_len; i++) conn.req_path[i] = req.path.ptr[i];
+        for (::safecpp::range_int<0> i; i < copy_len; ++i)
+            conn.req_path[i.index()] = req.path.ptr[i.index()];
         conn.req_path[copy_len] = '\0';
         // The canonical path is a view into the full parser-input path. The
         // copied path may be shorter, so prove the original relationship and
@@ -463,8 +473,10 @@ void capture_request_metadata(Connection& conn) {
                 if (canon_off >= copy_len) {
                     canon_off = copy_len;
                     canon_len = 0;
-                } else if (canon_len > copy_len - canon_off) {
-                    canon_len = copy_len - canon_off;
+                } else {
+                    const auto available =
+                        (range_int{copy_len}.max(range_constant<0>()) - offset).value();
+                    if (canon_len > available) canon_len = available;
                 }
                 conn.req_path_canon = Str{conn.req_path + canon_off, canon_len};
             }
@@ -1209,8 +1221,9 @@ bool format_response_with_body_and_headers(Connection& conn,
     // always dropped — we recompute from body_len_emit to keep framing
     // honest regardless of what the user writes.
     bool user_has_content_type = false;
-    for (u32 i = 0; i < header_count; i++) {
-        if (header_name_eq_literal_ci(headers[i].key_data, headers[i].key_len, "Content-Type")) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < header_count; ++i) {
+        if (header_name_eq_literal_ci(
+                headers[i.index()].key_data, headers[i.index()].key_len, "Content-Type")) {
             user_has_content_type = true;
             break;
         }
@@ -1255,13 +1268,14 @@ bool format_response_with_body_and_headers(Connection& conn,
     reserve(decimal_digit_count(body_len_emit));
     reserve(2);
     if (emit_default_content_type) reserve(kDefaultContentTypeLine);
-    for (u32 i = 0; i < header_count; i++) {
-        if (header_name_eq_literal_ci(headers[i].key_data, headers[i].key_len, "Content-Length")) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < header_count; ++i) {
+        if (header_name_eq_literal_ci(
+                headers[i.index()].key_data, headers[i.index()].key_len, "Content-Length")) {
             continue;
         }
-        reserve(headers[i].key_len);
+        reserve(headers[i.index()].key_len);
         reserve(2);
-        reserve(headers[i].value_len);
+        reserve(headers[i.index()].value_len);
         reserve(2);
     }
     reserve(keep_alive ? kConnKeepAliveLine : kConnCloseLine);
@@ -1308,15 +1322,17 @@ bool format_response_with_body_and_headers(Connection& conn,
                                             sizeof(kDefaultContentType) - 1);
     }
     // User-supplied headers, skipping Content-Length.
-    for (u32 i = 0; i < header_count; i++) {
-        if (header_name_eq_literal_ci(headers[i].key_data, headers[i].key_len, "Content-Length")) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < header_count; ++i) {
+        if (header_name_eq_literal_ci(
+                headers[i.index()].key_data, headers[i.index()].key_len, "Content-Length")) {
             continue;
         }
-        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(headers[i].key_data),
-                                            headers[i].key_len);
+        conn.send_buf.append_up_to_capacity(
+            reinterpret_cast<const u8*>(headers[i.index()].key_data), headers[i.index()].key_len);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(": "), 2);
-        conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(headers[i].value_data),
-                                            headers[i].value_len);
+        conn.send_buf.append_up_to_capacity(
+            reinterpret_cast<const u8*>(headers[i.index()].value_data),
+            headers[i.index()].value_len);
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>("\r\n"), 2);
     }
     // Connection + blank line.
@@ -1365,7 +1381,8 @@ u32 consume_upstream_sent(Connection& conn) {
         return 0;
     }
     range_int<0> remaining;
-    if (!remaining.try_set(kTotal - kSent)) {
+    i64 left;
+    if (!try_difference(kTotal, kSent, &left) || !remaining.try_set(left)) {
         conn.upstream_recv_buf.reset();
         return 0;
     }
@@ -1448,9 +1465,13 @@ void release_health_probe_guard(Connection& conn) {
 // — odr-used from sweep_health_probes in multiple TUs, so a single strong symbol
 // here avoids multiple-definition.
 void reset_backend_health() {
-    for (u16 u = 0; u < RouteConfig::kMaxUpstreams; u++)
-        for (u32 b = 0; b < UpstreamTarget::kMaxBackends; b++) {
-            BackendHealth* h = backend_health(u, b);
+    for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxUpstreams} + 1> u;
+         u < RouteConfig::kMaxUpstreams;
+         ++u)
+        for (::safecpp::range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> b;
+             b < UpstreamTarget::kMaxBackends;
+             ++b) {
+            BackendHealth* h = backend_health(u.to<::safecpp::u16>(), b.to<unsigned>());
             if (h != nullptr) *h = {};
         }
 }

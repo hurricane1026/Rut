@@ -17,6 +17,7 @@
 #include "rut/runtime/timer_wheel.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -624,8 +625,8 @@ bool load_native_program(const char* source,
     // Every serialized slot is checked, including unused fixed-capacity slots;
     // pointer relocation and ownership remain validated by the normal loader.
     const auto visit_route_slots = [&](auto visit) {
-        for (i64 i = 0; i < route_count.value(); ++i)
-            if (!native::visit_all_route_string_slots(c.routes[i], visit)) return false;
+        for (::safecpp::range_int<0> i; i < route_count.value(); ++i)
+            if (!native::visit_all_route_string_slots(c.routes[i.index()], visit)) return false;
         return true;
     };
     if (!native::validate_raw_string_slots(
@@ -638,8 +639,8 @@ bool load_native_program(const char* source,
         return fail("invalid native string length");
     void* const route_destination = c.routes;
     memcpy(route_destination, routes, routes_size.to_u64());
-    for (i64 i = 0; i < route_count.value(); i++) {
-        const auto& route = c.routes[i];
+    for (::safecpp::range_int<0> i; i < route_count.value(); ++i) {
+        const auto& route = c.routes[i.index()];
         if (route.ws_terminate && !ws_valid_message_capacity(route.ws_max_message_size))
             return fail("invalid native WebSocket message limit");
     }
@@ -661,12 +662,12 @@ bool load_native_program(const char* source,
         c.redirect_policy_count > c.kMaxRedirectPolicies ||
         c.strict_local_response_policy_count > c.kMaxStrictLocalResponsePolicies)
         return fail("invalid native configuration counts");
-    for (u32 i = 0; i < c.timer_count; ++i)
-        if (c.timers[i].interval_ms == 0 && c.timers[i].one_shot)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.timer_count; ++i)
+        if (c.timers[i.index()].interval_ms == 0 && c.timers[i.index()].one_shot)
             return fail("invalid native one-shot timer interval");
     if (!c.refresh_timer_generation()) return fail("native timer generation exhausted");
-    for (u32 i = 0; i < c.upstream_count; ++i) {
-        const auto& target = c.upstreams[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.upstream_count; ++i) {
+        const auto& target = c.upstreams[i.index()];
         const size_t dns_len = strnlen(target.dns_host, sizeof(target.dns_host));
         range_int<0, sizeof(target.dns_host)> dns_size;
         if (!dns_size.try_set(dns_len)) return fail("invalid native upstream DNS name");
@@ -749,14 +750,15 @@ bool load_native_program(const char* source,
     const auto* symbols = reinterpret_cast<const native::Symbol*>(symbol_data);
     auto field_valid = [&](u32 field) {
         return field <= sizeof(c) - sizeof(void*) &&
-               (field + sizeof(void*) <= routes_size.to_u64() ||
+               ((range_int{field} + range_constant<sizeof(void*)>()).to_u64() <=
+                    routes_size.to_u64() ||
                 (field >= native::metadata_offset(c) &&
-                 field + sizeof(void*) <=
+                 (range_int{field} + range_constant<sizeof(void*)>()).to_u64() <=
                      (range_int{native::metadata_offset(c)} + range_int{h.metadata_size})
                          .to_u64()));
     };
-    for (u32 i = 0; i < h.relocation_count; i++) {
-        const auto& r = relocs[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < h.relocation_count; ++i) {
+        const auto& r = relocs[i.index()];
         if (!field_valid(r.field) ||
             (r.blob_offset ? r.blob_offset >= h.size : r.config_offset >= sizeof(c)))
             return fail("invalid native relocation");
@@ -765,16 +767,16 @@ bool load_native_program(const char* source,
         memcpy(
             reinterpret_cast<u8*>(&c) + r.field, reinterpret_cast<const void*>(&ptr), sizeof(ptr));
     }
-    for (u32 i = 0; i < h.symbol_count; i++) {
-        const auto& s = symbols[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < h.symbol_count; ++i) {
+        const auto& s = symbols[i.index()];
         if (!field_valid(s.field) || !memchr(s.name, '\0', sizeof(s.name)))
             return fail("invalid native symbol");
         void* fn = dlsym(out.library, s.name);
         if (!fn) return fail("missing native handler symbol");
         memcpy(reinterpret_cast<u8*>(&c) + s.field, reinterpret_cast<const void*>(&fn), sizeof(fn));
     }
-    for (i64 i = 0; i < route_count.value(); i++) {
-        const auto& route = c.routes[i];
+    for (::safecpp::range_int<0> i; i < route_count.value(); ++i) {
+        const auto& route = c.routes[i.index()];
         if (!route.ws_terminate) {
             if (route.ws_open_handler || route.ws_close_handler)
                 return fail("invalid native WebSocket lifecycle route");
@@ -792,21 +794,23 @@ bool load_native_program(const char* source,
     if (h.regex_count && !out.regex_handles.init(h.regex_count))
         return fail("cannot allocate regex handles");
     const auto* regexes = reinterpret_cast<const native::Regex*>(regex_data);
-    for (u32 i = 0; i < h.regex_count; i++) {
-        const auto& r = regexes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < h.regex_count; ++i) {
+        const auto& r = regexes[i.index()];
         const auto database_offset = r.database_offset;
         const auto blob_size = h.size;
+        decltype(h.size) remaining;
         if (!memchr(r.symbol, '\0', sizeof(r.symbol)) || database_offset >= blob_size ||
-            r.database_size > blob_size - database_offset)
+            !try_difference(blob_size, database_offset, &remaining) || r.database_size > remaining)
             return fail("invalid native regex record");
         auto** slot = static_cast<void**>(dlsym(out.library, r.symbol));
         if (!slot) return fail("missing native regex slot");
         void* handle = rut_helper_regex_deserialize(
             reinterpret_cast<const char*>(bytes + r.database_offset), r.database_size);
         if (!handle) return fail("cannot initialize native regex");
-        out.regex_handles[i] = RegexOwner::adopt(reinterpret_cast<RegexHandle*>(handle));
+        out.regex_handles.data()[i.index()] =
+            RegexOwner::adopt(reinterpret_cast<RegexHandle*>(handle));
         // The native module borrows the handle until every shard has joined.
-        *slot = out.regex_handles[i].get();
+        *slot = out.regex_handles.data()[i.index()].get();
     }
     if (h.dispatch == RouteConfig::DispatchKind::SegmentTrie) c.use_segment_trie();
     range_int<0, RouteConfig::kMaxRoutes + 1> cache_routes;
@@ -838,8 +842,8 @@ bool load_native_program(const char* source,
         c.rs256_configuration_bytes_used > sizeof(c.rs256_configuration_bytes))
         return fail("invalid native RS256 configuration counts");
     // Only owned configuration byte views may reach the public-key parser.
-    for (u32 i = 0; i < c.rs256_configuration_count; ++i) {
-        const auto text = c.rs256_configurations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.rs256_configuration_count; ++i) {
+        const auto text = c.rs256_configurations[i.index()];
         if (!byte_span_within(c.rs256_configuration_bytes,
                               c.rs256_configuration_bytes_used,
                               text.ptr,
@@ -853,8 +857,8 @@ bool load_native_program(const char* source,
         c.es256_configuration_bytes_used > sizeof(c.es256_configuration_bytes))
         return fail("invalid native ES256 configuration counts");
     // Only owned configuration byte views may reach the public-key parser.
-    for (u32 i = 0; i < c.es256_configuration_count; ++i) {
-        const auto text = c.es256_configurations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.es256_configuration_count; ++i) {
+        const auto text = c.es256_configurations[i.index()];
         if (!byte_span_within(c.es256_configuration_bytes,
                               c.es256_configuration_bytes_used,
                               text.ptr,
@@ -867,7 +871,8 @@ bool load_native_program(const char* source,
     // Resolve only in the gateway parent, before any listener or shard exists.
     // The compiler producer and offline eBPF export must never query DNS.
     bool needs_dns = false;
-    for (u32 i = 0; i < c.upstream_count; ++i) needs_dns |= c.upstreams[i].dns_host[0] != 0;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.upstream_count; ++i)
+        needs_dns |= c.upstreams[i.index()].dns_host[0] != 0;
     if (needs_dns && request_ebpf_plan)
         return fail("upstream DNS is unavailable in offline eBPF plans");
     if (needs_dns) {
@@ -875,8 +880,8 @@ bool load_native_program(const char* source,
         resolver.init();
         const u64 deadline =
             (bounded_quotient<1000>(monotonic_us()) + range_int<3000, 3001>{}).to_u64();
-        for (u32 i = 0; i < c.upstream_count; ++i) {
-            auto& target = c.upstreams[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.upstream_count; ++i) {
+            auto& target = c.upstreams[i.index()];
             if (!target.dns_host[0]) continue;
             DnsQuery query;
             u64 expires = 0;
@@ -906,9 +911,9 @@ bool load_native_program(const char* source,
                 out.destroy();
                 return false;
             }
-            out.dns_expires[i] = expires;
-            for (u32 j = 0; j < query.result.count; ++j)
-                if (!target.add_addr(ntohl(query.result.addresses[j]), target.dns_port))
+            out.dns_expires[i.index()] = expires;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < query.result.count; ++j)
+                if (!target.add_addr(ntohl(query.result.addresses[j.index()]), target.dns_port))
                     return fail("cannot materialize upstream DNS targets");
             if (!target.failover_valid()) return fail("invalid resolved upstream targets");
         }
@@ -923,10 +928,10 @@ bool load_native_program(const char* source,
 void activate_native_program(const NativeProgram& p) {
     i64 caps[RouteConfig::kMaxCacheInstances]{};
     u64 ids[RouteConfig::kMaxCacheInstances]{};
-    for (i64 i = 0; i < range_int{p.config.cache_instance_count}.value(); i++) {
-        const auto& e = p.config.cache_instances[i];
-        caps[i] = e.capacity;
-        ids[i] = cache_instance_identity(e.name, e.name_len);
+    for (::safecpp::range_int<0> i; i < range_int{p.config.cache_instance_count}.value(); ++i) {
+        const auto& e = p.config.cache_instances[i.index()];
+        caps[i.index()] = e.capacity;
+        ids[i.index()] = cache_instance_identity(e.name, e.name_len);
     }
     cache_registry_publish(caps, ids, p.config.cache_instance_count, &p);
     using HashCount = range_int<0, RouteConfig::kMaxHashInstances + 1>;

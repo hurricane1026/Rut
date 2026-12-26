@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
+#include "safecpp/checked_index_range.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -47,7 +48,8 @@ void put(u8* p, u16 v) {
     auto* output = reinterpret_cast<u8*>(out);
     if (!wire_size.try_set(len) || !at.try_set(*offset) || at.value() > len) return false;
     const auto wire_last = wire_size - range_constant<1>();
-    for (i64 labels = 0; labels < 128; ++labels) {
+    for ([[maybe_unused]] const auto labels :
+         ::safecpp::checked_index_range<128>::constant<128>()) {
         WireByteIndex wire_idx;
         if (!wire_idx.try_set_at_most(at, wire_last)) return false;
         const auto kStart = at;
@@ -80,7 +82,7 @@ void put(u8* p, u16 v) {
             output[used.index()] = '.';
             if (!used.try_set((used + range_constant<1>()).value())) return false;
         }
-        for (i64 i = 0; i < range_int{kN}.value(); ++i) {
+        for (::safecpp::range_int<0> i; i < range_int{kN}.value(); ++i) {
             if (!wire_idx.try_set_at_most(at, wire_last)) return false;
             const u8 kC = lower(p[wire_idx.index()]);
             if (!at.try_set((at + range_constant<1>()).value())) return false;
@@ -150,10 +152,10 @@ bool dns_hostname(char* name) {
     put(p + 4, 1);
     const auto limit = bounded_capacity;
     i64 at = 12, start = 0;
-    for (i64 i = 0; i <= kLen; ++i) {
-        if (name[i] && name[i] != '.') continue;
+    for (::safecpp::range_int<0> i; i <= kLen; ++i) {
+        if (name[i.index()] && name[i.index()] != '.') continue;
         range_int<0, __int128_t{UINT32_MAX} + 1> index, source_start;
-        if (!index.try_set(i) || !source_start.try_set(start)) return 0;
+        if (!index.try_set(i.value()) || !source_start.try_set(start)) return 0;
         range_int<1, 64> label;
         if (!label.try_set((index - source_start).value())) return 0;
         const u8 kN = label.to<u8>();
@@ -210,8 +212,8 @@ bool dns_hostname(char* name) {
         u16 type = 0, size = 0;
     };
     Record records[64]{};
-    for (u32 i = 0; i < kTotal; ++i) {
-        auto& r = records[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kTotal; ++i) {
+        auto& r = records[i.index()];
         if (!name_at(p, len, &at, r.owner)) return DnsAnswer::Invalid;
         range_int<0, __int128_t{UINT32_MAX} + 1> cursor;
         if (!cursor.try_set(at)) return DnsAnswer::Invalid;
@@ -229,18 +231,19 @@ bool dns_hostname(char* name) {
     }
     if (at != len) return DnsAnswer::Invalid;
     if (!copy_dns_name(result.canonical, name)) return DnsAnswer::Invalid;
-    for (u32 depth = 0; depth <= 8; ++depth) {
+    for (::safecpp::range_int<0, 10> depth; depth <= 8; ++depth) {
         bool alias = false;
         char target[254]{};
-        for (u32 i = 0; i < kAnswers; ++i) {
-            const auto& r = records[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kAnswers; ++i) {
+            const auto& r = records[i.index()];
             if (strcmp(r.owner, result.canonical) != 0) continue;
             if (r.type == 1) {
                 if (r.size != 4) return DnsAnswer::Invalid;
                 u32 address = 0;
                 memcpy(&address, p + r.data, 4);
                 bool duplicate = false;
-                for (u32 j = 0; j < result.count; ++j) duplicate |= result.addresses[j] == address;
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < result.count; ++j)
+                    duplicate |= result.addresses[j.index()] == address;
                 if (!duplicate) {
                     if (result.count < 8) {
                         result.addresses[result.count] = address;
@@ -267,7 +270,7 @@ bool dns_hostname(char* name) {
             }
         }
         if (result.count) return alias ? DnsAnswer::Invalid : DnsAnswer::Addresses;
-        if (!alias) return depth ? DnsAnswer::Alias : DnsAnswer::Failure;
+        if (!alias) return depth.to<unsigned>() ? DnsAnswer::Alias : DnsAnswer::Failure;
         if (depth == 8 || !strcmp(target, result.canonical)) return DnsAnswer::Invalid;
         memcpy(result.canonical, target, sizeof(target));
     }
@@ -325,10 +328,8 @@ void DnsResolver::init() {
                 strcmp(e.name, host) != 0)
                 continue;
             range_int<1, __int128_t{kAddressSlots} + 1> cached_count;
-            range_int<0, kAddressSlots> selected;
-            if (!cached_count.try_set(e.result.count) ||
-                !selected.try_set(e.next % cached_count.to<decltype(e.result.count)>()))
-                continue;
+            if (!cached_count.try_set(e.result.count)) continue;
+            const auto selected = bounded_remainder(e.next, cached_count);
             q.result = e.result;
             e.next = wrap_seq<RingSeqTag>(e.next).next().raw();
             auto& first = range_constant<0>().at(q.result.addresses);

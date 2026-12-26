@@ -1,4 +1,5 @@
 #include "core/expected.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <stdint.h>
@@ -219,7 +220,8 @@ TEST(try_macro, first_error) {
 
 TEST(try_macro, second_error) {
     char big[1024];
-    for (int i = 0; i < 1023; ++i) big[i] = 'x';
+    for (const auto i : ::safecpp::checked_index_range<1023>::constant<1023>())
+        big[i.index()] = 'x';
     big[1023] = '\0';
     auto r = try_pipeline(big);
     CHECK(!r.has_value());
@@ -302,7 +304,8 @@ TEST(and_then, first_error) {
 
 TEST(and_then, second_error) {
     char big[1024];
-    for (int i = 0; i < 1023; ++i) big[i] = 'x';
+    for (const auto i : ::safecpp::checked_index_range<1023>::constant<1023>())
+        big[i.index()] = 'x';
     big[1023] = '\0';
     auto r = parse(big).and_then(checked_double);
     CHECK(!r.has_value());
@@ -388,7 +391,8 @@ TEST(mixed, chain_success) {
 
 TEST(mixed, chain_error_midway) {
     char big[1024];
-    for (int i = 0; i < 1023; ++i) big[i] = 'x';
+    for (const auto i : ::safecpp::checked_index_range<1023>::constant<1023>())
+        big[i.index()] = 'x';
     big[1023] = '\0';
     auto r = parse(big)
                  .and_then(checked_double)  // 1023 > 1000, error

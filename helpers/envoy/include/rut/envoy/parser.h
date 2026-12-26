@@ -98,7 +98,7 @@ constexpr u32 kMaxDispatchableMatchLen = 62u;
 // this is ever called) already guarantees is there.
 inline i64 prefix_node_text_len(Str prefix) {
     if (prefix.eq(lit_str("/"))) return 1u;
-    return prefix.len.value() - 1u;
+    return (prefix.len - ::rut::range_constant<1>()).value();
 }
 
 // Exactly one of `prefix` / `path` is set, selected by `kind`. Both admit

@@ -1,7 +1,9 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "rut/common/trap.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 
@@ -43,7 +45,7 @@ public:
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
 
-        const size_t bytes = elements.to_u64() * sizeof(T);
+        const size_t bytes = byte_count(elements);
         void* region =
             mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (region == MAP_FAILED)
@@ -68,7 +70,7 @@ public:
         if (constructed_) {
             next.construct_to(constructed_);
             // The old mapping bounds the entire constructed prefix.
-            __builtin_memcpy(next.ptr_, ptr_, range_int{constructed_}.to_u64() * sizeof(T));
+            __builtin_memcpy(next.ptr_, ptr_, byte_count(range_int{constructed_}));
         }
 
         destroy();
@@ -91,7 +93,7 @@ public:
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
         }
 
-        const size_t bytes = elements.to_u64() * sizeof(T);
+        const size_t bytes = byte_count(elements);
 #ifdef MAP_POPULATE
         void* region = mmap(nullptr,
                             bytes,
@@ -132,7 +134,7 @@ public:
         }
         constructed_ = 0;
         // init_lazy checked the byte count before creating this mapping.
-        munmap(ptr_, range_int{count_}.to_u64() * sizeof(T));
+        munmap(ptr_, byte_count(range_int{count_}));
         ptr_ = nullptr;
         count_ = 0;
     }
@@ -151,6 +153,14 @@ public:
     [[nodiscard]] const T* end() const { return ptr_ ? ptr_ + range_int{count_}.index() : nullptr; }
 
 private:
+    // Call only for a count whose mapping-size bound has already been checked.
+    [[nodiscard]] static size_t byte_count(range_int<0, __int128_t{UINT32_MAX} + 1> count) {
+        size_t bytes;
+        if (!try_product(count.to_u64(), sizeof(T), &bytes))
+            RUT_TRAP("MappedArray byte count exceeds the mapping size limit");
+        return bytes;
+    }
+
     T* ptr_ = nullptr;
     u32 count_ = 0;
     u32 constructed_ = 0;

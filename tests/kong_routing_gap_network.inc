@@ -79,7 +79,7 @@ TEST(kong_routing_gap, legacy_clean_profile_refuses_tls_and_h2_materialization) 
     RouteConfig config{};
     REQUIRE_EQ(config.add_target_transform({{"/api/", 5}, {"/v1/", 4}}), 1u);
     const char kRequest[] = "GET /api/users HTTP/1.1\r\nHost: client\r\n\r\n";
-    for (u32 mode = 0; mode < 2; mode++) {
+    for (::safecpp::range_int<0, 3> mode; mode < 2; ++mode) {
         auto* conn = setup_target_transform_request(loop, config, kRequest, sizeof(kRequest) - 1);
         REQUIRE(conn != nullptr);
         const auto kOriginalProtocol = conn->protocol;
@@ -169,7 +169,7 @@ TEST(kong_routing_gap,
     REQUIRE_LT(test::checked_test_sum<size_t>(kHeader, kBody), sizeof(request));
     __builtin_memset(request + kHeader, 'b', kBody);
     const auto kLength = test::checked_test_sum<size_t>(kHeader, kBody);
-    for (u32 attempt = 0; attempt < 4; attempt++) {
+    for (::safecpp::range_int<0, 5> attempt; attempt < 4; ++attempt) {
         auto* conn = setup_target_transform_request(loop, config, request, kLength);
         REQUIRE(conn != nullptr);
         conn->json_arena.backend.pool = &arena_pool;

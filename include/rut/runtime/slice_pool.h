@@ -8,6 +8,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slice_lease.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -284,7 +285,7 @@ struct SlicePool {
             const auto steps =
                 (range_int{prealloc} + range_int<__int128_t{kGrowStep} - 1, kGrowStep>{})
                     .divided_by<kGrowStep>();
-            for (i64 s = 0; s < steps.value() && count < max_count; s++) {
+            for (::safecpp::range_int<0> s; s < steps.value() && count < max_count; ++s) {
                 if (!grow()) {
                     destroy();
                     return core::make_unexpected(Error::from_errno(Error::Source::SlicePool));
@@ -640,7 +641,7 @@ private:
             bulk_cached_count =
                 decrement_count(range_int{bulk_cached_count}).to<decltype(bulk_cached_count)>();
         bulk_in_use[idx.divided_by<64>().index()] |=
-            u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
+            bit_mask_at<u64>(bounded_remainder<64>(idx.to_u64()));
         study_bulk_borrowed = increment_count(range_int{study_bulk_borrowed}, capacity)
                                   .to<decltype(study_bulk_borrowed)>();
         if (study_bulk_borrowed > study_bulk_peak_borrowed)
@@ -731,7 +732,7 @@ private:
         if (!try_slice_index<kBulkSliceSize>(bulk_base, bulk_max_count, ptr, &idx)) return;
         if (published_.data()[idx.index()].storage) RUT_TRAP("published bulk slice still owned");
         u64& word = bulk_in_use[idx.divided_by<64>().index()];
-        const u64 bit = u64{1} << bounded_remainder<64>(idx.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(idx.to_u64()));
         if ((word & bit) == 0) return;  // double-free detection
         const auto capacity = range_int{bulk_max_count};
         BulkSlot slot;

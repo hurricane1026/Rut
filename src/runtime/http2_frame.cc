@@ -2,6 +2,7 @@
 
 #include "rut/common/integer_types.h"
 #include "rut/common/range_int.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -88,8 +89,8 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 [[nodiscard]] ParseStatus match_client_preface(const u8* buf, i64 len) {
     constexpr i64 kPrefaceLen = range_constant<kClientPrefaceLen>().value();
     const i64 kCmp = len < kPrefaceLen ? len : kPrefaceLen;
-    for (i64 i = 0; i < kCmp; i++) {
-        if (buf[i] != kClientPreface[i]) return ParseStatus::Error;
+    for (::safecpp::range_int<0> i; i < kCmp; ++i) {
+        if (buf[i.index()] != kClientPreface[i.index()]) return ParseStatus::Error;
     }
     if (len < kPrefaceLen) return ParseStatus::Incomplete;
     return ParseStatus::Complete;
@@ -98,7 +99,7 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 [[nodiscard]] Http2Error parse_settings(const u8* payload, i64 len, Http2Settings* s) {
     range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> payload_len;
     if (!payload_len.try_set(len) || len % 6 != 0) return Http2Error::FrameSizeError;
-    for (i64 i = 0; i < payload_len.divided_by<6>().value(); ++i) {
+    for (::safecpp::range_int<0> i; i < payload_len.divided_by<6>().value(); ++i) {
         const u16 kId = read_u16(payload);
         const auto kVal = read_u32(payload + 2);
         switch (Http2SettingId{kId}) {

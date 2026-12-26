@@ -1,4 +1,5 @@
 #include "rut/runtime/auth.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <openssl/evp.h>
@@ -73,9 +74,11 @@ TEST(auth, credential_capacity_boundaries) {
         encoded, reinterpret_cast<const u8*>(credentials), kMaxBasicCredentialBytes);
     char header[6 + sizeof(encoded)];
     const char prefix[] = "Basic ";
-    for (u32 i = 0; i < 6; ++i) header[i] = prefix[i];
-    for (size_t i = 0; i < kEncodedLen; test::add_test_count(i))
-        header[test::checked_test_sum(i, 6)] = test::checked_test_integer<char>(encoded[i]);
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+        header[i.index()] = prefix[i.index()];
+    for (::safecpp::range_int<0> i; i < kEncodedLen; ++i)
+        header[test::checked_test_sum(i.to_u64(), 6)] =
+            test::checked_test_integer<char>(encoded[i.index()]);
     CHECK(basic_matches({header, test::checked_test_sum<size_t>(kEncodedLen, 6)},
                         {credentials, kMaxBasicCredentialBytes}));
     CHECK(!basic_matches({header, test::checked_test_sum<size_t>(kEncodedLen, 6)},

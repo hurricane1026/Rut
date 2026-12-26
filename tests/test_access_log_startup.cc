@@ -1,4 +1,5 @@
 #include "posix.h"
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/access_log_startup.h"
 #include "test.h"
 #include <filesystem>
@@ -36,7 +37,8 @@ AccessLogSinkSpec source_spec(const std::string& path) {
     spec.format = AccessLogFormatProfile::DownstreamRequestBytesLine;
     spec.publication = AccessLogPublicationProfile::LiveEachRecord;
     spec.path_len = static_cast<u16>(path.size());
-    for (u32 i = 0; i < spec.path_len; i++) spec.path[i] = path[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < spec.path_len; ++i)
+        spec.path[i.index()] = path[i.index()];
     spec.path[spec.path_len] = '\0';
     return spec;
 }
@@ -211,7 +213,8 @@ TEST(access_log_startup, forged_absent_and_present_source_specs_fail_closed) {
     CHECK(forged_publication.error() == AccessLogStartupResolutionError::InvalidSourceSpec);
 
     inputs.source = source_spec("/tmp/source-access.log");
-    inputs.source.path[inputs.source.path_len + 1u] = 'x';
+    inputs.source.path[::rut::test::checked_test_sum<unsigned int>(inputs.source.path_len, 1u)] =
+        'x';
     auto forged_tail = resolve_access_log_startup(inputs);
     REQUIRE_FALSE(forged_tail);
     CHECK(forged_tail.error() == AccessLogStartupResolutionError::InvalidSourceSpec);
@@ -307,7 +310,7 @@ TEST(access_log_startup, source_opener_rejects_non_regular_and_path_failures_wit
     }
 
     AccessLogSinkSpec invalid = source_spec(regular);
-    invalid.path[invalid.path_len + 1u] = 'x';
+    invalid.path[::rut::test::checked_test_sum<unsigned int>(invalid.path_len, 1u)] = 'x';
     auto invalid_result = open_source_access_log(invalid);
     REQUIRE_FALSE(invalid_result);
     CHECK(invalid_result.error().kind == SourceAccessLogOpenErrorKind::InvalidSpec);
@@ -384,16 +387,18 @@ bool write_all(i32 fd, const char* bytes, size_t length) {
 }
 
 i32 bind_loopback_listener(u16 first_port, u16 last_port, u16& port) {
-    for (u32 candidate = first_port; candidate <= last_port; candidate++) {
+    for (auto candidate = ::rut::checked_loop_start<UINT32_MAX + 1LL>(first_port);
+         candidate <= last_port;
+         ++candidate) {
         const i32 fd = rut::test::cloexec_socket(AF_INET, SOCK_STREAM, 0);
         if (fd < 0) return -1;
         struct sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        address.sin_port = htons(static_cast<u16>(candidate));
+        address.sin_port = htons(::rut::test::checked_test_integer<u16>(candidate.to<unsigned>()));
         if (bind(fd, reinterpret_cast<const struct sockaddr*>(&address), sizeof(address)) == 0 &&
             listen(fd, 4) == 0) {
-            port = static_cast<u16>(candidate);
+            port = ::rut::test::checked_test_integer<u16>(candidate.to<unsigned>());
             return fd;
         }
         close(fd);
@@ -419,7 +424,7 @@ void record_one_proxy_request(i32 listener, ProxyBackendResult& result, u32 acce
     test::add_test_count(result.accepts);
     result.accepted_at_ns = monotonic_ns();
     char bytes[512];
-    for (u32 attempt = 0; attempt < 50u; attempt++) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<50>::constant<50>()) {
         struct pollfd input{client, POLLIN, 0};
         const i32 polled = poll(&input, 1, 100);
         if (polled < 0 && errno == EINTR) continue;
@@ -479,7 +484,7 @@ bool transact_loopback(u16 port,
         return false;
     }
     char bytes[512];
-    for (u32 attempt = 0; attempt < 50u; attempt++) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<50>::constant<50>()) {
         struct pollfd ready{fd, POLLIN | POLLHUP, 0};
         const i32 polled = poll(&ready, 1, 100);
         if (polled < 0 && errno == EINTR) continue;
@@ -798,19 +803,21 @@ u16 listening_port(const std::string& output) {
     static constexpr char kTerminator[] = " with ";
     const size_t marker = output.find(kMarker);
     if (marker == std::string::npos) return 0u;
-    size_t cursor = test::checked_test_difference<size_t>(
-        test::checked_test_sum<size_t>(marker, sizeof(kMarker)), 1u);
+    auto cursor = ::rut::checked_loop_start(test::checked_test_difference<size_t>(
+        test::checked_test_sum<size_t>(marker, sizeof(kMarker)), 1u));
     u32 value = 0u;
     u32 digits = 0u;
-    while (cursor < output.size() && output[cursor] >= '0' && output[cursor] <= '9') {
+    while (cursor < output.size() && output[cursor.index()] >= '0' &&
+           output[cursor.index()] <= '9') {
         test::add_test_count(digits);
         if (digits > 5u) return 0u;
-        value = test::checked_test_sum(test::checked_test_product(value, 10u),
-                                       test::checked_test_difference<u8>(output[cursor], '0'));
+        value =
+            test::checked_test_sum(test::checked_test_product(value, 10u),
+                                   test::checked_test_difference<u8>(output[cursor.index()], '0'));
         cursor++;
     }
     if (digits == 0u || value == 0u || value > 65535u) return 0u;
-    if (output.compare(cursor, sizeof(kTerminator) - 1u, kTerminator) != 0) return 0u;
+    if (output.compare(cursor.to_u64(), sizeof(kTerminator) - 1u, kTerminator) != 0) return 0u;
     return static_cast<u16>(value);
 }
 
@@ -996,11 +1003,14 @@ SourceLiveProxyResult run_source_live_proxy(const std::vector<std::string>& args
 u32 count_occurrences(const std::string& text, const std::string& needle) {
     if (needle.empty()) return 0u;
     u32 count = 0u;
-    for (size_t offset = 0u;;) {
-        offset = text.find(needle, offset);
-        if (offset == std::string::npos) return count;
+    rut::range_int<0, rut::kI64ExclusiveEnd> offset;
+    for (;;) {
+        const size_t found = text.find(needle, offset.index());
+        if (found == std::string::npos) return count;
+        if (!offset.try_set(found)) test::test_arithmetic_failure();
         test::add_test_count(count);
-        test::add_test_count(offset, needle.size());
+        const size_t next = test::checked_test_sum<size_t>(offset.index(), needle.size());
+        if (!offset.try_set(next)) test::test_arithmetic_failure();
     }
 }
 
@@ -1044,8 +1054,8 @@ TEST(access_log_startup, listening_port_waits_for_the_complete_readiness_line) {
     // Every prefix a pipe read can deliver of the digit-by-digit readiness write.
     const std::string line = "Backend: kqueue\nListening on port 36875 with 1 shard(s)\n";
     const size_t digits_end = line.find(" with ");
-    for (size_t cut = 0u; cut < line.size(); cut++) {
-        const u16 port = listening_port(line.substr(0u, cut));
+    for (::safecpp::range_int<0> cut; cut < line.size(); ++cut) {
+        const u16 port = listening_port(line.substr(0u, cut.to_u64()));
         if (cut < test::checked_test_sum<size_t>(digits_end, 6u)) {
             CHECK_EQ(port, 0u);
         } else {
@@ -1234,16 +1244,17 @@ TEST(access_log_startup, public_main_conflicts_before_creating_any_source_sink) 
         {{"--access-log-level", "3"}, "Conflicting source accessLog and --access-log-level", false},
         {{}, "Conflicting source accessLog and RUE_ACCESS_LOG_COMPRESS=1", true},
     };
-    for (u32 i = 0; i < sizeof(conflicts) / sizeof(conflicts[0]); i++) {
-        const std::string sink = dir + "/source-" + std::to_string(i) + ".log";
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(conflicts) / sizeof(conflicts[0]);
+         ++i) {
+        const std::string sink = dir + "/source-" + std::to_string(i.to<unsigned>()) + ".log";
         REQUIRE(write_file(program, source_with_sink(sink)));
         std::vector<std::string> command = {
             RUT_SERVER_BINARY, program, "--shards", "1", "--no-pin", "--drain", "0"};
-        for (const std::string& option : conflicts[i].options)
+        for (const std::string& option : conflicts[i.index()].options)
             command.push_back(option == "SAME" ? sink : option);
-        ProcessResult result = run_rut(command, conflicts[i].environment);
+        ProcessResult result = run_rut(command, conflicts[i.index()].environment);
         REQUIRE(exited_one(result));
-        CHECK(result.output.find(conflicts[i].diagnostic) != std::string::npos);
+        CHECK(result.output.find(conflicts[i.index()].diagnostic) != std::string::npos);
         CHECK(result.output.find("Listening on") == std::string::npos);
         CHECK_FALSE(std::filesystem::exists(sink));
     }

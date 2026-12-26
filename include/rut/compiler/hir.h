@@ -21,8 +21,10 @@
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
+#include "rut/compiler/recursion_depth.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 #include <deque>
 #include <string>
 
@@ -733,14 +735,18 @@ struct HirExpr {
         value.kind == HirExprKind::SetRemove || value.kind == HirExprKind::SetCount)
         return true;
     if (value.kind == HirExprKind::BoundValue) return false;
-    if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, depth + 1)) return true;
-    for (u32 i = 0; i < value.args.len; ++i)
-        if (value.args[i] && hir_requires_ordered_evaluation(*value.args[i], depth + 1))
+    if (value.lhs && hir_requires_ordered_evaluation(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_requires_ordered_evaluation(*value.rhs, next_recursion_depth(depth)))
+        return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i)
+        if (value.args[i.index()] &&
+            hir_requires_ordered_evaluation(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
-    for (u32 i = 0; i < value.field_inits.len; ++i)
-        if (value.field_inits[i].value &&
-            hir_requires_ordered_evaluation(*value.field_inits[i].value, depth + 1))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i)
+        if (value.field_inits[i.index()].value &&
+            hir_requires_ordered_evaluation(*value.field_inits[i.index()].value,
+                                            next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -748,14 +754,18 @@ struct HirExpr {
 [[nodiscard]] inline bool hir_contains_respond_guard_then(const HirExpr& value, i64 depth = 0) {
     if (depth > 128) return true;
     if (value.kind == HirExprKind::RespondGuardThen) return true;
-    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, depth + 1)) return true;
-    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, depth + 1)) return true;
-    for (i64 i = 0; i < range_int{value.args.len}.value(); ++i)
-        if (value.args[i] && hir_contains_respond_guard_then(*value.args[i], depth + 1))
+    if (value.lhs && hir_contains_respond_guard_then(*value.lhs, next_recursion_depth(depth)))
+        return true;
+    if (value.rhs && hir_contains_respond_guard_then(*value.rhs, next_recursion_depth(depth)))
+        return true;
+    for (::safecpp::range_int<0> i; i < range_int{value.args.len}.value(); ++i)
+        if (value.args[i.index()] &&
+            hir_contains_respond_guard_then(*value.args[i.index()], next_recursion_depth(depth)))
             return true;
-    for (i64 i = 0; i < range_int{value.field_inits.len}.value(); ++i)
-        if (value.field_inits[i].value &&
-            hir_contains_respond_guard_then(*value.field_inits[i].value, depth + 1))
+    for (::safecpp::range_int<0> i; i < range_int{value.field_inits.len}.value(); ++i)
+        if (value.field_inits[i.index()].value &&
+            hir_contains_respond_guard_then(*value.field_inits[i.index()].value,
+                                            next_recursion_depth(depth)))
             return true;
     return false;
 }
@@ -877,13 +887,13 @@ struct HirFunction {
           respond_guards(other.respond_guards),
           body(other.body),
           lexical_body_index(other.lexical_body_index) {
-        for (u32 i = 0; i < other.return_tuple_len; i++) {
-            return_tuple_types[i] = other.return_tuple_types[i];
-            return_tuple_variant_indices[i] = other.return_tuple_variant_indices[i];
-            return_tuple_struct_indices[i] = other.return_tuple_struct_indices[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_tuple_len; ++i) {
+            return_tuple_types[i.index()] = other.return_tuple_types[i.index()];
+            return_tuple_variant_indices[i.index()] = other.return_tuple_variant_indices[i.index()];
+            return_tuple_struct_indices[i.index()] = other.return_tuple_struct_indices[i.index()];
         }
-        for (u32 i = 0; i < other.return_type_arg_count; i++) {
-            return_type_args[i] = other.return_type_args[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_type_arg_count; ++i) {
+            return_type_args[i.index()] = other.return_type_args[i.index()];
         }
         rebase_from(other);
     }
@@ -904,13 +914,13 @@ struct HirFunction {
         return_struct_index = other.return_struct_index;
         return_tuple_len = other.return_tuple_len;
         return_shape_index = other.return_shape_index;
-        for (u32 i = 0; i < other.return_tuple_len; i++) {
-            return_tuple_types[i] = other.return_tuple_types[i];
-            return_tuple_variant_indices[i] = other.return_tuple_variant_indices[i];
-            return_tuple_struct_indices[i] = other.return_tuple_struct_indices[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_tuple_len; ++i) {
+            return_tuple_types[i.index()] = other.return_tuple_types[i.index()];
+            return_tuple_variant_indices[i.index()] = other.return_tuple_variant_indices[i.index()];
+            return_tuple_struct_indices[i.index()] = other.return_tuple_struct_indices[i.index()];
         }
-        for (u32 i = 0; i < other.return_type_arg_count; i++) {
-            return_type_args[i] = other.return_type_args[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_type_arg_count; ++i) {
+            return_type_args[i.index()] = other.return_type_args[i.index()];
         }
         type_params = other.type_params;
         params = other.params;
@@ -947,13 +957,13 @@ struct HirFunction {
           respond_guards(other.respond_guards),
           body(other.body),
           lexical_body_index(other.lexical_body_index) {
-        for (u32 i = 0; i < other.return_tuple_len; i++) {
-            return_tuple_types[i] = other.return_tuple_types[i];
-            return_tuple_variant_indices[i] = other.return_tuple_variant_indices[i];
-            return_tuple_struct_indices[i] = other.return_tuple_struct_indices[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_tuple_len; ++i) {
+            return_tuple_types[i.index()] = other.return_tuple_types[i.index()];
+            return_tuple_variant_indices[i.index()] = other.return_tuple_variant_indices[i.index()];
+            return_tuple_struct_indices[i.index()] = other.return_tuple_struct_indices[i.index()];
         }
-        for (u32 i = 0; i < other.return_type_arg_count; i++) {
-            return_type_args[i] = other.return_type_args[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_type_arg_count; ++i) {
+            return_type_args[i.index()] = other.return_type_args[i.index()];
         }
         rebase_from(other);
     }
@@ -974,13 +984,13 @@ struct HirFunction {
         return_struct_index = other.return_struct_index;
         return_tuple_len = other.return_tuple_len;
         return_shape_index = other.return_shape_index;
-        for (u32 i = 0; i < other.return_tuple_len; i++) {
-            return_tuple_types[i] = other.return_tuple_types[i];
-            return_tuple_variant_indices[i] = other.return_tuple_variant_indices[i];
-            return_tuple_struct_indices[i] = other.return_tuple_struct_indices[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_tuple_len; ++i) {
+            return_tuple_types[i.index()] = other.return_tuple_types[i.index()];
+            return_tuple_variant_indices[i.index()] = other.return_tuple_variant_indices[i.index()];
+            return_tuple_struct_indices[i.index()] = other.return_tuple_struct_indices[i.index()];
         }
-        for (u32 i = 0; i < other.return_type_arg_count; i++) {
-            return_type_args[i] = other.return_type_args[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < other.return_type_arg_count; ++i) {
+            return_type_args[i.index()] = other.return_type_args[i.index()];
         }
         type_params = other.type_params;
         params = other.params;
@@ -1005,11 +1015,11 @@ private:
     void rebase_expr(HirExpr& expr, const HirFunction& other) {
         rebase_expr_ptr(other, expr.lhs);
         rebase_expr_ptr(other, expr.rhs);
-        for (u32 i = 0; i < expr.field_inits.len; i++) {
-            rebase_expr_ptr(other, expr.field_inits[i].value);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i) {
+            rebase_expr_ptr(other, expr.field_inits[i.index()].value);
         }
-        for (u32 i = 0; i < expr.args.len; i++) {
-            rebase_expr_ptr(other, expr.args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i) {
+            rebase_expr_ptr(other, expr.args[i.index()]);
         }
     }
 
@@ -1018,8 +1028,10 @@ private:
     }
 
     void rebase_from(const HirFunction& other) {
-        for (u32 i = 0; i < exprs.len; i++) rebase_expr(exprs[i], other);
-        for (u32 i = 0; i < respond_guards.len; i++) rebase_respond_guard(respond_guards[i], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < exprs.len; ++i)
+            rebase_expr(exprs[i.index()], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < respond_guards.len; ++i)
+            rebase_respond_guard(respond_guards[i.index()], other);
         rebase_expr(body, other);
     }
 };
@@ -1925,19 +1937,19 @@ private:
     void rebase_expr(HirExpr& expr, const HirRoute& other) {
         rebase_expr_ptr(other, expr.lhs);
         rebase_expr_ptr(other, expr.rhs);
-        for (u32 i = 0; i < expr.field_inits.len; i++) {
-            rebase_expr_ptr(other, expr.field_inits[i].value);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i) {
+            rebase_expr_ptr(other, expr.field_inits[i.index()].value);
         }
-        for (u32 i = 0; i < expr.args.len; i++) {
-            rebase_expr_ptr(other, expr.args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i) {
+            rebase_expr_ptr(other, expr.args[i.index()]);
         }
     }
 
     void rebase_guard(HirGuard& guard, const HirRoute& other) {
         rebase_expr(guard.cond, other);
         rebase_expr(guard.fail_match_expr, other);
-        for (u32 li = 0; li < guard.fail_body.locals.len; li++) {
-            rebase_expr(guard.fail_body.locals[li].init, other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < guard.fail_body.locals.len; ++li) {
+            rebase_expr(guard.fail_body.locals[li.index()].init, other);
         }
         rebase_expr(guard.fail_body.cond, other);
     }
@@ -1945,62 +1957,98 @@ private:
     void rebase_match_arm(HirMatchArm& arm, const HirRoute& other) {
         rebase_expr(arm.pattern, other);
         rebase_expr(arm.arm_guard, other);
-        for (i64 gi = 0; gi < range_int{arm.guards.len}.value(); ++gi)
-            rebase_guard(arm.guards[gi], other);
+        for (::safecpp::range_int<0> gi; gi < range_int{arm.guards.len}.value(); ++gi)
+            rebase_guard(arm.guards[gi.index()], other);
         rebase_expr(arm.cond, other);
     }
 
     void rebase_from(const HirRoute& other) {
-        for (u32 i = 0; i < exprs.len; i++) rebase_expr(exprs[i], other);
-        for (u32 i = 0; i < locals.len; i++) rebase_expr(locals[i].init, other);
-        for (u32 i = 0; i < guards.len; i++) {
-            rebase_guard(guards[i], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < exprs.len; ++i)
+            rebase_expr(exprs[i.index()], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < locals.len; ++i)
+            rebase_expr(locals[i.index()].init, other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < guards.len; ++i) {
+            rebase_guard(guards[i.index()], other);
         }
-        for (i64 i = 0; i < range_int{assigns.len}.value(); i++) {
-            rebase_expr(assigns[i].value, other);
+        for (::safecpp::range_int<0> i; i < range_int{assigns.len}.value(); ++i) {
+            rebase_expr(assigns[i.index()].value, other);
         }
         // For-loops: iter_expr and the body's guard conds all point into
         // `exprs`, so rebase them the same way as top-level guards.
-        for (u32 i = 0; i < for_loops.len; i++) {
-            rebase_expr(for_loops[i].range_start, other);
-            rebase_expr(for_loops[i].range_end, other);
-            rebase_expr(for_loops[i].iter_expr, other);
-            for (i64 ai = 0; ai < range_int{for_loops[i].body.assigns.len}.value(); ai++) {
-                rebase_expr(for_loops[i].body.assigns[ai].value, other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < for_loops.len; ++i) {
+            rebase_expr(for_loops[i.index()].range_start, other);
+            rebase_expr(for_loops[i.index()].range_end, other);
+            rebase_expr(for_loops[i.index()].iter_expr, other);
+            for (::safecpp::range_int<0> ai;
+                 ai < range_int{for_loops[i.index()].body.assigns.len}.value();
+                 ++ai) {
+                rebase_expr(for_loops[i.index()].body.assigns[ai.index()].value, other);
             }
-            for (u32 li = 0; li < for_loops[i].body.locals.len; li++) {
-                rebase_expr(for_loops[i].body.locals[li].init, other);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> li;
+                 li < for_loops[i.index()].body.locals.len;
+                 ++li) {
+                rebase_expr(for_loops[i.index()].body.locals[li.index()].init, other);
             }
-            for (u32 gi = 0; gi < for_loops[i].body.guards.len; gi++) {
-                rebase_guard(for_loops[i].body.guards[gi], other);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                 gi < for_loops[i.index()].body.guards.len;
+                 ++gi) {
+                rebase_guard(for_loops[i.index()].body.guards[gi.index()], other);
             }
-            for (u32 ii = 0; ii < for_loops[i].body.ifs.len; ii++) {
-                rebase_expr(for_loops[i].body.ifs[ii].cond, other);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii;
+                 ii < for_loops[i.index()].body.ifs.len;
+                 ++ii) {
+                rebase_expr(for_loops[i.index()].body.ifs[ii.index()].cond, other);
             }
-            for (u32 mi = 0; mi < for_loops[i].body.matches.len; mi++) {
-                rebase_expr(for_loops[i].body.matches[mi].match_expr, other);
-                for (u32 ai = 0; ai < for_loops[i].body.matches[mi].arms.len; ai++) {
-                    rebase_expr(for_loops[i].body.matches[mi].arms[ai].pattern, other);
-                    rebase_expr(for_loops[i].body.matches[mi].arms[ai].arm_guard, other);
-                    for (u32 li = 0; li < for_loops[i].body.matches[mi].arms[ai].locals.len; li++) {
-                        rebase_expr(for_loops[i].body.matches[mi].arms[ai].locals[li].init, other);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> mi;
+                 mi < for_loops[i.index()].body.matches.len;
+                 ++mi) {
+                rebase_expr(for_loops[i.index()].body.matches[mi.index()].match_expr, other);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> ai;
+                     ai < for_loops[i.index()].body.matches[mi.index()].arms.len;
+                     ++ai) {
+                    rebase_expr(
+                        for_loops[i.index()].body.matches[mi.index()].arms[ai.index()].pattern,
+                        other);
+                    rebase_expr(
+                        for_loops[i.index()].body.matches[mi.index()].arms[ai.index()].arm_guard,
+                        other);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> li;
+                         li <
+                         for_loops[i.index()].body.matches[mi.index()].arms[ai.index()].locals.len;
+                         ++li) {
+                        rebase_expr(for_loops[i.index()]
+                                        .body.matches[mi.index()]
+                                        .arms[ai.index()]
+                                        .locals[li.index()]
+                                        .init,
+                                    other);
                     }
-                    for (u32 gi = 0; gi < for_loops[i].body.matches[mi].arms[ai].guards.len; gi++) {
-                        rebase_guard(for_loops[i].body.matches[mi].arms[ai].guards[gi], other);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> gi;
+                         gi <
+                         for_loops[i.index()].body.matches[mi.index()].arms[ai.index()].guards.len;
+                         ++gi) {
+                        rebase_guard(for_loops[i.index()]
+                                         .body.matches[mi.index()]
+                                         .arms[ai.index()]
+                                         .guards[gi.index()],
+                                     other);
                     }
-                    rebase_expr(for_loops[i].body.matches[mi].arms[ai].cond, other);
+                    rebase_expr(for_loops[i.index()].body.matches[mi.index()].arms[ai.index()].cond,
+                                other);
                 }
             }
         }
         rebase_expr(control.cond, other);
         rebase_expr(control.match_expr, other);
-        for (u32 i = 0; i < control.match_arms.len; i++) {
-            rebase_match_arm(control.match_arms[i], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < control.match_arms.len; ++i) {
+            rebase_match_arm(control.match_arms[i.index()], other);
         }
-        for (i64 di = 0; di < range_int{terminal_decisions.len}.value(); ++di) {
-            rebase_expr(terminal_decisions[di].subject, other);
-            for (i64 ai = 0; ai < range_int{terminal_decisions[di].arms.len}.value(); ++ai)
-                rebase_match_arm(terminal_decisions[di].arms[ai], other);
+        for (::safecpp::range_int<0> di; di < range_int{terminal_decisions.len}.value(); ++di) {
+            rebase_expr(terminal_decisions[di.index()].subject, other);
+            for (::safecpp::range_int<0> ai;
+                 ai < range_int{terminal_decisions[di.index()].arms.len}.value();
+                 ++ai)
+                rebase_match_arm(terminal_decisions[di.index()].arms[ai.index()], other);
         }
     }
 };
@@ -2203,9 +2251,11 @@ struct HirModule {
           has_package_decl(other.has_package_decl),
           package_span(other.package_span),
           package_name(other.package_name) {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         rebase_type_alias_storage_ptrs(other);
         if (generated_names != nullptr) generated_names->retain();
@@ -2219,9 +2269,11 @@ struct HirModule {
         failure_policies = other.failure_policies;
         strict_local_response_policies = other.strict_local_response_policies;
         exact_strict_local_response_bindings = other.exact_strict_local_response_bindings;
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         redirect_policies = other.redirect_policies;
         has_listener = other.has_listener;
@@ -2262,22 +2314,24 @@ struct HirModule {
     }
 
     void rebase_type_alias_storage_ptrs(const HirModule& other) {
-        for (std::size_t i = 0; i < range_expr_storage.size(); i++) {
-            rebase_range_expr_mut_ptr(other, &range_expr_storage[i].lhs);
-            rebase_range_expr_mut_ptr(other, &range_expr_storage[i].rhs);
+        for (::safecpp::range_int<0> i; i < range_expr_storage.size(); ++i) {
+            rebase_range_expr_mut_ptr(other, &range_expr_storage[i.to_u64()].lhs);
+            rebase_range_expr_mut_ptr(other, &range_expr_storage[i.to_u64()].rhs);
         }
-        for (u32 i = 0; i < type_aliases.len; i++) {
-            rebase_type_ref_tree_ptrs(other, type_aliases[i].target);
-            for (u32 arm_i = 0; arm_i < type_aliases[i].arms.len; arm_i++)
-                rebase_type_ref_tree_ptrs(other, type_aliases[i].arms[arm_i].type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type_aliases.len; ++i) {
+            rebase_type_ref_tree_ptrs(other, type_aliases[i.index()].target);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> arm_i;
+                 arm_i < type_aliases[i.index()].arms.len;
+                 ++arm_i)
+                rebase_type_ref_tree_ptrs(other, type_aliases[i.index()].arms[arm_i.index()].type);
         }
     }
 
     void rebase_range_expr_storage_ptr(const HirModule& other, const AstExpr** ptr) {
         if (ptr == nullptr || *ptr == nullptr) return;
-        for (std::size_t i = 0; i < other.range_expr_storage.size(); i++) {
-            if (*ptr == &other.range_expr_storage[i]) {
-                *ptr = &range_expr_storage[i];
+        for (::safecpp::range_int<0> i; i < other.range_expr_storage.size(); ++i) {
+            if (*ptr == &other.range_expr_storage[i.to_u64()]) {
+                *ptr = &range_expr_storage[i.to_u64()];
                 return;
             }
         }
@@ -2285,9 +2339,9 @@ struct HirModule {
 
     void rebase_range_expr_mut_ptr(const HirModule& other, AstExpr** ptr) {
         if (ptr == nullptr || *ptr == nullptr) return;
-        for (std::size_t i = 0; i < other.range_expr_storage.size(); i++) {
-            if (*ptr == &other.range_expr_storage[i]) {
-                *ptr = &range_expr_storage[i];
+        for (::safecpp::range_int<0> i; i < other.range_expr_storage.size(); ++i) {
+            if (*ptr == &other.range_expr_storage[i.to_u64()]) {
+                *ptr = &range_expr_storage[i.to_u64()];
                 return;
             }
         }
@@ -2295,9 +2349,9 @@ struct HirModule {
 
     void rebase_type_ref_storage_ptr(const HirModule& other, AstTypeRef*& ptr) {
         if (ptr == nullptr) return;
-        for (std::size_t i = 0; i < other.type_ref_storage.size(); i++) {
-            if (ptr == &other.type_ref_storage[i]) {
-                ptr = &type_ref_storage[i];
+        for (::safecpp::range_int<0> i; i < other.type_ref_storage.size(); ++i) {
+            if (ptr == &other.type_ref_storage[i.to_u64()]) {
+                ptr = &type_ref_storage[i.to_u64()];
                 return;
             }
         }
@@ -2306,14 +2360,15 @@ struct HirModule {
     void rebase_type_ref_tree_ptrs(const HirModule& other, AstTypeRef& ref) {
         rebase_range_expr_storage_ptr(other, &ref.range_lo);
         rebase_range_expr_storage_ptr(other, &ref.range_hi);
-        for (u32 i = 0; i < ref.type_args.len; i++) {
-            rebase_type_ref_storage_ptr(other, ref.type_args[i]);
-            if (ref.type_args[i] != nullptr) rebase_type_ref_tree_ptrs(other, *ref.type_args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ref.type_args.len; ++i) {
+            rebase_type_ref_storage_ptr(other, ref.type_args[i.index()]);
+            if (ref.type_args[i.index()] != nullptr)
+                rebase_type_ref_tree_ptrs(other, *ref.type_args[i.index()]);
         }
-        for (u32 i = 0; i < ref.tuple_elem_types.len; i++) {
-            rebase_type_ref_storage_ptr(other, ref.tuple_elem_types[i]);
-            if (ref.tuple_elem_types[i] != nullptr)
-                rebase_type_ref_tree_ptrs(other, *ref.tuple_elem_types[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ref.tuple_elem_types.len; ++i) {
+            rebase_type_ref_storage_ptr(other, ref.tuple_elem_types[i.index()]);
+            if (ref.tuple_elem_types[i.index()] != nullptr)
+                rebase_type_ref_tree_ptrs(other, *ref.tuple_elem_types[i.index()]);
         }
     }
 };

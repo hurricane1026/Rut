@@ -25,8 +25,8 @@ struct RetainedAnchorEvidence {
     pid_t sid = -1;
     std::uint64_t start = 0;
     char state = 0;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = static_cast<gid_t>(-1);
+    uid_t uid = ~uid_t{0};
+    gid_t gid = ~gid_t{0};
     std::array<uid_t, 4> uid_values{};
     std::array<gid_t, 4> gid_values{};
     std::string cmdline;

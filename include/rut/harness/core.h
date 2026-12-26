@@ -67,7 +67,7 @@ struct CapabilitySet {
         static_assert(u8(Capability::Count) < 64);
         range_int<0, 64> bit;
         if (!bit.try_set(u8(capability))) return CapabilitySet{~u64{0}};
-        return CapabilitySet{u64{1} << bit.to_u64()};
+        return CapabilitySet{bit_mask_at<u64>(bit)};
     }
 
     [[nodiscard]] constexpr bool has(Capability capability) const {

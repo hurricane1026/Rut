@@ -134,18 +134,18 @@ struct UpstreamTarget {
         if (failover_mask == 0) return true;
         range_int<1, __int128_t{kMaxBackends} + 1> count;
         if (!count.try_set(addr_count) ||
-            (range_int{failover_mask}.to_u64() >> count.to_u64()) != 0)
+            (bounded_shift_right(range_int{failover_mask}.to_u64(), count)) != 0)
             return false;
-        for (i64 i = 0; i < count.value(); ++i)
-            for (i64 j = 0; j < i; ++j)
-                if (addrs[i].sin_addr.s_addr == addrs[j].sin_addr.s_addr &&
-                    addrs[i].sin_port == addrs[j].sin_port)
+        for (::safecpp::range_int<0> i; i < count.value(); ++i)
+            for (::safecpp::range_int<0> j; j < i.value(); ++j)
+                if (addrs[i.index()].sin_addr.s_addr == addrs[j.index()].sin_addr.s_addr &&
+                    addrs[i.index()].sin_port == addrs[j.index()].sin_port)
                     return false;
         bool regular = false, backup = false;
-        for (i64 i = 0; i < count.value(); ++i) {
+        for (::safecpp::range_int<0> i; i < count.value(); ++i) {
             range_int<0, kMaxBackends> slot;
-            if (!slot.try_set(i) || weights[slot.index()] == 0) continue;
-            if (failover_mask & (1ULL << slot.to_u64()))
+            if (!slot.try_set(i.value()) || weights[slot.index()] == 0) continue;
+            if (failover_mask & bit_mask_at<unsigned long long>(slot))
                 backup = true;
             else
                 regular = true;
@@ -154,14 +154,14 @@ struct UpstreamTarget {
     }
 
     void set_name(const char* n) {
-        i64 len = 0;
         constexpr i64 kCapacity = kMaxUpstreamNameLen;
-        while (n[len] && len < kCapacity - 1) {
-            name[len] = n[len];
-            len++;
+        range_int<0, kCapacity> len;
+        while (n[len.index()] && len < kCapacity - 1) {
+            name[len.index()] = n[len.index()];
+            ++len;
         }
-        name[len] = '\0';
-        if (!range_int{len}.to(&name_len)) name_len = 0;
+        name[len.index()] = '\0';
+        if (!len.to(&name_len)) name_len = 0;
     }
 
     // Append a backend endpoint from IP (host order) + port (host order).
@@ -252,8 +252,8 @@ struct RouteEntry {
 [[nodiscard]] inline u64 rate_limit_id_mix(u64 hash, const void* data, i64 len) {
     const auto* bytes = static_cast<const u8*>(data);
     ModularBits<u64> mixed{hash};
-    for (i64 i = 0; i < len; i++) {
-        mixed ^= ModularBits<u64>{bytes[i]};
+    for (::safecpp::range_int<0> i; i < len; ++i) {
+        mixed ^= ModularBits<u64>{bytes[i.index()]};
         mixed *= ModularBits<u64>{1099511628211ull};
     }
     return mixed.bits();
@@ -265,7 +265,7 @@ using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit ident
 }
 
 [[nodiscard]] inline u64 rate_limit_id_mix_u64_le(u64 hash, u64 value) {
-    for (i64 i = 0; i < 8; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
         const u8 encoded = bounded_remainder<256>(value).to<u8>();
         hash = rate_limit_id_mix(hash, &encoded, 1);
         value >>= 8u;
@@ -293,17 +293,17 @@ inline u8 rate_limit_header_name_lower(u8 c) {
         lhs.scope != rhs.scope || lhs.emit_interval_us != rhs.emit_interval_us ||
         lhs.tau_us != rhs.tau_us || lhs.key.count != rhs.key.count)
         return false;
-    for (i64 i = 0; i < range_int{lhs.key.count}.value(); i++) {
-        const auto& a = lhs.key.comps[i];
-        const auto& b = rhs.key.comps[i];
+    for (::safecpp::range_int<0> i; i < range_int{lhs.key.count}.value(); ++i) {
+        const auto& a = lhs.key.comps[i.index()];
+        const auto& b = rhs.key.comps[i.index()];
         if (a.kind != b.kind || a.name_len != b.name_len) return false;
-        for (i64 j = 0; j < range_int{a.name_len}.value(); j++) {
+        for (::safecpp::range_int<0> j; j < range_int{a.name_len}.value(); ++j) {
             const u8 lhs = a.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(byte_value(a.name[j]))
-                               : byte_value(a.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(a.name[j.index()]))
+                               : byte_value(a.name[j.index()]);
             const u8 rhs = b.kind == RateLimitKeyKind::Header
-                               ? rate_limit_header_name_lower(byte_value(b.name[j]))
-                               : byte_value(b.name[j]);
+                               ? rate_limit_header_name_lower(byte_value(b.name[j.index()]))
+                               : byte_value(b.name[j.index()]);
             if (lhs != rhs) return false;
         }
     }
@@ -362,14 +362,14 @@ inline u8 rate_limit_header_name_lower(u8 c) {
     hash = rate_limit_id_mix(hash, &rule.emit_interval_us, sizeof(rule.emit_interval_us));
     hash = rate_limit_id_mix(hash, &rule.tau_us, sizeof(rule.tau_us));
     hash = rate_limit_id_mix(hash, &rule.key.count, sizeof(rule.key.count));
-    for (i64 i = 0; i < range_int{rule.key.count}.value(); i++) {
-        const auto& component = rule.key.comps[i];
+    for (::safecpp::range_int<0> i; i < range_int{rule.key.count}.value(); ++i) {
+        const auto& component = rule.key.comps[i.index()];
         const u8 kind = std::to_underlying(component.kind);
         hash = rate_limit_id_mix(hash, &kind, sizeof(kind));
         hash = rate_limit_id_mix(hash, &component.name_len, sizeof(component.name_len));
         if (component.kind == RateLimitKeyKind::Header) {
-            for (i64 j = 0; j < range_int{component.name_len}.value(); j++) {
-                const u8 c = rate_limit_header_name_lower(byte_value(component.name[j]));
+            for (::safecpp::range_int<0> j; j < range_int{component.name_len}.value(); ++j) {
+                const u8 c = rate_limit_header_name_lower(byte_value(component.name[j.index()]));
                 hash = rate_limit_id_mix(hash, &c, sizeof(c));
             }
         } else {
@@ -383,8 +383,8 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 [[nodiscard]] inline bool rate_limit_route_shape_valid(const RouteEntry& route) {
     if (route.path_len >= RouteEntry::kMaxPathLen || route.rate_limit.count > kMaxRateLimitRules)
         return false;
-    for (i64 i = 0; i < range_int{route.rate_limit.count}.value(); i++) {
-        const auto& rule = route.rate_limit.rules[i];
+    for (::safecpp::range_int<0> i; i < range_int{route.rate_limit.count}.value(); ++i) {
+        const auto& rule = route.rate_limit.rules[i.index()];
         if (rule.scope != RateLimitScope::Shard && rule.scope != RateLimitScope::Global)
             return false;
         if (rule.max < 0 || rule.window_sec < 0 || rule.burst < 0) return false;
@@ -402,8 +402,8 @@ inline u8 rate_limit_header_name_lower(u8 c) {
                 return false;
         }
         if (rule.key.count > kMaxRateLimitKeyComponents) return false;
-        for (i64 j = 0; j < range_int{rule.key.count}.value(); j++) {
-            const auto& component = rule.key.comps[j];
+        for (::safecpp::range_int<0> j; j < range_int{rule.key.count}.value(); ++j) {
+            const auto& component = rule.key.comps[j.index()];
             if (component.kind < RateLimitKeyKind::Ip || component.kind > RateLimitKeyKind::Param ||
                 component.name_len > RateLimitKeyComponent::kMaxName ||
                 (component.kind == RateLimitKeyKind::Ip && component.name_len != 0))
@@ -611,10 +611,10 @@ struct RouteConfig {
     // Returns the offending timer index, or -1 if all selectors are in range.
     i32 first_out_of_range_timer_shard(u32 shard_count) const {
         const u32 n = timer_count < kMaxTimers ? timer_count : kMaxTimers;
-        for (u32 i = 0; i < n; i++) {
-            if (timers[i].shard >= 0 && range_int{timers[i].shard} >= shard_count) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+            if (timers[i.index()].shard >= 0 && range_int{timers[i.index()].shard} >= shard_count) {
                 range_int<0, kMaxTimers> index;
-                return index.try_set(i) ? index.to<int>() : -1;
+                return index.try_set(i.to<unsigned>()) ? index.to<int>() : -1;
             }
         }
         return -1;
@@ -822,9 +822,9 @@ struct RouteConfig {
         if (entry == nullptr) return range_constant<-1>();
         const i64 count = range_int{route_count}.value();
         constexpr i64 kLimit = range_constant<kMaxRoutes>().value();
-        for (i64 i = 0; i < count && i < kLimit; ++i) {
+        for (::safecpp::range_int<0> i; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return range_constant<-1>();
+            if (!idx.try_set(i.value())) return range_constant<-1>();
             if (&routes[idx.index()] == entry) return idx;
         }
         return range_constant<-1>();
@@ -856,9 +856,9 @@ struct RouteConfig {
         if (body == nullptr) return range_constant<-1>();
         const i64 count = range_int{response_body_count}.value();
         constexpr i64 kLimit = range_constant<kMaxResponseBodies>().value();
-        for (i64 i = 0; i < count && i < kLimit; ++i) {
+        for (::safecpp::range_int<0> i; i < count && i < kLimit; ++i) {
             range_int<0, kLimit> idx;
-            if (!idx.try_set(i)) return range_constant<-1>();
+            if (!idx.try_set(i.value())) return range_constant<-1>();
             if (reinterpret_cast<const u8*>(response_bodies[idx.index()].data) == body) return idx;
         }
         return range_constant<-1>();
@@ -971,8 +971,10 @@ struct RouteConfig {
     }
 
     bool has_pre_route_metadata() const {
-        for (i64 i = 0; i < range_constant<kStrictLocalResponseMethodSlots>().value(); i++)
-            if (pre_route_policy_ids[i] != 0) return true;
+        for (::safecpp::range_int<0> i;
+             i < range_constant<kStrictLocalResponseMethodSlots>().value();
+             ++i)
+            if (pre_route_policy_ids[i.index()] != 0) return true;
         return false;
     }
 
@@ -980,8 +982,10 @@ struct RouteConfig {
     // pool owned solely by pre-route/exact selectors must not turn a route miss
     // into a configured unmatched response.
     bool has_unmatched_metadata() const {
-        for (i64 i = 0; i < range_constant<kStrictLocalResponseMethodSlots>().value(); i++)
-            if (unmatched_policy_ids[i] != 0) return true;
+        for (::safecpp::range_int<0> i;
+             i < range_constant<kStrictLocalResponseMethodSlots>().value();
+             ++i)
+            if (unmatched_policy_ids[i.index()] != 0) return true;
         return false;
     }
 
@@ -1001,8 +1005,11 @@ struct RouteConfig {
 
 private:
     bool has_slash_normalized_exact_strict_local_response_inventory_validated() const {
-        for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++)
-            if (exact_strict_local_response_bindings[i].path_view == ExactPathView::SlashNormalized)
+        for (::safecpp::range_int<0> i;
+             i < range_int{exact_strict_local_response_binding_count}.value();
+             ++i)
+            if (exact_strict_local_response_bindings[i.index()].path_view ==
+                ExactPathView::SlashNormalized)
                 return true;
         return false;
     }
@@ -1045,8 +1052,9 @@ public:
                 (range_constant<kMaxExactStrictLocalResponseBindings>() - exact_count).value()))
             return false;
         bool referenced[kMaxStrictLocalResponsePolicies]{};
-        for (i64 i = 0; i < range_int{strict_local_response_policy_count}.value(); i++) {
-            const auto& policy = strict_local_response_policies[i];
+        for (::safecpp::range_int<0> i; i < range_int{strict_local_response_policy_count}.value();
+             ++i) {
+            const auto& policy = strict_local_response_policies[i.index()];
             if (!strict_local_response_bytes_owned(policy.reason) ||
                 !strict_local_response_bytes_owned(policy.content_type) ||
                 !strict_local_response_bytes_owned(policy.server) ||
@@ -1054,62 +1062,65 @@ public:
                 return false;
             if (!strict_local_response_policy_spec_valid_for_internal_propagation(policy))
                 return false;
-            for (i64 prior = 0; prior < i; prior++)
-                if (strict_local_response_policy_spec_equal(strict_local_response_policies[prior],
-                                                            policy))
+            for (::safecpp::range_int<0> prior; prior < i.value(); ++prior)
+                if (strict_local_response_policy_spec_equal(
+                        strict_local_response_policies[prior.index()], policy))
                     return false;
         }
         if (pre_route_policy_ids[kRouteMethodAny] != 0) return false;
-        for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
-             slot++) {
-            const u16 id = pre_route_policy_ids[slot];
+        for (::safecpp::range_int<1> slot;
+             slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+             ++slot) {
+            const u16 id = pre_route_policy_ids[slot.index()];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
             if (slot == range_constant<kRouteMethodHead>().value() &&
-                strict_local_response_policies[range_int{id}.template to<i64>() - 1].head_mode !=
+                strict_local_response_policies[::rut::one_based_index(id)].head_mode !=
                     StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            referenced[range_int{id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(id)] = true;
         }
-        for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
-             slot++) {
-            const u16 id = unmatched_policy_ids[slot];
+        for (::safecpp::range_int<0> slot;
+             slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+             ++slot) {
+            const u16 id = unmatched_policy_ids[slot.index()];
             if (id == 0) continue;
             if (id > strict_local_response_policy_count) return false;
-            referenced[range_int{id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(id)] = true;
         }
         const u16 any_id = unmatched_policy_ids[kRouteMethodAny];
         if (any_id != 0 &&
-            strict_local_response_policies[range_int{any_id}.template to<i64>() - 1].head_mode !=
+            strict_local_response_policies[::rut::one_based_index(any_id)].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
         const u16 head_id = unmatched_policy_ids[kRouteMethodHead];
         if (head_id != 0 &&
-            strict_local_response_policies[range_int{head_id}.template to<i64>() - 1].head_mode !=
+            strict_local_response_policies[::rut::one_based_index(head_id)].head_mode !=
                 StrictLocalResponseHeadMode::SuppressBody)
             return false;
-        for (i64 i = 0; i < exact_count; i++) {
-            const auto& binding = exact_strict_local_response_bindings[i];
+        for (::safecpp::range_int<0> i; i < exact_count.value(); ++i) {
+            const auto& binding = exact_strict_local_response_bindings[i.index()];
             if (!exact_strict_local_response_binding_shape_valid(binding) ||
                 binding.policy_id > strict_local_response_policy_count)
                 return false;
             const u32 slot = route_method_slot_from_key(binding.method);
             if (slot == kRouteMethodSlotInvalid) return false;
             if ((slot == kRouteMethodAny || slot == kRouteMethodHead) &&
-                strict_local_response_policies[range_int{binding.policy_id}.template to<i64>() - 1]
+                strict_local_response_policies[::rut::one_based_index(binding.policy_id)]
                         .head_mode != StrictLocalResponseHeadMode::SuppressBody)
                 return false;
-            for (i64 prior = 0; prior < i; prior++) {
-                const auto& other = exact_strict_local_response_bindings[prior];
+            for (::safecpp::range_int<0> prior; prior < i.value(); ++prior) {
+                const auto& other = exact_strict_local_response_bindings[prior.index()];
                 if (binding.method == other.method && binding.path_view == other.path_view &&
                     binding.path_len == other.path_len &&
                     __builtin_memcmp(binding.path, other.path, binding.path_len) == 0)
                     return false;
             }
-            referenced[range_int{binding.policy_id}.template to<i64>() - 1] = true;
+            referenced[::rut::one_based_index(binding.policy_id)] = true;
         }
-        for (i64 i = 0; i < range_int{strict_local_response_policy_count}.value(); i++)
-            if (!referenced[i]) return false;
+        for (::safecpp::range_int<0> i; i < range_int{strict_local_response_policy_count}.value();
+             ++i)
+            if (!referenced[i.index()]) return false;
         return true;
     }
 
@@ -1193,14 +1204,17 @@ private:
             route_method_slot_from_key(method_key) == kRouteMethodSlotInvalid)
             return 0;
         auto match_method = [&](u8 wanted) -> u16 {
-            for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++) {
-                const auto& binding = exact_strict_local_response_bindings[i];
+            for (::safecpp::range_int<0> i;
+                 i < range_int{exact_strict_local_response_binding_count}.value();
+                 ++i) {
+                const auto& binding = exact_strict_local_response_bindings[i.index()];
                 if (binding.path_view != ExactPathView::Raw || binding.method != wanted ||
                     raw_target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
-                    equal &= raw_target.ptr[byte] == binding.path[byte];
+                for (::safecpp::range_int<0> byte; byte < range_int{binding.path_len}.value();
+                     ++byte)
+                    equal &= raw_target.ptr[byte.index()] == binding.path[byte.index()];
                 if (!equal) continue;
                 if (raw_target.len.value() == range_int{binding.path_len}.value() ||
                     raw_target.ptr[binding.path_len] == '?')
@@ -1247,8 +1261,8 @@ private:
             return invalid;
         if (raw_target.ptr[0] != '/' || slash_normalized_path.ptr[0] != '/') return invalid;
         bool previous_slash = false;
-        for (i64 i = 0; i < slash_normalized_path.len.value(); i++) {
-            const char byte = slash_normalized_path.ptr[i];
+        for (::safecpp::range_int<0> i; i < slash_normalized_path.len.value(); ++i) {
+            const char byte = slash_normalized_path.ptr[i.index()];
             const u8 unsigned_byte = byte_value(byte);
             if (byte == '?' || byte == '#' || unsigned_byte < 0x20 || unsigned_byte == 0x7f ||
                 (byte == '/' && previous_slash))
@@ -1258,14 +1272,17 @@ private:
 
         auto match = [&](ExactPathView view, u8 wanted) -> u16 {
             const Str target = view == ExactPathView::Raw ? raw_target : slash_normalized_path;
-            for (i64 i = 0; i < range_int{exact_strict_local_response_binding_count}.value(); i++) {
-                const auto& binding = exact_strict_local_response_bindings[i];
+            for (::safecpp::range_int<0> i;
+                 i < range_int{exact_strict_local_response_binding_count}.value();
+                 ++i) {
+                const auto& binding = exact_strict_local_response_bindings[i.index()];
                 if (binding.path_view != view || binding.method != wanted ||
                     target.len.value() < range_int{binding.path_len}.to<i64>())
                     continue;
                 bool equal = true;
-                for (i64 byte = 0; byte < range_int{binding.path_len}.value(); byte++)
-                    equal &= target.ptr[byte] == binding.path[byte];
+                for (::safecpp::range_int<0> byte; byte < range_int{binding.path_len}.value();
+                     ++byte)
+                    equal &= target.ptr[byte.index()] == binding.path[byte.index()];
                 if (!equal) continue;
                 if (view == ExactPathView::SlashNormalized) {
                     if (target.len.value() == range_int{binding.path_len}.value())
@@ -1282,8 +1299,8 @@ private:
                                        ExactPathView::Raw,
                                        ExactPathView::SlashNormalized};
         const u8 methods[] = {method_key, method_key, kRouteMethodAny, kRouteMethodAny};
-        for (i64 i = 0; i < 4; i++) {
-            const u16 id = match(views[i], methods[i]);
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+            const u16 id = match(views[i.index()], methods[i.index()]);
             if (id != 0) return {ExactStrictLocalResponseMatchState::Match, id};
         }
         return {ExactStrictLocalResponseMatchState::Miss, 0};
@@ -1295,7 +1312,7 @@ public:
             strict_local_response_policy_count > kMaxStrictLocalResponsePolicies ||
             strict_local_response_bytes_used > kStrictLocalResponseBytesPoolBytes)
             return false;
-        const auto& policy = strict_local_response_policies[range_int{id}.template to<i64>() - 1];
+        const auto& policy = strict_local_response_policies[::rut::one_based_index(id)];
         return strict_local_response_bytes_owned(policy.reason) &&
                strict_local_response_bytes_owned(policy.content_type) &&
                strict_local_response_bytes_owned(policy.server) &&
@@ -1348,34 +1365,37 @@ private:
 
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (i64 i = 0; i < range_int{policy_count}.value(); i++) {
-                remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
-                if (remap[i] == 0) return false;
+            for (::safecpp::range_int<0> i; i < range_int{policy_count}.value(); ++i) {
+                remap[i.index()] =
+                    target.add_validated_strict_local_response_policy(policies[i.index()]);
+                if (remap[i.index()] == 0) return false;
             }
-            for (i64 slot = 1; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
-                 slot++) {
+            for (::safecpp::range_int<1> slot;
+                 slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 ++slot) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
-                if (!bounded_slot.try_set(slot)) return false;
+                if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = pre_route_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_pre_route_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                    !target.set_pre_route_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
-            for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
-                 slot++) {
+            for (::safecpp::range_int<0> slot;
+                 slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 ++slot) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
-                if (!bounded_slot.try_set(slot)) return false;
+                if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id != 0 &&
-                    !target.set_unmatched_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                    !target.set_unmatched_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
-            for (i64 i = 0; i < range_int{exact_binding_count}.value(); i++) {
-                const u16 source_id = exact_bindings[i].policy_id;
+            for (::safecpp::range_int<0> i; i < range_int{exact_binding_count}.value(); ++i) {
+                const u16 source_id = exact_bindings[i.index()].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
+                        exact_bindings[i.index()], remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1444,24 +1464,26 @@ public:
             return false;
         auto replay = [&](RouteConfig& target) {
             u16 remap[kMaxStrictLocalResponsePolicies]{};
-            for (i64 i = 0; i < range_int{policy_count}.value(); i++) {
-                remap[i] = target.add_validated_strict_local_response_policy(policies[i]);
-                if (remap[i] == 0) return false;
+            for (::safecpp::range_int<0> i; i < range_int{policy_count}.value(); ++i) {
+                remap[i.index()] =
+                    target.add_validated_strict_local_response_policy(policies[i.index()]);
+                if (remap[i.index()] == 0) return false;
             }
-            for (i64 slot = 0; slot < range_constant<kStrictLocalResponseMethodSlots>().value();
-                 slot++) {
+            for (::safecpp::range_int<0> slot;
+                 slot < range_constant<kStrictLocalResponseMethodSlots>().value();
+                 ++slot) {
                 range_int<0, kStrictLocalResponseMethodSlots> bounded_slot;
-                if (!bounded_slot.try_set(slot)) return false;
+                if (!bounded_slot.try_set(slot.value())) return false;
                 const u16 source_id = method_policy_ids[bounded_slot.index()];
                 if (source_id == 0) continue;
-                if (!target.set_unmatched_policy_id(
-                        bounded_slot.to<u8>(), remap[range_int{source_id}.template to<i64>() - 1]))
+                if (!target.set_unmatched_policy_id(bounded_slot.to<u8>(),
+                                                    remap[::rut::one_based_index(source_id)]))
                     return false;
             }
-            for (i64 i = 0; i < range_int{exact_binding_count}.value(); i++) {
-                const u16 source_id = exact_bindings[i].policy_id;
+            for (::safecpp::range_int<0> i; i < range_int{exact_binding_count}.value(); ++i) {
+                const u16 source_id = exact_bindings[i.index()].policy_id;
                 if (!target.append_exact_strict_local_response_binding(
-                        exact_bindings[i], remap[range_int{source_id}.template to<i64>() - 1]))
+                        exact_bindings[i.index()], remap[::rut::one_based_index(source_id)]))
                     return false;
             }
             return target.strict_local_response_table_is_valid();
@@ -1614,16 +1636,17 @@ public:
     // Native artifacts and hand-built configs must use a canonical feature flag.
     bool password_gateway_metadata_valid() const {
         if (route_count > kMaxRoutes) return false;
-        for (u32 i = 0; i < route_count; ++i)
-            if (routes[i].needs_password_gateway > 1 ||
-                (routes[i].needs_password_gateway && routes[i].action != RouteAction::JitHandler))
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i)
+            if (routes[i.index()].needs_password_gateway > 1 ||
+                (routes[i.index()].needs_password_gateway &&
+                 routes[i.index()].action != RouteAction::JitHandler))
                 return false;
         return true;
     }
     bool requires_password_gateway() const {
         if (!password_gateway_metadata_valid()) return false;
-        for (u32 i = 0; i < route_count; ++i)
-            if (routes[i].needs_password_gateway) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i)
+            if (routes[i.index()].needs_password_gateway) return true;
         return false;
     }
 
@@ -1632,8 +1655,8 @@ public:
     // policy; stale nonzero IDs and malformed POD bounds are rejected.
     bool rate_limit_ids_valid() const {
         if (route_count > kMaxRoutes) return false;
-        for (u32 i = 0; i < route_count; i++)
-            if (!rate_limit_route_ids_match(routes[i])) return false;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i)
+            if (!rate_limit_route_ids_match(routes[i.index()])) return false;
         return true;
     }
 
@@ -1795,8 +1818,7 @@ public:
 
     bool response_policy_id_is_valid(u16 id) const {
         return id != 0 && id <= response_policy_count &&
-               admitted_response_policy_valid(
-                   response_policies[range_int{id}.template to<i64>() - 1]);
+               admitted_response_policy_valid(response_policies[::rut::one_based_index(id)]);
     }
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy);
@@ -1811,15 +1833,14 @@ public:
     bool failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
-               admitted_forward_failure_policy_valid(
-                   failure_policies[range_int{id}.template to<i64>() - 1]);
+               admitted_forward_failure_policy_valid(failure_policies[::rut::one_based_index(id)]);
     }
 
     bool timeout_failure_policy_id_is_valid(u16 id) const {
         return failure_policy_count <= kMaxForwardFailurePolicies && id != 0 &&
                id <= failure_policy_count &&
                admitted_forward_timeout_failure_policy_valid(
-                   failure_policies[range_int{id}.template to<i64>() - 1]);
+                   failure_policies[::rut::one_based_index(id)]);
     }
 
     // Full validation of every forward policy table, run once when a config is
@@ -1834,7 +1855,7 @@ public:
     bool policy_bundle_id_is_valid(u16 id) const {
         if (policy_bundle_count > kMaxForwardPolicyBundles || id == 0 || id > policy_bundle_count)
             return false;
-        const auto& b = policy_bundles[range_int{id}.template to<i64>() - 1];
+        const auto& b = policy_bundles[::rut::one_based_index(id)];
         if ((b.response_policy_id != 0 && !response_policy_id_is_valid(b.response_policy_id)) ||
             (b.failure_policy_id != 0 && !failure_policy_id_is_valid(b.failure_policy_id)) ||
             (b.response_read_timeout_seconds != 0 &&
@@ -1850,8 +1871,8 @@ public:
         // violated, but a config should never publish one in the first
         // place.
         if (b.response_policy_id != 0 &&
-            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1]
-                    .header_order == ResponsePolicyHeaderOrder::Upstream &&
+            response_policies[::rut::one_based_index(b.response_policy_id)].header_order ==
+                ResponsePolicyHeaderOrder::Upstream &&
             (b.response_read_timeout_seconds != 0 ||
              b.response_buffering != ForwardResponseBufferingMode::None ||
              b.timeout_failure_policy_id != 0))
@@ -1863,7 +1884,7 @@ public:
         // policy's status to be 502 and closes the downstream connection on
         // mismatch, so this trust boundary must reject the same combination.
         if (b.failure_policy_id != 0 &&
-            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].header_order ==
+            failure_policies[::rut::one_based_index(b.failure_policy_id)].header_order ==
                 FailurePolicyHeaderOrder::LengthTypeDateServer &&
             b.response_read_timeout_seconds != 0)
             return false;
@@ -1874,12 +1895,10 @@ public:
                 b.timeout_failure_policy_id == 0 ||
                 !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
                 return false;
-            const auto& response =
-                response_policies[range_int{b.response_policy_id}.template to<i64>() - 1];
-            const auto& failure =
-                failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1];
+            const auto& response = response_policies[::rut::one_based_index(b.response_policy_id)];
+            const auto& failure = failure_policies[::rut::one_based_index(b.failure_policy_id)];
             const auto& timeout =
-                failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1];
+                failure_policies[::rut::one_based_index(b.timeout_failure_policy_id)];
             // The entry checks above already validated all three complete policy shapes.
             // The buffering role only needs these tuple fields; all Reject modes also satisfy
             // the suppress-body equality check in the legacy None path below.
@@ -1895,14 +1914,14 @@ public:
             !timeout_failure_policy_id_is_valid(b.timeout_failure_policy_id))
             return false;
         const bool response_suppress =
-            response_policies[range_int{b.response_policy_id}.template to<i64>() - 1].head_mode ==
+            response_policies[::rut::one_based_index(b.response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
         const bool failure_suppress =
-            failure_policies[range_int{b.failure_policy_id}.template to<i64>() - 1].head_mode ==
+            failure_policies[::rut::one_based_index(b.failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
         const bool timeout_suppress =
-            failure_policies[range_int{b.timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+            failure_policies[::rut::one_based_index(b.timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
         return response_suppress == failure_suppress && failure_suppress == timeout_suppress;
     }
 
@@ -1912,8 +1931,7 @@ public:
 
     bool target_transform_id_is_valid(u16 id) const {
         return forward_target_transform_id_is_valid(id, target_transform_count) &&
-               forward_target_transform_spec_valid(
-                   target_transforms[range_int{id}.template to<i64>() - 1]);
+               forward_target_transform_spec_valid(target_transforms[::rut::one_based_index(id)]);
     }
 
     // Register foundation-only redirect metadata. Strings are copied into
@@ -1948,9 +1966,8 @@ public:
         return redirect_policy_count <= kMaxRedirectPolicies &&
                redirect_policy_bytes_used <= kRedirectPolicyBytesPoolBytes && id != 0 &&
                id <= redirect_policy_count &&
-               redirect_policy_strings_are_owned(
-                   redirect_policies[range_int{id}.template to<i64>() - 1]) &&
-               redirect_policy_spec_valid(redirect_policies[range_int{id}.template to<i64>() - 1]);
+               redirect_policy_strings_are_owned(redirect_policies[::rut::one_based_index(id)]) &&
+               redirect_policy_spec_valid(redirect_policies[::rut::one_based_index(id)]);
     }
 
     // Add an upstream target. Returns its index, or error if at capacity.
@@ -1974,7 +1991,7 @@ private:
         const auto shift = range_constant<32>() - prefix.max(range_constant<1>());
         range_int<1, 0x100000001LL> host_limit;
         range_int<0, 0x100000000LL> host_mask;
-        if (!host_limit.try_set(u64{1} << shift.to_u64()) ||
+        if (!host_limit.try_set(bit_mask_at<u64>(shift)) ||
             !host_mask.try_set((host_limit - range_constant<1>()).value()))
             return false;
         *mask = prefix == 0 ? 0u : ~host_mask.to<IPv4AddressBits>();
@@ -2007,8 +2024,8 @@ public:
     // Firewall helpers.
     // `ip` is host-order IPv4 (for consistency with UpstreamTarget::set_addr).
     [[nodiscard]] bool add_firewall_allow_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
-            if (firewall_allow_ips[i] == ip) return true;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_count}.value(); ++i) {
+            if (firewall_allow_ips[i.index()] == ip) return true;
         }
         if (firewall_allow_count >= kMaxFirewallRules) return false;
         firewall_allow_ips[firewall_allow_count] = ip;
@@ -2032,9 +2049,9 @@ public:
         return add_firewall_allow_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_allow_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
-            if (firewall_allow_ips[i] != ip) continue;
-            return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i);
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_count}.value(); ++i) {
+            if (firewall_allow_ips[i.index()] != ip) continue;
+            return erase_firewall_rule(firewall_allow_ips, &firewall_allow_count, i.value());
         }
         return false;
     }
@@ -2051,8 +2068,8 @@ public:
         return remove_firewall_allow_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool add_firewall_deny_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
-            if (firewall_deny_ips[i] == ip) return true;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_count}.value(); ++i) {
+            if (firewall_deny_ips[i.index()] == ip) return true;
         }
         if (firewall_deny_count >= kMaxFirewallRules) return false;
         firewall_deny_ips[firewall_deny_count] = ip;
@@ -2075,9 +2092,9 @@ public:
         return add_firewall_deny_ip(ntohl(ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_deny_ip(IPv4AddressBits ip) {
-        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
-            if (firewall_deny_ips[i] != ip) continue;
-            return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i);
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_count}.value(); ++i) {
+            if (firewall_deny_ips[i.index()] != ip) continue;
+            return erase_firewall_rule(firewall_deny_ips, &firewall_deny_count, i.value());
         }
         return false;
     }
@@ -2095,8 +2112,8 @@ public:
     }
     [[nodiscard]] bool add_firewall_allow_port(u16 port) {
         if (port == 0) return false;
-        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
-            if (firewall_allow_ports[i] == port) return true;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_port_count}.value(); ++i) {
+            if (firewall_allow_ports[i.index()] == port) return true;
         }
         if (firewall_allow_port_count >= kMaxFirewallRules) return false;
         firewall_allow_ports[firewall_allow_port_count] = port;
@@ -2107,16 +2124,16 @@ public:
         return true;
     }
     [[nodiscard]] bool remove_firewall_allow_port(u16 port) {
-        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
-            if (firewall_allow_ports[i] != port) continue;
-            return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i);
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_port_count}.value(); ++i) {
+            if (firewall_allow_ports[i.index()] != port) continue;
+            return erase_firewall_rule(firewall_allow_ports, &firewall_allow_port_count, i.value());
         }
         return false;
     }
     [[nodiscard]] bool add_firewall_deny_port(u16 port) {
         if (port == 0) return false;
-        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
-            if (firewall_deny_ports[i] == port) return true;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_port_count}.value(); ++i) {
+            if (firewall_deny_ports[i.index()] == port) return true;
         }
         if (firewall_deny_port_count >= kMaxFirewallRules) return false;
         firewall_deny_ports[firewall_deny_port_count] = port;
@@ -2127,9 +2144,9 @@ public:
         return true;
     }
     [[nodiscard]] bool remove_firewall_deny_port(u16 port) {
-        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
-            if (firewall_deny_ports[i] != port) continue;
-            return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i);
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_port_count}.value(); ++i) {
+            if (firewall_deny_ports[i.index()] != port) continue;
+            return erase_firewall_rule(firewall_deny_ports, &firewall_deny_port_count, i.value());
         }
         return false;
     }
@@ -2137,8 +2154,8 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
-            const auto& r = firewall_allow_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i) {
+            const auto& r = firewall_allow_cidrs[i.index()];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_allow_cidr_count >= kMaxFirewallRules) return false;
@@ -2165,8 +2182,8 @@ public:
     }
     [[nodiscard]] bool add_firewall_allow_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
-            const auto& r = firewall_allow_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_range_count}.value(); ++i) {
+            const auto& r = firewall_allow_ranges[i.index()];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_allow_range_count >= kMaxFirewallRules) return false;
@@ -2194,10 +2211,11 @@ public:
     [[nodiscard]] bool remove_firewall_allow_range(IPv4AddressBits start_ip,
                                                    IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
-            const auto& r = firewall_allow_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_range_count}.value(); ++i) {
+            const auto& r = firewall_allow_ranges[i.index()];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            return erase_firewall_rule(firewall_allow_ranges, &firewall_allow_range_count, i);
+            return erase_firewall_rule(
+                firewall_allow_ranges, &firewall_allow_range_count, i.value());
         }
         return false;
     }
@@ -2220,10 +2238,10 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
-            const auto& r = firewall_allow_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i) {
+            const auto& r = firewall_allow_cidrs[i.index()];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            return erase_firewall_rule(firewall_allow_cidrs, &firewall_allow_cidr_count, i);
+            return erase_firewall_rule(firewall_allow_cidrs, &firewall_allow_cidr_count, i.value());
         }
         return false;
     }
@@ -2245,8 +2263,8 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
-            const auto& r = firewall_deny_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i) {
+            const auto& r = firewall_deny_cidrs[i.index()];
             if (r.net_addr == net_addr && r.mask == mask) return true;
         }
         if (firewall_deny_cidr_count >= kMaxFirewallRules) return false;
@@ -2273,8 +2291,8 @@ public:
     }
     [[nodiscard]] bool add_firewall_deny_range(IPv4AddressBits start_ip, IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
-            const auto& r = firewall_deny_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_range_count}.value(); ++i) {
+            const auto& r = firewall_deny_ranges[i.index()];
             if (r.start_ip == start_ip && r.end_ip == end_ip) return true;
         }
         if (firewall_deny_range_count >= kMaxFirewallRules) return false;
@@ -2302,10 +2320,10 @@ public:
     [[nodiscard]] bool remove_firewall_deny_range(IPv4AddressBits start_ip,
                                                   IPv4AddressBits end_ip) {
         if (start_ip > end_ip) return false;
-        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
-            const auto& r = firewall_deny_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_range_count}.value(); ++i) {
+            const auto& r = firewall_deny_ranges[i.index()];
             if (r.start_ip != start_ip || r.end_ip != end_ip) continue;
-            return erase_firewall_rule(firewall_deny_ranges, &firewall_deny_range_count, i);
+            return erase_firewall_rule(firewall_deny_ranges, &firewall_deny_range_count, i.value());
         }
         return false;
     }
@@ -2328,10 +2346,10 @@ public:
         IPv4AddressBits mask;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
-        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
-            const auto& r = firewall_deny_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i) {
+            const auto& r = firewall_deny_cidrs[i.index()];
             if (r.net_addr != net_addr || r.mask != mask) continue;
-            return erase_firewall_rule(firewall_deny_cidrs, &firewall_deny_cidr_count, i);
+            return erase_firewall_rule(firewall_deny_cidrs, &firewall_deny_cidr_count, i.value());
         }
         return false;
     }
@@ -2350,26 +2368,28 @@ public:
         return remove_firewall_deny_cidr(ntohl(ip_network_order), prefix_len);
     }
     void clear_firewall_allow_rules() {
-        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) firewall_allow_ips[i] = 0;
-        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++)
-            firewall_allow_cidrs[i] = {0, 0};
-        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++)
-            firewall_allow_ranges[i] = {0, 0};
-        for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++)
-            firewall_allow_ports[i] = 0;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_count}.value(); ++i)
+            firewall_allow_ips[i.index()] = 0;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i)
+            firewall_allow_cidrs[i.index()] = {0, 0};
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_range_count}.value(); ++i)
+            firewall_allow_ranges[i.index()] = {0, 0};
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_port_count}.value(); ++i)
+            firewall_allow_ports[i.index()] = 0;
         firewall_allow_count = 0;
         firewall_allow_cidr_count = 0;
         firewall_allow_range_count = 0;
         firewall_allow_port_count = 0;
     }
     void clear_firewall_deny_rules() {
-        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) firewall_deny_ips[i] = 0;
-        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++)
-            firewall_deny_cidrs[i] = {0, 0};
-        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++)
-            firewall_deny_ranges[i] = {0, 0};
-        for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++)
-            firewall_deny_ports[i] = 0;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_count}.value(); ++i)
+            firewall_deny_ips[i.index()] = 0;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i)
+            firewall_deny_cidrs[i.index()] = {0, 0};
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_range_count}.value(); ++i)
+            firewall_deny_ranges[i.index()] = {0, 0};
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_port_count}.value(); ++i)
+            firewall_deny_ports[i.index()] = 0;
         firewall_deny_count = 0;
         firewall_deny_cidr_count = 0;
         firewall_deny_range_count = 0;
@@ -2423,21 +2443,22 @@ private:
     [[nodiscard]] FirewallDecision firewall_decision_impl(IPv4AddressBits peer_host,
                                                           bool use_port_rules,
                                                           u16 peer_port) const {
-        for (i64 i = 0; i < range_int{firewall_deny_count}.value(); i++) {
-            if (firewall_deny_ips[i] == peer_host) return FirewallDecision::DeniedByIp;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_count}.value(); ++i) {
+            if (firewall_deny_ips[i.index()] == peer_host) return FirewallDecision::DeniedByIp;
         }
-        for (i64 i = 0; i < range_int{firewall_deny_cidr_count}.value(); i++) {
-            const auto& r = firewall_deny_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i) {
+            const auto& r = firewall_deny_cidrs[i.index()];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::DeniedByCidr;
         }
-        for (i64 i = 0; i < range_int{firewall_deny_range_count}.value(); i++) {
-            const auto& r = firewall_deny_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_deny_range_count}.value(); ++i) {
+            const auto& r = firewall_deny_ranges[i.index()];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::DeniedByRange;
         }
         if (use_port_rules) {
-            for (i64 i = 0; i < range_int{firewall_deny_port_count}.value(); i++) {
-                if (firewall_deny_ports[i] == peer_port) return FirewallDecision::DeniedByPort;
+            for (::safecpp::range_int<0> i; i < range_int{firewall_deny_port_count}.value(); ++i) {
+                if (firewall_deny_ports[i.index()] == peer_port)
+                    return FirewallDecision::DeniedByPort;
             }
         }
         const bool has_allow_rules = firewall_allow_count > 0 || firewall_allow_cidr_count > 0 ||
@@ -2447,21 +2468,22 @@ private:
             return firewall_default_allow ? FirewallDecision::AllowedDefault
                                           : FirewallDecision::DeniedByMissingAllowMatch;
         }
-        for (i64 i = 0; i < range_int{firewall_allow_count}.value(); i++) {
-            if (firewall_allow_ips[i] == peer_host) return FirewallDecision::AllowedByIp;
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_count}.value(); ++i) {
+            if (firewall_allow_ips[i.index()] == peer_host) return FirewallDecision::AllowedByIp;
         }
-        for (i64 i = 0; i < range_int{firewall_allow_cidr_count}.value(); i++) {
-            const auto& r = firewall_allow_cidrs[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i) {
+            const auto& r = firewall_allow_cidrs[i.index()];
             if ((peer_host & r.mask) == r.net_addr) return FirewallDecision::AllowedByCidr;
         }
-        for (i64 i = 0; i < range_int{firewall_allow_range_count}.value(); i++) {
-            const auto& r = firewall_allow_ranges[i];
+        for (::safecpp::range_int<0> i; i < range_int{firewall_allow_range_count}.value(); ++i) {
+            const auto& r = firewall_allow_ranges[i.index()];
             if (peer_host >= r.start_ip && peer_host <= r.end_ip)
                 return FirewallDecision::AllowedByRange;
         }
         if (use_port_rules) {
-            for (i64 i = 0; i < range_int{firewall_allow_port_count}.value(); i++) {
-                if (firewall_allow_ports[i] == peer_port) return FirewallDecision::AllowedByPort;
+            for (::safecpp::range_int<0> i; i < range_int{firewall_allow_port_count}.value(); ++i) {
+                if (firewall_allow_ports[i.index()] == peer_port)
+                    return FirewallDecision::AllowedByPort;
             }
         }
         return FirewallDecision::DeniedByMissingAllowMatch;
@@ -2479,8 +2501,8 @@ private:
         range_int<0, 4> octet;
         range_int<0, 4> digit_count;
         range_int<0, 256> current;
-        for (i64 i = 0; i < s.len.value(); ++i) {
-            const char c = s.ptr[i];
+        for (::safecpp::range_int<0> i; i < s.len.value(); ++i) {
+            const char c = s.ptr[i.index()];
             if (c == '.') {
                 if (digit_count == 0 || octet == 3) return false;
                 octet.at(octets) = current.to<u8>();
@@ -2506,10 +2528,10 @@ private:
     [[nodiscard]] static bool parse_ipv4_cidr(Str s, IPv4AddressBits* out_ip, u8* out_prefix_len) {
         if (!s.ptr || !out_ip || !out_prefix_len) return false;
         i64 slash_idx = -1;
-        for (i64 i = 0; i < s.len.value(); ++i) {
-            if (s.ptr[i] == '/') {
+        for (::safecpp::range_int<0> i; i < s.len.value(); ++i) {
+            if (s.ptr[i.index()] == '/') {
                 if (slash_idx != -1) return false;
-                slash_idx = i;
+                slash_idx = i.value();
             }
         }
         range_int<1, 0x7fffffffffffffffLL> slash_pos;
@@ -2519,9 +2541,9 @@ private:
         IPv4AddressBits address = 0;
         if (!parse_ipv4_dotted({s.ptr, slash_pos.value()}, &address)) return false;
         range_int<0, 33> prefix;
-        for (i64 i = prefix_start.value(); i < s.len.value(); ++i) {
+        for (auto i = ::rut::checked_loop_start(prefix_start.value()); i < s.len.value(); ++i) {
             range_int<'0', '9' + 1> digit;
-            if (!digit.try_set(byte_value(s.ptr[i])) ||
+            if (!digit.try_set(byte_value(s.ptr[i.index()])) ||
                 !prefix.try_set((prefix.scaled_by<10>() + digit - range_constant<'0'>()).value()))
                 return false;
         }
@@ -2535,10 +2557,10 @@ private:
                                                IPv4AddressBits* out_end_ip) {
         if (!s.ptr || !out_start_ip || !out_end_ip) return false;
         i64 dash_idx = -1;
-        for (i64 i = 0; i < s.len.value(); ++i) {
-            if (s.ptr[i] == '-') {
+        for (::safecpp::range_int<0> i; i < s.len.value(); ++i) {
+            if (s.ptr[i.index()] == '-') {
                 if (dash_idx != -1) return false;
-                dash_idx = i;
+                dash_idx = i.value();
             }
         }
         range_int<1, 0x7fffffffffffffffLL> dash_pos;
@@ -2618,15 +2640,15 @@ public:
         if (host_scope_count != 0 && host.len.value() != 0) {
             i64 winner = kMaxHostScopes;
             i64 score = 0;
-            for (i64 i = 0; i < range_int{host_scope_count}.value(); i++) {
-                const auto& scope = host_scopes[i];
+            for (::safecpp::range_int<0> i; i < range_int{host_scope_count}.value(); ++i) {
+                const auto& scope = host_scopes[i.index()];
                 const i64 kScore = route_host_match_score({scope.name, scope.length}, host);
                 if (kScore <= score) continue;
                 const u16 kIndex = dispatch_kind_ == DispatchKind::ArtJit
                                        ? scope.art[0].match_canonical_key(canon, method)
                                        : scope.segments[0].match_key(canon, method);
                 if (kIndex < route_count) {
-                    winner = i;
+                    winner = i.value();
                     score = kScore;
                 }
             }
@@ -2707,7 +2729,7 @@ inline bool route_requires_response_read_timeout_preflight_close(const RouteEntr
         return true;
     const u16 id = route->preflight_forward_policy_bundle_id;
     if (config == nullptr || !config->policy_bundle_id_is_valid(id)) return true;
-    const auto& bundle = config->policy_bundles[range_int{id}.template to<i64>() - 1];
+    const auto& bundle = config->policy_bundles[::rut::one_based_index(id)];
     // A forged route marker that points at a legacy zero-duration bundle is
     // invalid too. Both valid metadata and every invalid shape use the same
     // zero-byte close boundary.

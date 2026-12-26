@@ -2,6 +2,7 @@
 
 #include "rut/runtime/connection.h"
 #include "rut/runtime/format_integer.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -114,7 +115,8 @@ struct DebugBufferWriter {
     void put_integer(i64 value) {
         char buffer[kFormatIntegerBufferSize];
         const auto digits = format_integer(value, buffer);
-        for (i64 i = 0; i < digits.len.value(); ++i) put_char(digits.ptr[i]);
+        for (::safecpp::range_int<0> i; i < digits.len.value(); ++i)
+            put_char(digits.ptr[i.index()]);
     }
 
     [[nodiscard]] i64 finish() {

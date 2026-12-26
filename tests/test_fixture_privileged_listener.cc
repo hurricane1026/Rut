@@ -1,5 +1,6 @@
 #include "../testing/test.h"
 #include "fixture_privileged_listener.h"
+#include "safecpp/checked_index_range.h"
 #include <cerrno>
 #include <cstdio>
 #include <limits>
@@ -173,11 +174,13 @@ bool proc_parser_tests() {
                 row("00000000:1F91", "0A", "111", 1u),
             "same socket inode reused by another proc record was accepted");
     std::string over_rows = kHeader;
-    for (std::size_t i = 0u; i <= listener::kMaxProcRows; ++i)
+    for (::safecpp::range_int<0, __int128_t{listener::kMaxProcRows} + 2> i;
+         i <= listener::kMaxProcRows;
+         ++i)
         over_rows += row("0302010A:1F90",
                          "07",
-                         std::to_string(rut::test::checked_test_sum<size_t>(1000u, i)),
-                         i);
+                         std::to_string(rut::test::checked_test_sum<size_t>(1000u, i.to_u64())),
+                         i.to_u64());
     rejects(over_rows, "over-bound proc row count was accepted");
     return ok;
 }

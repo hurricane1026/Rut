@@ -32,6 +32,7 @@ TEST(harness_core, capability_bit_admits_only_valid_shift_counts) {
     static_assert(harness::CapabilitySet::one(harness::Capability{64}).bits == ~u64{0});
     static_assert(!top.has(harness::Capability{255}));
 
+    u64 expected_bit = 1;
     range_int<0, 256> ordinal;
     do {
         const auto capability = harness::Capability{ordinal.to<u8>()};
@@ -43,9 +44,8 @@ TEST(harness_core, capability_bit_admits_only_valid_shift_counts) {
         spec.required_capabilities = one;
         spec.environment_capabilities = one;
         if (ordinal < 64) {
-            range_int<0, 64> bit;
-            CHECK(bit.try_set(ordinal.value()));
-            CHECK_EQ(one.bits, u64{1} << bit.to_u64());
+            CHECK_EQ(one.bits, expected_bit);
+            if (ordinal < 63) expected_bit = ::rut::test::checked_test_product(expected_bit, 2u);
             CHECK(one.has(capability));
             CHECK_EQ(harness::CapabilitySet{}.has(capability), false);
             CHECK_EQ(harness::validate_spec(spec).outcome,
@@ -1134,11 +1134,13 @@ TEST(harness_scenario, scripted_upstream_recv_accounts_owned_data_and_limits) {
     REQUIRE_EQ(result.harness.outcome, harness::Outcome::Passed);
     REQUIRE(result.has_terminal);
     CHECK_EQ(result.terminal.status_code, 204);
-    CHECK_EQ(result.harness.input_bytes, scenario.request_len + sizeof(response));
+    CHECK_EQ(result.harness.input_bytes,
+             ::rut::test::checked_test_sum<unsigned long>(scenario.request_len, sizeof(response)));
     CHECK_EQ(result.harness.backend_completions, 1u);
     CHECK_EQ(result.harness.virtual_time_us, 100u);
 
-    spec.limits.max_input_bytes = scenario.request_len + sizeof(response) - 1;
+    spec.limits.max_input_bytes = ::rut::test::checked_test_difference<unsigned long>(
+        ::rut::test::checked_test_sum<unsigned long>(scenario.request_len, sizeof(response)), 1);
     const auto limited = harness::drive_scenario(scenario, spec);
     CHECK_EQ(limited.harness.outcome, harness::Outcome::Failed);
     CHECK(limited.harness.has_reached_limit);
@@ -1740,7 +1742,8 @@ TEST(harness_environment, timer_checks_full_width_deadlines_before_publication) 
                 completion.result = 77;
                 const __uint128_t wide_start = start;
                 const __uint128_t wide_delay = delay;
-                const __uint128_t expected = wide_start + wide_delay * 1000;
+                const __uint128_t expected = ::rut::test::checked_test_sum<__uint128_t>(
+                    wide_start, ::rut::test::checked_test_product<__uint128_t>(wide_delay, 1000));
                 const bool fits = start <= limit && expected <= limit;
                 const auto status = environment.complete_timer(delay, limit, completion);
                 CHECK_EQ(
@@ -1894,7 +1897,7 @@ TEST(harness_core, counter_publication_checks_native_endpoints_atomically) {
         CHECK_EQ(accepted, initial != UINT32_MAX);
         if (accepted) {
             const __uint128_t wide = initial;
-            CHECK_EQ(count, wide + 1);
+            CHECK_EQ(count, ::rut::test::checked_test_sum<unsigned __int128>(wide, 1));
         } else {
             CHECK_EQ(count, initial);
         }

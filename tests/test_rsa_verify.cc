@@ -3,6 +3,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/public_key.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <openssl/crypto.h>
@@ -80,9 +81,12 @@ TEST(rsa_verify, published_vector_lifetime_and_request_allocations) {
     bool wrong_message = verifier.verify(lit_str("changed"), span(kSignature));
     unsigned char modified[sizeof(kSignature)];
     bool rejected = true;
-    for (u32 i = 0; i < sizeof(kSignature); ++i) {
-        for (u32 j = 0; j < sizeof(kSignature); ++j) modified[j] = kSignature[j];
-        modified[i] ^= 1;
+    for (::safecpp::range_int<0, __int128_t{sizeof(kSignature)} + 1> i; i < sizeof(kSignature);
+         ++i) {
+        for (::safecpp::range_int<0, __int128_t{sizeof(kSignature)} + 1> j; j < sizeof(kSignature);
+             ++j)
+            modified[j.index()] = kSignature[j.index()];
+        modified[i.index()] ^= 1;
         if (verifier.verify({kMessage, sizeof(kMessage) - 1}, span(modified))) rejected = false;
     }
     const u32 fills[] = {0u, 1u, 255u};

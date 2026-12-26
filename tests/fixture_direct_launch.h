@@ -29,8 +29,8 @@ struct DirectLaunchAnchor {
     pid_t pid = -1;
     std::uint64_t start = 0;
     pid_t pgid = -1;
-    uid_t caller_uid = static_cast<uid_t>(-1);
-    gid_t caller_gid = static_cast<gid_t>(-1);
+    uid_t caller_uid = ~uid_t{0};
+    gid_t caller_gid = ~gid_t{0};
     ino_t host_netns = 0;
     pid_t sid = -1;
     dev_t exe_dev = 0;

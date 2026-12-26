@@ -11,6 +11,7 @@
 #include "rut/runtime/parse_integer.h"
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <time.h>
@@ -172,8 +173,8 @@ void Http2Conn::init() {
     pending_forward_upstream_id = 0;
     pending_jit_fn = nullptr;
     pending_route_param_count = 0;
-    for (u32 i = 0; i < kMaxRouteParams; i++) {
-        pending_route_params[i] = {};
+    for (::safecpp::range_int<0, __int128_t{kMaxRouteParams} + 1> i; i < kMaxRouteParams; ++i) {
+        pending_route_params[i.index()] = {};
     }
     pending_local_outcome = false;
     pending_local_status = 0;
@@ -1168,8 +1169,8 @@ void clear_pending_upload(Http2Conn& c, Http2WireStreamId stream_id) {
     c.pending_forward_upstream_id = 0;
     c.pending_jit_fn = nullptr;
     c.pending_route_param_count = 0;
-    for (u32 i = 0; i < kMaxRouteParams; i++) {
-        c.pending_route_params[i] = {};
+    for (::safecpp::range_int<0, __int128_t{kMaxRouteParams} + 1> i; i < kMaxRouteParams; ++i) {
+        c.pending_route_params[i.index()] = {};
     }
     c.pending_local_outcome = false;
     c.pending_local_status = 0;

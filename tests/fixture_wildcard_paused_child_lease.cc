@@ -1,6 +1,8 @@
 #include "fixture_wildcard_paused_child_lease.h"
 
+#include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -80,8 +82,8 @@ bool same_bounded_exec_arguments(const BoundedExecArguments& first,
                                  const BoundedExecArguments& second) {
     if (first.argc != second.argc || first.encoded_bytes != second.encoded_bytes) return false;
     const std::size_t argc = first.argc;
-    for (std::size_t index = 0; index <= argc; ++index)
-        if (first.offsets[index] != second.offsets[index]) return false;
+    for (::safecpp::range_int<0> index; index <= argc; ++index)
+        if (first.offsets[index.index()] != second.offsets[index.index()]) return false;
     return first.encoded_bytes == 0 ||
            std::memcmp(first.arena.data(), second.arena.data(), first.encoded_bytes) == 0;
 }
@@ -89,9 +91,8 @@ bool same_bounded_exec_arguments(const BoundedExecArguments& first,
 bool same_stable_process_fields(const ProcIdentity& first, const ProcIdentity& second) {
     return first.pid == second.pid && first.ppid == second.ppid && first.sid == second.sid &&
            first.start == second.start && first.pgid == second.pgid && first.uid == second.uid &&
-           first.uid != static_cast<uid_t>(-1) && first.gid == second.gid &&
-           first.gid != static_cast<gid_t>(-1) && first.netns == second.netns &&
-           first.no_new_privs == second.no_new_privs &&
+           first.uid != ~uid_t{0} && first.gid == second.gid && first.gid != ~gid_t{0} &&
+           first.netns == second.netns && first.no_new_privs == second.no_new_privs &&
            first.capabilities_clear == second.capabilities_clear &&
            first.supplementary_groups == second.supplementary_groups;
 }
@@ -433,8 +434,8 @@ void child_main(int ready_fd,
             dup2(output_fd, STDOUT_FILENO) != STDOUT_FILENO ||
             dup2(output_fd, STDERR_FILENO) != STDERR_FILENO)
             _exit(125);
-        for (std::size_t index = 0; index < inherited_fd_count; ++index) {
-            const int fd = inherited_fds[index];
+        for (::safecpp::range_int<0> index; index < inherited_fd_count; ++index) {
+            const int fd = inherited_fds[index.index()];
             if (fd < 3 || fd == ready_fd || fd == release_fd || fd == executable_fd ||
                 fd == exec_status_fd || fd == retained_fd_for_testing)
                 continue;
@@ -483,7 +484,7 @@ void child_main(int ready_fd,
     }
     if (delay_ms != 0) {
         timespec delay{static_cast<time_t>(delay_ms / 1000u),
-                       static_cast<long>((delay_ms % 1000u) * 1000000u)};
+                       ::rut::test::checked_test_product<long>(delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -496,8 +497,9 @@ void child_main(int ready_fd,
         _exit(121);
     }
     if (post_ready_delay_ms != 0) {
-        timespec delay{static_cast<time_t>(post_ready_delay_ms / 1000u),
-                       static_cast<long>((post_ready_delay_ms % 1000u) * 1000000u)};
+        timespec delay{
+            ::rut::test::checked_test_integer<time_t>(post_ready_delay_ms / 1000u),
+            ::rut::test::checked_test_product<long>(post_ready_delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -511,8 +513,9 @@ void child_main(int ready_fd,
     }
     if (close(release_fd) != 0 && prepared) _exit(129);
     if (release == kRelease && post_release_delay_ms != 0) {
-        timespec delay{static_cast<time_t>(post_release_delay_ms / 1000u),
-                       static_cast<long>((post_release_delay_ms % 1000u) * 1000000u)};
+        timespec delay{
+            ::rut::test::checked_test_integer<time_t>(post_release_delay_ms / 1000u),
+            ::rut::test::checked_test_product<long>(post_release_delay_ms % 1000u, 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -558,9 +561,9 @@ void child_main(int ready_fd,
             _exit(130);
         }
         char* argv[10]{};
-        for (std::size_t index = 0; index < continuation.arguments.argc; ++index)
-            argv[index] = const_cast<char*>(continuation.arguments.arena.data() +
-                                            continuation.arguments.offsets[index]);
+        for (::safecpp::range_int<0> index; index < continuation.arguments.argc; ++index)
+            argv[index.index()] = const_cast<char*>(continuation.arguments.arena.data() +
+                                                    continuation.arguments.offsets[index.index()]);
         argv[continuation.arguments.argc] = nullptr;
         char* environment[] = {nullptr};
 #ifdef SYS_execveat
@@ -787,7 +790,9 @@ bool PausedChildLease::create_impl(std::chrono::steady_clock::time_point deadlin
             }
             const auto& expected = plan->child_use_receipt_->expected_arguments_;
             const std::size_t expected_argv0_size =
-                expected.argc == 0 || expected.offsets[1] == 0 ? 0 : expected.offsets[1] - 1;
+                expected.argc == 0 || expected.offsets[1] == 0
+                    ? 0
+                    : ::rut::test::checked_test_difference<int>(expected.offsets[1], 1);
             const std::string_view canonical_argv0(expected.arena.data(), expected_argv0_size);
             if (canonical_argv0.empty() || canonical_argv0.front() != '/' ||
                 !validate_bounded_exec_arguments(expected, canonical_argv0) ||
@@ -1631,8 +1636,9 @@ bool PausedChildLease::cleanup(std::chrono::steady_clock::time_point deadline,
         owned_sigkill_sent_ = true;
         if (settlement_) settlement_->sigkill_sent = true;
         if (post_sigkill_delay_ms_ != 0) {
-            timespec delay{static_cast<time_t>(post_sigkill_delay_ms_ / 1000u),
-                           static_cast<long>((post_sigkill_delay_ms_ % 1000u) * 1000000u)};
+            timespec delay{
+                ::rut::test::checked_test_integer<time_t>(post_sigkill_delay_ms_ / 1000u),
+                ::rut::test::checked_test_product<long>(post_sigkill_delay_ms_ % 1000u, 1000000u)};
             while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
             }
         }

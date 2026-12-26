@@ -84,6 +84,15 @@ public:
         return ModularBits{out};
     }
 
+    template <i64 B, __int128_t E>
+        requires(B >= 0 && E <= __int128_t{sizeof(T)} * __CHAR_BIT__)
+    [[nodiscard,
+      gnu::always_inline]] constexpr ModularBits shift_right(range_int<B, E> dist) const {
+        T out = bits_;
+        out >>= dist.to_u64();
+        return ModularBits{out};
+    }
+
     [[gnu::always_inline]] constexpr void operator+=(ModularBits rhs) {
         bits_ = detail::ModularAccess::add(bits_, rhs.bits_);
     }

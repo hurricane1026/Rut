@@ -50,7 +50,7 @@ struct DrainConfig {
         hash *= ModularBits<u64>{0xBF58476D1CE4E5B9ull};
         hash ^= hash.shift_right<32>();
     }
-    const u64 threshold = hash.bits() % period_range.to_u64();
+    const u64 threshold = bounded_remainder(hash.bits(), period_range).to_u64();
     return threshold < elapsed;
 }
 

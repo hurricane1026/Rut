@@ -35,9 +35,9 @@ static ParseStatus parse_incremental(const u8* raw,
                                      ParsedRequest* req,
                                      HttpParser* parser) {
     parser->reset();
-    for (i64 i = 0; i < len;) {
-        test::add_test_count(i);
-        ParseStatus s = parser->parse(raw, i, req);
+    for (range_int<0, kI64ExclusiveEnd> i; i < len;) {
+        ++i;
+        ParseStatus s = parser->parse(raw, i.value(), req);
         if (s != ParseStatus::Incomplete) return s;
     }
     return ParseStatus::Incomplete;
@@ -46,10 +46,10 @@ static ParseStatus parse_incremental(const u8* raw,
 // Check if a header with given name exists and return its value.
 static bool find_header(const ParsedRequest& req, const char* name, Str* out_value) {
     const size_t name_len = __builtin_strlen(name);
-    for (u32 i = 0; i < req.header_count; i++) {
-        if (req.headers[i].name.len.value() == name_len &&
-            __builtin_memcmp(req.headers[i].name.ptr, name, name_len) == 0) {
-            *out_value = req.headers[i].value;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        if (req.headers[i.index()].name.len.value() == name_len &&
+            __builtin_memcmp(req.headers[i.index()].name.ptr, name, name_len) == 0) {
+            *out_value = req.headers[i.index()].value;
             return true;
         }
     }
@@ -59,8 +59,10 @@ static bool find_header(const ParsedRequest& req, const char* name, Str* out_val
 TEST(Util, FindHeaderEndHandlesShortAndResumedSpans) {
     CHECK_EQ(simd::find_header_end(nullptr, range_constant<0>(), range_constant<0>()), 0);
     constexpr u8 wire[] = "abcdefghijklmnop\r\n\r\nbody";
-    for (u8 length = 0; length < 20; ++length)
-        CHECK_EQ(simd::find_header_end(wire, range_int{length}, range_constant<0>()), 0);
+    for (const auto length : ::safecpp::checked_index_range<20>::constant<20>())
+        CHECK_EQ(
+            simd::find_header_end(wire, range_int{length.to<::safecpp::u8>()}, range_constant<0>()),
+            0);
     CHECK_EQ(simd::find_header_end(wire, range_constant<20>(), range_constant<0>()), 20);
     CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<19>()), 20);
     CHECK_EQ(simd::find_header_end(wire, range_constant<24>(), range_constant<24>()), 0);
@@ -732,8 +734,8 @@ TEST(Corpus, ValidRequests) {
     HttpParser parser;
     ParsedRequest req;
 
-    for (u32 i = 0; i < kNumValidRequests; i++) {
-        const auto& v = kValidRequests[i];
+    for (::safecpp::range_int<0, __int128_t{kNumValidRequests} + 1> i; i < kNumValidRequests; ++i) {
+        const auto& v = kValidRequests[i.index()];
         auto s = parse_one(v.raw, &req, &parser);
 
         if (s != ParseStatus::Complete) {
@@ -769,12 +771,14 @@ TEST(Corpus, InvalidRequests) {
     HttpParser parser;
     ParsedRequest req;
 
-    for (u32 i = 0; i < kNumInvalidStrs; i++) {
-        auto len = static_cast<u32>(__builtin_strlen(kInvalidRequestStrs[i]));
-        auto s = parse_raw(reinterpret_cast<const u8*>(kInvalidRequestStrs[i]), len, &req, &parser);
+    for (::safecpp::range_int<0, __int128_t{kNumInvalidStrs} + 1> i; i < kNumInvalidStrs; ++i) {
+        auto len = ::rut::test::checked_test_integer<unsigned>(
+            __builtin_strlen(kInvalidRequestStrs[i.index()]));
+        auto s = parse_raw(
+            reinterpret_cast<const u8*>(kInvalidRequestStrs[i.index()]), len, &req, &parser);
         if (s != ParseStatus::Error) {
             rut::test::out("  FAIL invalid[");
-            rut::test::out_int(test::checked_test_integer<int>(i));
+            rut::test::out_int(test::checked_test_integer<int>(i.to<unsigned>()));
             rut::test::out("] expected Error\n");
         }
         CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Error));
@@ -883,8 +887,8 @@ TEST(Incremental, ValidByteByByte) {
     HttpParser parser;
     ParsedRequest req;
 
-    for (u32 i = 0; i < kNumValidRequests; i++) {
-        const auto& v = kValidRequests[i];
+    for (::safecpp::range_int<0, __int128_t{kNumValidRequests} + 1> i; i < kNumValidRequests; ++i) {
+        const auto& v = kValidRequests[i.index()];
         auto len = static_cast<u32>(__builtin_strlen(v.raw));
         auto s = parse_incremental(reinterpret_cast<const u8*>(v.raw), len, &req, &parser);
         if (s != ParseStatus::Complete) {
@@ -909,14 +913,14 @@ TEST(Split, ValidSplitAtEveryPosition) {
 
     // Test first 10 vectors (each generates len-1 sub-tests)
     u32 limit = kNumValidRequests < 10 ? kNumValidRequests : 10;
-    for (u32 i = 0; i < limit; i++) {
-        const auto& v = kValidRequests[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < limit; ++i) {
+        const auto& v = kValidRequests[i.index()];
         auto len = static_cast<u32>(__builtin_strlen(v.raw));
 
-        for (u32 split = 1; split < len; split++) {
+        for (::safecpp::range_int<1, UINT32_MAX + 1LL> split; split < len; ++split) {
             parser.reset();
             // First feed: partial
-            auto s1 = parser.parse(reinterpret_cast<const u8*>(v.raw), split, &req);
+            auto s1 = parser.parse(reinterpret_cast<const u8*>(v.raw), split.to<unsigned>(), &req);
             if (s1 == ParseStatus::Complete) {
                 // Split was after the headers — that's fine
                 test::add_test_count(tested);
@@ -963,18 +967,18 @@ TEST(Combinatorial, MethodVersion) {
     u8 buf[256];
     u32 tested = 0;
 
-    for (u32 m = 0; m < 9; m++) {
-        for (u32 v = 0; v < 2; v++) {
+    for (const auto m : ::safecpp::checked_index_range<9>::constant<9>()) {
+        for (const auto v : ::safecpp::checked_index_range<2>::constant<2>()) {
             // Build: "METHOD /path VERSION\r\n\r\n"
             u32 pos = 0;
-            const char* method = methods[m];
+            const char* method = methods[m.index()];
             while (*method)
                 test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(*method++);
             test::append_test_byte(buf, pos) = ' ';
             test::append_test_byte(buf, pos) = '/';
             test::append_test_byte(buf, pos) = 'p';
             test::append_test_byte(buf, pos) = ' ';
-            const char* ver = versions[v];
+            const char* ver = versions[v.index()];
             while (*ver) test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(*ver++);
             test::append_test_byte(buf, pos) = '\r';
             test::append_test_byte(buf, pos) = '\n';
@@ -983,8 +987,8 @@ TEST(Combinatorial, MethodVersion) {
 
             auto s = parse_raw(buf, pos, &req, &parser);
             CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-            CHECK_EQ(static_cast<u8>(req.method), static_cast<u8>(method_enums[m]));
-            CHECK_EQ(static_cast<u8>(req.version), static_cast<u8>(version_enums[v]));
+            CHECK_EQ(req.method, method_enums[m.index()]);
+            CHECK_EQ(req.version, version_enums[v.index()]);
             test::add_test_count(tested);
         }
     }
@@ -1016,11 +1020,11 @@ TEST(Combinatorial, MethodVersionHeaders) {
     u32 header_counts[] = {0, 1, 5, 10, 32};
     u32 tested = 0;
 
-    for (u32 m = 0; m < 9; m++) {
-        for (u32 hc = 0; hc < 5; hc++) {
+    for (const auto m : ::safecpp::checked_index_range<9>::constant<9>()) {
+        for (const auto hc : ::safecpp::checked_index_range<5>::constant<5>()) {
             u32 pos = 0;
             // Request line
-            const char* method = methods[m];
+            const char* method = methods[m.index()];
             while (*method)
                 test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(*method++);
             const char* rest = " /test HTTP/1.1\r\n";
@@ -1028,16 +1032,19 @@ TEST(Combinatorial, MethodVersionHeaders) {
                 test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(*rest++);
 
             // Headers
-            u32 num_headers = header_counts[hc];
-            for (u32 h = 0; h < num_headers; h++) {
+            auto num_headers = header_counts[hc.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> h; h < num_headers; ++h) {
                 test::append_test_byte(buf, pos) = 'X';
                 test::append_test_byte(buf, pos) = '-';
-                test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', h / 26);
-                test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('A' + (h % 26));
+                test::append_test_byte(buf, pos) =
+                    test::checked_test_sum<u8>('A', h.to<unsigned>() / 26);
+                test::append_test_byte(buf, pos) =
+                    test::checked_test_sum<u8>('A', (h.to<unsigned>() % 26));
                 test::append_test_byte(buf, pos) = ':';
                 test::append_test_byte(buf, pos) = ' ';
                 test::append_test_byte(buf, pos) = 'v';
-                test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('0' + (h % 10));
+                test::append_test_byte(buf, pos) =
+                    test::checked_test_sum<u8>('0', (h.to<unsigned>() % 10));
                 test::append_test_byte(buf, pos) = '\r';
                 test::append_test_byte(buf, pos) = '\n';
             }
@@ -1046,7 +1053,7 @@ TEST(Combinatorial, MethodVersionHeaders) {
 
             auto s = parse_raw(buf, pos, &req, &parser);
             CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-            CHECK_EQ(static_cast<u8>(req.method), static_cast<u8>(method_enums[m]));
+            CHECK_EQ(req.method, method_enums[m.index()]);
             CHECK_EQ(req.header_count, num_headers);
             test::add_test_count(tested);
         }
@@ -1553,7 +1560,8 @@ TEST(Edge, LongUri) {
     u32 pos = 0;
     const char method[] = "GET /";
     test::append_test_bytes(buf, pos, method, sizeof(method) - 1);
-    for (size_t i = 0; i < 1000; i++) test::append_test_byte(buf, pos) = 'a';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<1000>::constant<1000>())
+        test::append_test_byte(buf, pos) = 'a';
     const char rest[] = " HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, rest, sizeof(rest) - 1);
 
@@ -1571,12 +1579,12 @@ TEST(Edge, MaxHeaders) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (u32 i = 0; i < 64; i++) {
+    for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = 'H';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i / 10);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('0' + (i % 10));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i.to<unsigned>() / 10);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', (i.to<unsigned>() % 10));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -1600,12 +1608,12 @@ TEST(Edge, TooManyHeaders) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (u32 i = 0; i < 65; i++) {
+    for (::safecpp::range_int<0, 66> i; i < 65; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) = 'H';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i / 10);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('0' + (i % 10));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', i.to<unsigned>() / 10);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('0', (i.to<unsigned>() % 10));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -1637,7 +1645,8 @@ TEST(Edge, LongHeaderValue) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (size_t i = 0; i < 500; i++) test::append_test_byte(buf, pos) = 'x';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<500>::constant<500>())
+        test::append_test_byte(buf, pos) = 'x';
     test::append_test_byte(buf, pos) = '\r';
     test::append_test_byte(buf, pos) = '\n';
     test::append_test_byte(buf, pos) = '\r';
@@ -1658,7 +1667,8 @@ TEST(Edge, LongHeaderName) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<200>::constant<200>())
+        test::append_test_byte(buf, pos) = 'x';
     test::append_test_byte(buf, pos) = ':';
     test::append_test_byte(buf, pos) = ' ';
     test::append_test_byte(buf, pos) = 'v';
@@ -1739,12 +1749,12 @@ TEST(InvalidHeader, SystematicBadTokens) {
     };
     u32 tested = 0;
 
-    for (u32 i = 0; i < sizeof(bad_chars); i++) {
+    for (::safecpp::range_int<0, __int128_t{sizeof(bad_chars)} + 1> i; i < sizeof(bad_chars); ++i) {
         u8 buf[64];
         u32 pos = 0;
         const char prefix[] = "GET / HTTP/1.1\r\nX";
         test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-        test::append_test_byte(buf, pos) = bad_chars[i];
+        test::append_test_byte(buf, pos) = bad_chars[i.index()];
         const char suffix[] = "Y: val\r\n\r\n";
         test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -1768,12 +1778,12 @@ TEST(URI, ValidPathChars) {
     // All printable ASCII except SP and DEL should be valid in URI
     u32 tested = 0;
 
-    for (u8 c = 0x21; c < 0x7F; c++) {
+    for (::safecpp::range_int<33, 256> c; c < 0x7F; ++c) {
         u8 buf[64];
         u32 pos = 0;
         const char prefix[] = "GET /";
         test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-        test::append_test_byte(buf, pos) = c;
+        test::append_test_byte(buf, pos) = c.to<unsigned char>();
         const char suffix[] = " HTTP/1.1\r\n\r\n";
         test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -1790,12 +1800,12 @@ TEST(URI, ControlCharsInvalid) {
     u32 tested = 0;
 
     // Control chars 0x01-0x1F should be invalid in URI (0x00 truncates strlen)
-    for (u8 c = 0x01; c < 0x20; c++) {
+    for (::safecpp::range_int<1, 256> c; c < 0x20; ++c) {
         u8 buf[64];
         u32 pos = 0;
         const char prefix[] = "GET /";
         test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-        test::append_test_byte(buf, pos) = c;
+        test::append_test_byte(buf, pos) = c.to<unsigned char>();
         const char suffix[] = "x HTTP/1.1\r\n\r\n";
         test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -2134,7 +2144,8 @@ TEST(NginxHeaders, TripleDuplicateContentLength) {
 
 TEST(NginxHeaders, MaximumHeaderCountBoundsContentLengthCount) {
     std::string request = "POST / HTTP/1.1\r\n";
-    for (u32 i = 0; i < kMaxHeaders; i++) request += "Content-Length: 0\r\n";
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i)
+        request += "Content-Length: 0\r\n";
     request += "\r\n";
 
     HttpParser parser;
@@ -2407,11 +2418,11 @@ TEST(NginxHeaders, LargeNumberOfHeaders) {
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
 
-    for (u32 i = 0; i < 50; i++) {
+    for (::safecpp::range_int<0, 51> i; i < 50; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i / 26);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('A' + (i % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": some-value-here\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -2613,7 +2624,8 @@ TEST(NginxLong, RequestLine200Chars) {
     u32 pos = 0;
     const char prefix[] = "GET /foo";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<200>::constant<200>())
+        test::append_test_byte(buf, pos) = 'x';
     const char suffix[] = "bar HTTP/1.0\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -2630,7 +2642,8 @@ TEST(NginxLong, HeaderValue200Chars) {
     u32 pos = 0;
     const char prefix[] = "GET / HTTP/1.1\r\nX-Foo: foo";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (size_t i = 0; i < 200; i++) test::append_test_byte(buf, pos) = 'x';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<200>::constant<200>())
+        test::append_test_byte(buf, pos) = 'x';
     const char suffix[] = "bar\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -2646,7 +2659,8 @@ TEST(NginxLong, RequestLine2000Chars) {
     u32 pos = 0;
     const char prefix[] = "GET /";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (size_t i = 0; i < 2000; i++) test::append_test_byte(buf, pos) = 'a';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2000>::constant<2000>())
+        test::append_test_byte(buf, pos) = 'a';
     const char suffix[] = " HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3221,12 +3235,12 @@ TEST(ObsText, AllHighBytes) {
     HttpParser parser;
     ParsedRequest req;
     u32 tested = 0;
-    for (u32 c = 0x80; c <= 0xFF; c++) {
+    for (::safecpp::range_int<128, UINT32_MAX + 1LL> c; c <= 0xFF; ++c) {
         u8 buf[64];
         u32 pos = 0;
         const char prefix[] = "GET / HTTP/1.1\r\nX: ";
         test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(c);
+        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(c.to<unsigned>());
         const char suffix[] = "\r\n\r\n";
         test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3242,12 +3256,12 @@ TEST(ObsText, HighBytesInUriRejected) {
     HttpParser parser;
     ParsedRequest req;
     u32 tested = 0;
-    for (u32 c = 0x80; c <= 0xFF; c++) {
+    for (::safecpp::range_int<128, UINT32_MAX + 1LL> c; c <= 0xFF; ++c) {
         u8 buf[64];
         u32 pos = 0;
         const char prefix[] = "GET /";
         test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(c);
+        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>(c.to<unsigned>());
         const char suffix[] = " HTTP/1.1\r\n\r\n";
         test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3269,9 +3283,9 @@ TEST(IncrSplit, SplitInCRLFCRLF) {
     constexpr i64 len = sizeof(raw) - 1;
 
     // Split right before final \r\n (at the \r of \r\n\r\n)
-    for (auto split = len - 4; split < len; ++split) {
+    for (auto split = ::rut::checked_loop_start(len - 4); split < len; ++split) {
         parser.reset();
-        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split, &req);
+        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split.value(), &req);
         CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Incomplete));
 
         auto s2 = parser.parse(reinterpret_cast<const u8*>(raw), len, &req);
@@ -3286,9 +3300,9 @@ TEST(IncrSplit, SplitInVersion) {
     auto len = static_cast<u32>(__builtin_strlen(raw));
 
     // Split in the middle of "HTTP/1.1"
-    for (u32 split = 6; split <= 13; split++) {
+    for (::safecpp::range_int<6, 15> split; split <= 13; ++split) {
         parser.reset();
-        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split, &req);
+        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split.to<unsigned>(), &req);
         CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Incomplete));
 
         auto s2 = parser.parse(reinterpret_cast<const u8*>(raw), len, &req);
@@ -3306,9 +3320,9 @@ TEST(IncrSplit, SplitInHeaderValue) {
     auto len = static_cast<u32>(__builtin_strlen(raw));
 
     // Split at every position within the header value "example.com"
-    for (u32 split = 22; split <= 33; split++) {
+    for (::safecpp::range_int<22, 35> split; split <= 33; ++split) {
         parser.reset();
-        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split, &req);
+        auto s1 = parser.parse(reinterpret_cast<const u8*>(raw), split.to<unsigned>(), &req);
         CHECK_EQ(static_cast<u8>(s1), static_cast<u8>(ParseStatus::Incomplete));
 
         auto s2 = parser.parse(reinterpret_cast<const u8*>(raw), len, &req);
@@ -3403,8 +3417,8 @@ TEST(HeaderValueEdge, VeryLongValue) {
     u32 pos = 0;
     const char prefix[] = "GET / HTTP/1.1\r\nX-Big: ";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (size_t i = 0; i < 1000; i++)
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i % 26));
+    for (::safecpp::range_int<0, 1001> i; i < 1000; ++i)
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('a', (i.to_u64() % 26));
     const char suffix[] = "\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3561,8 +3575,8 @@ TEST(URIChars, LongQueryString) {
     u32 pos = 0;
     const char prefix[] = "GET /search?q=";
     test::append_test_bytes(buf, pos, prefix, sizeof(prefix) - 1);
-    for (size_t i = 0; i < 200; i++)
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('a' + (i % 26));
+    for (::safecpp::range_int<0, 201> i; i < 200; ++i)
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('a', (i.to_u64() % 26));
     const char suffix[] = "&page=1 HTTP/1.1\r\n\r\n";
     test::append_test_bytes(buf, pos, suffix, sizeof(suffix) - 1);
 
@@ -3582,11 +3596,11 @@ TEST(HeaderCount, Exactly63) {
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (u32 i = 0; i < 63; i++) {
+    for (::safecpp::range_int<0, 64> i; i < 63; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i / 26);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('A' + (i % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3605,11 +3619,11 @@ TEST(HeaderCount, Exactly64) {
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (u32 i = 0; i < 64; i++) {
+    for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i / 26);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('A' + (i % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3628,11 +3642,11 @@ TEST(HeaderCount, Exactly65Rejected) {
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (u32 i = 0; i < 65; i++) {
+    for (::safecpp::range_int<0, 66> i; i < 65; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i / 26);
-        test::append_test_byte(buf, pos) = test::checked_test_integer<u8>('A' + (i % 26));
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', i.to<unsigned>() / 26);
+        test::append_test_byte(buf, pos) = test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
         const char val[] = ": v\r\n";
         test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
     }
@@ -3667,17 +3681,17 @@ static ParseStatus parse_response_raw(const u8* raw,
 
 static bool find_resp_header(const ParsedResponse& resp, const char* name, Str* out_value) {
     const auto name_len = __builtin_strlen(name);
-    for (u32 i = 0; i < resp.header_count; i++) {
-        if (resp.headers[i].name.len.value() == name_len) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < resp.header_count; ++i) {
+        if (resp.headers[i.index()].name.len.value() == name_len) {
             bool match = true;
-            for (size_t j = 0; j < name_len; test::add_test_count(j)) {
-                if (resp.headers[i].name.ptr[j] != name[j]) {
+            for (::safecpp::range_int<0> j; j < name_len; ++j) {
+                if (resp.headers[i.index()].name.ptr[j.index()] != name[j.index()]) {
                     match = false;
                     break;
                 }
             }
             if (match) {
-                *out_value = resp.headers[i].value;
+                *out_value = resp.headers[i.index()].value;
                 return true;
             }
         }
@@ -3746,7 +3760,7 @@ TEST(response_parser, counts_only_content_length_and_saturates_after_truncation)
     char wire[8192] = "HTTP/1.1 200 OK\r\n";
     constexpr char field[] = "Content-Length: 2\r\n";
     char* end = wire + strlen(wire);
-    for (i64 i = 0; i < 256; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<256>::constant<256>()) {
         memcpy(end, field, sizeof(field) - 1);
         end += sizeof(field) - 1;
     }
@@ -4276,10 +4290,11 @@ TEST(response_parser, headers_truncated_flag) {
         constexpr char value[] = ": v\r\n";
         constexpr char terminator[] = "\r\n";
         test::append_test_bytes(out, o, status, sizeof(status) - 1);
-        for (size_t i = 0; i < n; test::add_test_count(i)) {
+        for (::safecpp::range_int<0> i; i < n; ++i) {
             test::append_test_bytes(out, o, name, sizeof(name) - 1);
-            if (i >= 10) test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i / 10);
-            test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i % 10);
+            if (i >= 10)
+                test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i.to_u64() / 10);
+            test::append_test_byte(out, o) = test::checked_test_sum<char>('0', i.to_u64() % 10);
             test::append_test_bytes(out, o, value, sizeof(value) - 1);
         }
         test::append_test_bytes(out, o, terminator, sizeof(terminator) - 1);
@@ -4369,7 +4384,8 @@ TEST(http_parser, request_body_override_bounds_intermediate_header_expansion) {
     const char* raw = "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length:3\r\n\r\nabc";
     const u32 raw_len = static_cast<u32>(strlen(raw));
     char buffer[128];
-    for (u32 i = 0; i < u32{sizeof(buffer)}; i++) buffer[i] = char{0x5a};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(buffer); ++i)
+        buffer[i.index()] = char{0x5a};
     memcpy(buffer, raw, raw_len);
     i64 total = raw_len;
     i64 header_end = request_header_end(buffer);

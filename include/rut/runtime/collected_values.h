@@ -3,6 +3,7 @@
 #include "core/placement_new.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -32,14 +33,14 @@ struct CollectedValues {
         range_int<0, kMaxElementBytes + 1> bounded_offsets[kMaxStrings]{};
         constexpr auto kStrSize = range_constant<sizeof(Str)>();
         constexpr auto kStrAlign = range_constant<alignof(Str)>();
-        for (i64 i = 0; i < strings; ++i) {
-            auto& offset = bounded_offsets[i];
-            if (!offset.try_set(offsets[i]) || (offset + kStrSize).value() > width ||
+        for (::safecpp::range_int<0> i; i < strings; ++i) {
+            auto& offset = bounded_offsets[i.index()];
+            if (!offset.try_set(offsets[i.index()]) || (offset + kStrSize).value() > width ||
                 offset.value() % kStrAlign.value())
                 return nullptr;
-            for (i64 j = 0; j < i; ++j)
-                if (offset.value() < (bounded_offsets[j] + kStrSize).value() &&
-                    bounded_offsets[j].value() < (offset + kStrSize).value())
+            for (::safecpp::range_int<0> j; j < i.value(); ++j)
+                if (offset.value() < (bounded_offsets[j.index()] + kStrSize).value() &&
+                    bounded_offsets[j.index()].value() < (offset + kStrSize).value())
                     return nullptr;
         }
         const auto kBytes =
@@ -54,7 +55,8 @@ struct CollectedValues {
         result->width = bounded_width;
         result->capacity = bounded_capacity;
         result->string_count = bounded_strings;
-        for (i64 i = 0; i < strings; ++i) result->string_offsets[i] = bounded_offsets[i];
+        for (::safecpp::range_int<0> i; i < strings; ++i)
+            result->string_offsets[i.index()] = bounded_offsets[i.index()];
         return result;
     }
 
@@ -67,9 +69,9 @@ struct CollectedValues {
         __builtin_memcpy(destination, item, width.to_u64());
         // A returned record must not retain an input/scratch view. Copy string
         // leaves before publishing count; failure never publishes half a record.
-        for (i64 i = 0; i < string_count.value(); ++i) {
+        for (::safecpp::range_int<0> i; i < string_count.value(); ++i) {
             RawStr raw{};
-            __builtin_memcpy(&raw, destination + string_offsets[i].index(), sizeof(raw));
+            __builtin_memcpy(&raw, destination + string_offsets[i.index()].index(), sizeof(raw));
             Str text{};
             range_int<0, __int128_t{kArenaBudget} + 1> length;
             if (!Str::try_make(raw.ptr, raw.len, &text) || (!raw.ptr && raw.len != 0) ||
@@ -85,7 +87,7 @@ struct CollectedValues {
             } else {
                 text.ptr = "";
             }
-            __builtin_memcpy(destination + string_offsets[i].index(), &text, sizeof(text));
+            __builtin_memcpy(destination + string_offsets[i.index()].index(), &text, sizeof(text));
         }
         count = next_count;
         return true;

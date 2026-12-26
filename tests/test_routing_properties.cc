@@ -2,6 +2,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 using namespace rut;
@@ -140,20 +141,20 @@ TEST(routing_properties, host_length_and_authority_boundaries_remain_checked) {
     char total253[254];
     i64 total_length = 0;
     const i64 total253_labels[] = {63, 63, 63, 61};
-    for (i64 label = 0; label < 4; ++label) {
-        if (label != 0) test::append_test_byte(total253, total_length) = '.';
-        for (i64 byte = 0; byte < total253_labels[label]; ++byte)
-            test::append_test_byte(total253, total_length) = "abcd"[label];
+    for (const auto label : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (label.value() != 0) test::append_test_byte(total253, total_length) = '.';
+        for (::safecpp::range_int<0> byte; byte < total253_labels[label.index()]; ++byte)
+            test::append_test_byte(total253, total_length) = "abcd"[label.index()];
     }
     CHECK_EQ(total_length, 253u);
     CHECK(route_host_pattern_valid({total253, total_length}));
     char total254[255];
     total_length = 0;
     const i64 total254_labels[] = {63, 63, 63, 62};
-    for (i64 label = 0; label < 4; ++label) {
-        if (label != 0) test::append_test_byte(total254, total_length) = '.';
-        for (i64 byte = 0; byte < total254_labels[label]; ++byte)
-            test::append_test_byte(total254, total_length) = "abcd"[label];
+    for (const auto label : ::safecpp::checked_index_range<4>::constant<4>()) {
+        if (label.value() != 0) test::append_test_byte(total254, total_length) = '.';
+        for (::safecpp::range_int<0> byte; byte < total254_labels[label.index()]; ++byte)
+            test::append_test_byte(total254, total_length) = "abcd"[label.index()];
     }
     CHECK_EQ(total_length, 254u);
     CHECK_FALSE(route_host_pattern_valid({total254, total_length}));

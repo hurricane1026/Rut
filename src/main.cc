@@ -116,12 +116,10 @@ void live_dns_tick() {
         Upstreams::index_type cursor;
         if (!cursor.try_set(live_dns_cursor) || cursor.value() >= upstream_count.value()) return;
         for (auto offset : upstreams) {
-            Upstreams::index_type slot;
-            if (!slot.try_set((cursor + offset).value() % upstream_count.value())) return;
+            const auto slot = bounded_remainder((cursor + offset).to_u64(), upstream_count);
             if (slot.at(live_dns_control.slots).enabled && now.to_u64() >= slot.at(live_dns_next)) {
-                Upstreams::index_type next;
-                if (!next.try_set((slot + range_constant<1>()).value() % upstream_count.value()))
-                    return;
+                const auto next =
+                    bounded_remainder((slot + range_constant<1>()).to_u64(), upstream_count);
                 live_dns_active = slot.to<decltype(live_dns_active)>();
                 live_dns_cursor = next.to<decltype(live_dns_cursor)>();
                 live_dns_started = now.to_u64();
@@ -1892,20 +1890,20 @@ int main(int argc, char** argv) {
     RsaSigningKey signing_key;
     Str signing_id{};
     if (jwt_signing_key_file) {
-        i64 size = 0;
-        while (jwt_signing_key_id[size] && size <= 128) {
-            const char c = jwt_signing_key_id[size];
+        range_int<0, 130> size;
+        while (jwt_signing_key_id[size.index()] && size <= 128) {
+            const char c = jwt_signing_key_id[size.index()];
             if (c < 0x21 || c > 0x7e) {
                 write_str("invalid JWT signing key ID\n");
                 return 1;
             }
             ++size;
         }
-        if (!size || size > 128 || !signing_key.load(jwt_signing_key_file)) {
+        if (size == 0 || size > 128 || !signing_key.load(jwt_signing_key_file)) {
             write_str("invalid JWT signing key configuration\n");
             return 1;
         }
-        signing_id = {jwt_signing_key_id, size};
+        signing_id = {jwt_signing_key_id, size.value()};
     }
 
     if ((tls_cert_path && !tls_key_path) || (!tls_cert_path && tls_key_path)) {

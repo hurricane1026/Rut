@@ -10,6 +10,20 @@
 
 using namespace rut;
 
+TEST(json, bounded_children_follow_siblings_and_stop_at_end) {
+    json::Document doc;
+    REQUIRE(doc.parse(lit_str("[[],[1,2],3]")));
+    range_int<0, 4> seen;
+    for (const auto child : doc.children(0)) {
+        REQUIRE(seen < 3);
+        CHECK_EQ(child.value(), doc.at(0, seen.value()));
+        ++seen;
+    }
+    CHECK_EQ(seen.value(), 3);
+    const auto empty = doc.children(doc.at(0, 0));
+    CHECK_FALSE(empty.begin() != empty.end());
+}
+
 TEST(json, string_lookup_rejects_invalid_node_indices) {
     json::Document document;
     REQUIRE(document.parse(lit_str("\"ok\"")));
@@ -206,23 +220,27 @@ TEST(json, resource_limits_fail_closed) {
     json::Document d;
     char nested[2 * (json::kMaxDepth + 2) + 1];
     u32 p = 0;
-    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = '[';
+    for (::safecpp::range_int<0> i; i < json::kMaxDepth + 2; ++i)
+        test::append_test_byte(nested, p) = '[';
     test::append_test_byte(nested, p) = '0';
-    for (size_t i = 0; i < json::kMaxDepth + 2; ++i) test::append_test_byte(nested, p) = ']';
+    for (::safecpp::range_int<0> i; i < json::kMaxDepth + 2; ++i)
+        test::append_test_byte(nested, p) = ']';
     CHECK(!d.parse({nested, p}));
     char many[json::kMaxBytes + 1];
-    for (u32 i = 0; i < sizeof(many); ++i) many[i] = ' ';
+    for (::safecpp::range_int<0, __int128_t{sizeof(many)} + 1> i; i < sizeof(many); ++i)
+        many[i.index()] = ' ';
     CHECK(!d.parse({many, sizeof(many)}));
     p = 0;
     test::append_test_byte(many, p) = '[';
-    for (u32 i = 0; i < json::kMaxNodes; ++i) {
-        if (i) test::append_test_byte(many, p) = ',';
+    for (::safecpp::range_int<0, __int128_t{json::kMaxNodes} + 1> i; i < json::kMaxNodes; ++i) {
+        if (i.to<unsigned>()) test::append_test_byte(many, p) = ',';
         test::append_test_byte(many, p) = '0';
     }
     test::append_test_byte(many, p) = ']';
     CHECK(!d.parse({many, p}));
     json::Writer w{many};
-    for (u32 i = 0; i < json::kMaxBytes; ++i) w.put('x');
+    for (::safecpp::range_int<0, __int128_t{json::kMaxBytes} + 1> i; i < json::kMaxBytes; ++i)
+        w.put('x');
     CHECK(w.ok);
     w.put('x');
     CHECK(!w.ok);
@@ -428,7 +446,8 @@ TEST(json, exact_byte_node_and_depth_budgets) {
     json::Document document;
     char input[json::kMaxBytes + 1];
     input[0] = '"';
-    for (u32 i = 1; i < json::kMaxBytes - 1; ++i) input[i] = 'a';
+    for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < json::kMaxBytes - 1; ++i)
+        input[i.index()] = 'a';
     input[json::kMaxBytes - 1] = '"';
     REQUIRE(document.parse({input, json::kMaxBytes}));
     input[json::kMaxBytes] = ' ';
@@ -437,8 +456,8 @@ TEST(json, exact_byte_node_and_depth_budgets) {
     // The root array consumes one node; each scalar consumes one more.
     u32 len = 0;
     test::append_test_byte(input, len) = '[';
-    for (u32 i = 0; i < json::kMaxNodes - 1; ++i) {
-        if (i) test::append_test_byte(input, len) = ',';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < json::kMaxNodes - 1; ++i) {
+        if (i.to<unsigned>()) test::append_test_byte(input, len) = ',';
         test::append_test_byte(input, len) = '0';
     }
     test::append_test_byte(input, len) = ']';
@@ -450,11 +469,15 @@ TEST(json, exact_byte_node_and_depth_budgets) {
     test::append_test_byte(input, len) = ']';
     CHECK(!document.parse({input, len}));
 
-    for (u32 depth = json::kMaxDepth; depth <= json::kMaxDepth + 1; ++depth) {
+    for (auto depth = ::rut::checked_loop_start<UINT32_MAX + 1LL>(json::kMaxDepth);
+         depth <= json::kMaxDepth + 1;
+         ++depth) {
         len = 0;
-        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = '[';
+        for (::safecpp::range_int<0> i; i < depth.value(); ++i)
+            test::append_test_byte(input, len) = '[';
         test::append_test_byte(input, len) = '0';
-        for (size_t i = 0; i < depth; ++i) test::append_test_byte(input, len) = ']';
+        for (::safecpp::range_int<0> i; i < depth.value(); ++i)
+            test::append_test_byte(input, len) = ']';
         CHECK_EQ(document.parse({input, len}), depth == json::kMaxDepth);
     }
     REQUIRE(document.parse(lit_str("null")));
@@ -491,9 +514,11 @@ TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
     // Depth 80 (> default 64, <= configured 96) succeeds.
     char deep[256]{};
     i64 dlen = 0;
-    for (i64 i = 0; i < 80; ++i) test::append_test_byte(deep, dlen) = '[';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<80>::constant<80>())
+        test::append_test_byte(deep, dlen) = '[';
     test::append_test_byte(deep, dlen) = '1';
-    for (i64 i = 0; i < 80; ++i) test::append_test_byte(deep, dlen) = ']';
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<80>::constant<80>())
+        test::append_test_byte(deep, dlen) = ']';
     REQUIRE(document.parse({deep, dlen}));
 
     // Exceeding configured max_bytes fails closed.
@@ -502,7 +527,8 @@ TEST(json, configurable_limits_exceed_default_8kb_and_fail_closed_at_new_cap) {
     REQUIRE(over_capacity.try_set(kCustomBytes + 1));
     REQUIRE(over.init(over_capacity.to<decltype(over.size())>()));
     over.data()[0] = '"';
-    for (i64 i = 1; i < kCustomBytes; ++i) over.data()[i] = 'y';
+    for (::safecpp::range_int<1, __int128_t{kCustomBytes} + 1> i; i < kCustomBytes; ++i)
+        over.data()[i.index()] = 'y';
     over.data()[kCustomBytes] = '"';
     CHECK(!document.parse({over.data(), kCustomBytes + 1}));
 }

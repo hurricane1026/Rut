@@ -1,4 +1,5 @@
 #include "rut/runtime/remote_jwks.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <stdio.h>
@@ -74,9 +75,12 @@ TEST(remote_jwks_metadata, dns_wire_allowlist_and_rebinding) {
     reply[22] = 5;
     CHECK(!jwks_dns_answer(answer(), request, configuration, addresses));
     reply[22] = 1;
-    for (u32 length = 0; length < sizeof(reply); ++length)
-        CHECK(!jwks_dns_answer(
-            {reinterpret_cast<const char*>(reply), length}, request, configuration, addresses));
+    for (::safecpp::range_int<0, __int128_t{sizeof(reply)} + 1> length; length < sizeof(reply);
+         ++length)
+        CHECK(!jwks_dns_answer({reinterpret_cast<const char*>(reply), length.to<unsigned>()},
+                               request,
+                               configuration,
+                               addresses));
 }
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
@@ -463,9 +467,9 @@ struct DnsPacket {
         return size;
     }
     void size(u32 at) {
-        const auto value =
-            test::checked_test_difference(test::checked_test_difference(length, at), 2);
-        bytes[at] = static_cast<u8>(value >> 8);
+        const auto value = test::checked_test_integer<u16>(
+            test::checked_test_difference(test::checked_test_difference(length, at), 2));
+        bytes[at] = test::checked_test_integer<u8>(value >> 8);
         bytes[test::checked_test_sum(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {
@@ -602,7 +606,10 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     four.cname("b.example", "c.example");
     four.cname("c.example", "d.example");
     four.cname("d.example", "e.example");
-    for (u32 i = 0; i < 4; ++i) four.a("e.example", static_cast<u8>(1 + i % 2));
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i)
+        four.a("e.example",
+               ::rut::test::checked_test_integer<u8>(
+                   ::rut::test::checked_test_sum<unsigned int>(1, i.to<unsigned>() % 2)));
     CHECK(accepts(four, configuration, addresses));
     four.a("e.example");
     rejected(_tc, four, configuration);
@@ -666,7 +673,8 @@ TEST(remote_jwks_metadata, cname_graph_and_address_poisoning_fail_closed) {
     }
     DnsPacket aaaa;
     const u32 at = aaaa.record(nullptr, 28);
-    for (size_t i = 0; i < 16; ++i) test::append_test_byte(aaaa.bytes, aaaa.length) = 0;
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<16>::constant<16>())
+        test::append_test_byte(aaaa.bytes, aaaa.length) = 0;
     aaaa.size(at);
     rejected(_tc, aaaa, configuration);
     DnsPacket glue;
@@ -680,9 +688,9 @@ TEST(remote_jwks_metadata, cname_compression_rdata_and_truncation_are_strict) {
     DnsPacket valid;
     valid.cname(nullptr, "keys.example");
     valid.a("keys.example");
-    for (u32 length = 0; length < valid.length; ++length) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> length; length < valid.length; ++length) {
         DnsPacket cut = valid;
-        cut.length = length;
+        cut.length = length.to<unsigned>();
         rejected(_tc, cut, configuration);
     }
     DnsPacket trailing = valid;

@@ -1,4 +1,5 @@
 #include "rut/runtime/signed_request.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <openssl/crypto.h>
@@ -111,13 +112,13 @@ bool get_shape_vector(Str target, Str kid, Str signature) {
 i64 make_ows_auth(char* output, i64 capacity, i64 desired_length) {
     const i64 base_length = kGetAuth.len.value();
     if (!output || desired_length < base_length || desired_length > capacity) return 0;
-    const i64 extra = desired_length - base_length;
+    const i64 extra = test::checked_test_difference(desired_length, base_length);
     i64 length = 0;
     bool inserted = false;
-    for (i64 i = 0; i < base_length; ++i) {
-        output[length] = kGetAuth.ptr[i];
+    for (::safecpp::range_int<0> i; i < base_length; ++i) {
+        output[length] = kGetAuth.ptr[i.index()];
         test::add_test_count(length);
-        if (!inserted && kGetAuth.ptr[i] == ',') {
+        if (!inserted && kGetAuth.ptr[i.index()] == ',') {
             __builtin_memset(output + length, ' ', test::checked_test_integer<size_t>(extra));
             test::add_test_count(length, extra);
             inserted = true;
@@ -491,7 +492,8 @@ TEST(signed_request, successful_verification_has_no_crypto_allocations) {
     REQUIRE(get_valid());
     allocations = 0;
     tracking = true;
-    for (u32 i = 0; i < 32; ++i) CHECK(get_valid());
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<32>::constant<32>())
+        CHECK(get_valid());
     tracking = false;
     CHECK_EQ(allocations, 0u);
 }

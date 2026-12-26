@@ -2,6 +2,7 @@
 #include "posix.h"
 #include "rut/runtime/access_log_live_producer.h"
 #include "rut/runtime/shard.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 #include <atomic>
@@ -242,7 +243,8 @@ TEST(access_log_live_lease, finishing_writer_holds_lease_until_blocked_write_and
         finish_result = session.finish();
         finish_returned.store(true, std::memory_order_release);
     });
-    for (u32 attempt = 0u; attempt < 100000u && session.running(); attempt++) sched_yield();
+    for (::safecpp::range_int<0, 100001> attempt; attempt < 100000u && session.running(); ++attempt)
+        sched_yield();
     REQUIRE_FALSE(session.running());
     CHECK_FALSE(finish_returned.load(std::memory_order_acquire));
     REQUIRE_EQ(shard.live_log_lease.load(std::memory_order_acquire), &session);
@@ -380,13 +382,13 @@ TEST(access_log_live_host, owned_sidecar_publish_survives_wrap_and_input_reuse) 
 }
 
 TEST(access_log_live_host, invalid_descriptors_reject_before_borrowing_or_publication) {
-    for (u32 poison = 0; poison < 4; ++poison) {
+    for (const auto poison : ::safecpp::checked_index_range<4>::constant<4>()) {
         LiveAccessLogRing ring;
         ring.init();
         SourceLiveAccessLogLeaseSlot lease{nullptr};
         SourceLiveAccessLogHostRing hosts;
         hosts.init(&ring, &lease);
-        switch (poison) {
+        switch (poison.to<unsigned>()) {
             case 0:
                 test::add_test_count(hosts.schema);
                 break;

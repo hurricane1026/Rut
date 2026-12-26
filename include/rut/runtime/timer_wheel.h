@@ -3,6 +3,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -85,8 +86,8 @@ struct TimerWheel {
 
     void init() {
         cursor = Tick{};
-        for (u32 i = 0; i < kSlots; i++) {
-            slots[i].init();
+        for (::safecpp::range_int<0, __int128_t{kSlots} + 1> i; i < kSlots; ++i) {
+            slots[i.index()].init();
         }
     }
 

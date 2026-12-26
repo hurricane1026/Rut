@@ -44,6 +44,9 @@ template <typename T>
 concept WrappingInteger = __is_same(T, unsigned char) || __is_same(T, unsigned short) ||
                           __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
                           __is_same(T, unsigned long long) || __is_same(T, unsigned __int128);
+template <typename T>
+concept SignedInteger = __is_same(T, signed char) || __is_same(T, short) || __is_same(T, int) ||
+                        __is_same(T, long) || __is_same(T, long long) || __is_same(T, __int128);
 }  // namespace detail
 
 template <detail::WrappingInteger T>
@@ -116,6 +119,32 @@ template <detail::WrappingInteger Dividend, detail::WrappingInteger Divisor, typ
     Result remainder;
     if (add_overflow(dividend % divisor, 0, &remainder)) return false;
     *out = remainder;
+    return true;
+}
+
+// Reject zero divisors and unrepresentable quotients before publishing a result.
+template <detail::SignedInteger T>
+[[nodiscard]] constexpr bool try_signed_divide(T dividend, T divisor, T* out) {
+    if (divisor == 0) return false;
+    if (divisor != -1) {
+        *out = dividend / divisor;
+        return true;
+    }
+    T result;
+    if (sub_overflow(T{0}, dividend, &result)) return false;
+    *out = result;
+    return true;
+}
+
+template <detail::SignedInteger T>
+[[nodiscard]] constexpr bool try_signed_remainder(T dividend, T divisor, T* out) {
+    if (divisor == 0) return false;
+    if (divisor != -1) {
+        *out = dividend % divisor;
+        return true;
+    }
+    // The mathematical remainder is zero even when minimum / -1 cannot fit.
+    *out = 0;
     return true;
 }
 

@@ -7,6 +7,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_buffer.h"
 #include <cstdio>
@@ -89,7 +90,7 @@ TEST(ws_terminate, json_payload_validation_bounds_and_recovery) {
     char nodes[2 * json::kMaxNodes + 1];
     size_t nodes_used = 0;
     test::append_test_byte(nodes, nodes_used) = '[';
-    for (u32 i = 0; i < json::kMaxNodes; ++i) {
+    for (::safecpp::range_int<0, __int128_t{json::kMaxNodes} + 1> i; i < json::kMaxNodes; ++i) {
         test::append_test_byte(nodes, nodes_used) = '0';
         test::append_test_byte(nodes, nodes_used) = ',';
     }
@@ -156,11 +157,18 @@ TEST(ws_terminate, json_kind_names_are_bounded_and_reparsed) {
     };
     const char* const kPayloads[] = {"null", "true", "1.0", "\"x\"", "[]", "{}"};
     const char* const kKinds[] = {"null", "boolean", "number", "string", "array", "object"};
-    for (u32 i = 0; i < sizeof(kPayloads) / sizeof(kPayloads[0]); ++i) {
-        CHECK(matches({kPayloads[i], static_cast<u32>(strlen(kPayloads[i]))},
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(kPayloads) / sizeof(kPayloads[0]);
+         ++i) {
+        CHECK(matches({kPayloads[i.index()],
+                       ::rut::test::checked_test_integer<unsigned>(strlen(kPayloads[i.index()]))},
                       {},
-                      {kKinds[i], static_cast<u32>(strlen(kKinds[i]))}));
-        CHECK_FALSE(matches({kPayloads[i], static_cast<u32>(strlen(kPayloads[i]))}, {}, {}));
+                      {kKinds[i.index()],
+                       ::rut::test::checked_test_integer<unsigned>(strlen(kKinds[i.index()]))}));
+        CHECK_FALSE(
+            matches({kPayloads[i.index()],
+                     ::rut::test::checked_test_integer<unsigned>(strlen(kPayloads[i.index()]))},
+                    {},
+                    {}));
     }
     CHECK(matches(lit_str(R"({"value":null})"), lit_str("/value"), lit_str("null")));
     CHECK(matches(lit_str(R"({"value":[]})"), lit_str("/value"), lit_str("array")));
@@ -572,8 +580,8 @@ TEST(ws_terminate, json_int_lookup_is_exact_signed64_and_reuses_bounded_workspac
     u32 at = 0;
     const char kPrefix[] = R"({"v":1,"a":[)";
     test::append_test_bytes(too_many_nodes, at, kPrefix, sizeof(kPrefix) - 1);
-    for (u32 i = 0; i < json::kMaxNodes; ++i) {
-        if (i != 0) test::append_test_byte(too_many_nodes, at) = ',';
+    for (::safecpp::range_int<0, __int128_t{json::kMaxNodes} + 1> i; i < json::kMaxNodes; ++i) {
+        if (i.to<unsigned>() != 0) test::append_test_byte(too_many_nodes, at) = ',';
         test::append_test_byte(too_many_nodes, at) = '0';
     }
     test::append_test_byte(too_many_nodes, at) = ']';
@@ -913,7 +921,7 @@ TEST(ws_terminate, json_stringify_uses_compact_document_writer_semantics) {
     u32 expanded_len = 0;
     const char prefix[] = R"({"v":")";
     test::append_test_bytes(expanded, expanded_len, prefix, sizeof(prefix) - 1);
-    for (u32 i = 0; i < 1400; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<1400>::constant<1400>()) {
         test::append_test_byte(expanded, expanded_len) = '\\';
         test::append_test_byte(expanded, expanded_len) = 'b';
     }
@@ -1028,10 +1036,11 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
                                                   lit_str("/n"),
                                                   {kToken.ptr, 1},
                                                   WsJsonStringMatch::Prefix));
+        const auto last = ::rut::test::checked_test_difference(kToken.len.value(), 1);
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
-                                                  static_cast<u32>(payload_len),
+                                                  payload_len,
                                                   lit_str("/n"),
-                                                  {kToken.ptr + kToken.len.value() - 1, 1},
+                                                  {kToken.ptr + last, 1},
                                                   WsJsonStringMatch::Suffix));
         CHECK(ws_json_number_text_matches_at_path(reinterpret_cast<const u8*>(payload),
                                                   static_cast<u32>(payload_len),
@@ -1113,8 +1122,8 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
     u32 nodes_len = 0;
     const char kNodePrefix[] = R"({"v":1,"a":[)";
     test::append_test_bytes(too_many_nodes, nodes_len, kNodePrefix, sizeof(kNodePrefix) - 1);
-    for (u32 i = 0; i < json::kMaxNodes; ++i) {
-        if (i != 0) test::append_test_byte(too_many_nodes, nodes_len) = ',';
+    for (::safecpp::range_int<0, __int128_t{json::kMaxNodes} + 1> i; i < json::kMaxNodes; ++i) {
+        if (i.to<unsigned>() != 0) test::append_test_byte(too_many_nodes, nodes_len) = ',';
         test::append_test_byte(too_many_nodes, nodes_len) = '0';
     }
     test::append_test_byte(too_many_nodes, nodes_len) = ']';
@@ -1134,10 +1143,10 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
     u32 depth_len = 0;
     const char kDepthPrefix[] = R"({"v":1,"a":)";
     test::append_test_bytes(too_deep, depth_len, kDepthPrefix, sizeof(kDepthPrefix) - 1);
-    for (size_t i = 0; i < json::kMaxDepth + 1; ++i)
+    for (::safecpp::range_int<0> i; i < json::kMaxDepth + 1; ++i)
         test::append_test_byte(too_deep, depth_len) = '[';
     test::append_test_byte(too_deep, depth_len) = '1';
-    for (size_t i = 0; i < json::kMaxDepth + 1; ++i)
+    for (::safecpp::range_int<0> i; i < json::kMaxDepth + 1; ++i)
         test::append_test_byte(too_deep, depth_len) = ']';
     test::append_test_byte(too_deep, depth_len) = '}';
     rejects_parser_bound(too_deep, depth_len);
@@ -1160,17 +1169,17 @@ TEST(ws_terminate, json_number_text_binding_and_rewrite_fail_closed) {
 TEST(ws_terminate, json_string_rewrite_fails_closed_for_invalid_values_and_bounds) {
     const WsTextRewrite recipe{{"pre", 3}, {"!", 1}, {"/name", 5}, WsTextSource::JsonString};
     const char* invalid[] = {"{", "{}", R"({"name":null})", R"({"name":4})"};
-    for (u32 i = 0; i < 5; i++) {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
         auto st = make_state(false);
-        st.forward_text = i == 4 ? WsTextRewrite{{"123456789012", 12},
-                                                 {"!!", 2},
-                                                 {"/name", 5},
-                                                 WsTextSource::JsonString}
-                                 : recipe;
-        st.max_message_size = i == 4 ? 16 : 64;
+        st.forward_text = i.to<unsigned>() == 4 ? WsTextRewrite{{"123456789012", 12},
+                                                                {"!!", 2},
+                                                                {"/name", 5},
+                                                                WsTextSource::JsonString}
+                                                : recipe;
+        st.max_message_size = i.to<unsigned>() == 4 ? 16 : 64;
         Recorder r;
         r.verdict = WsFrameAction::ForwardText;
-        const char* payload = i < 4 ? invalid[i] : R"({"name":"abc"})";
+        const char* payload = i.to<unsigned>() < 4 ? invalid[i.index()] : R"({"name":"abc"})";
         u8 in[64], out[64], msg[64];
         const u32 n = build(
             in, WsOpcode::Text, true, false, reinterpret_cast<const u8*>(payload), strlen(payload));
@@ -1585,29 +1594,29 @@ TEST(ws_terminate, borrowed_binary_checks_metadata_capacity_and_output_bounds) {
         u8 out[SlicePool::kSliceSize], msg[sizeof(bytes)], decoded[sizeof(bytes)];
         memset(bytes, 0xff, sizeof(bytes));
         const u32 n = build(in, WsOpcode::Binary, true, masked, bytes, sizeof(bytes));
-        for (u32 scenario = 0; scenario < 4; ++scenario) {
+        for (const auto scenario : ::safecpp::checked_index_range<4>::constant<4>()) {
             auto st = make_state(masked);
-            st.max_message_size = scenario == 1 ? sizeof(bytes) - 1 : sizeof(bytes);
+            st.max_message_size = scenario.to<unsigned>() == 1 ? sizeof(bytes) - 1 : sizeof(bytes);
             st.forward_text = {{}, {}, {}, WsTextSource::MessageBytes};
             Recorder r;
             r.verdict = WsFrameAction::ForwardText;
             i64 used = 0, produced = 0;
-            const auto status =
-                ws_inspect(st,
-                           in,
-                           n,
-                           out,
-                           scenario == 2 ? remaining_ws_fixture_bytes(n, 1) : sizeof(out),
-                           msg,
-                           scenario == 3 ? sizeof(msg) - 1 : sizeof(msg),
-                           record,
-                           &r,
-                           &used,
-                           &produced);
-            if (scenario) {
+            const auto status = ws_inspect(
+                st,
+                in,
+                n,
+                out,
+                scenario.to<unsigned>() == 2 ? remaining_ws_fixture_bytes(n, 1) : sizeof(out),
+                msg,
+                scenario.to<unsigned>() == 3 ? sizeof(msg) - 1 : sizeof(msg),
+                record,
+                &r,
+                &used,
+                &produced);
+            if (scenario.to<unsigned>()) {
                 CHECK(status == WsInspectStatus::Error);
                 CHECK_EQ(produced, 0u);
-                CHECK_EQ(r.calls, scenario == 2 ? 1 : 0);
+                CHECK_EQ(r.calls, scenario.to<unsigned>() == 2 ? 1 : 0);
             } else {
                 REQUIRE(status == WsInspectStatus::Ok);
                 CHECK_EQ(used, n);
@@ -1663,15 +1672,16 @@ TEST(ws_terminate, binary_replacement_single_slice_limit_and_invalid_input) {
 
 TEST(ws_terminate, binary_replacement_rejects_invalid_metadata_and_output_bounds) {
     const char bytes[] = {'\0', static_cast<char>(0xff)};
-    for (u32 invalid = 0; invalid < 6; ++invalid) {
+    for (const auto invalid : ::safecpp::checked_index_range<6>::constant<6>()) {
         WsInspector st = make_state(false);
         st.max_message_size = 2;
         st.forward_text = {{bytes, sizeof(bytes)}, {}, {}, WsTextSource::LiteralBinary};
-        if (invalid == 0) st.forward_text.prefix = {nullptr, 1};
-        if (invalid == 1) st.forward_text.suffix = {nullptr, 1};
-        if (invalid == 2) st.forward_text.source_path = {"/x", 2};
-        if (invalid == 3) st.max_message_size = 1;
-        if (invalid == 4) st.forward_text.prefix = {bytes, kWsTerminateMessageCapacity + 1};
+        if (invalid.to<unsigned>() == 0) st.forward_text.prefix = {nullptr, 1};
+        if (invalid.to<unsigned>() == 1) st.forward_text.suffix = {nullptr, 1};
+        if (invalid.to<unsigned>() == 2) st.forward_text.source_path = {"/x", 2};
+        if (invalid.to<unsigned>() == 3) st.max_message_size = 1;
+        if (invalid.to<unsigned>() == 4)
+            st.forward_text.prefix = {bytes, kWsTerminateMessageCapacity + 1};
         Recorder r;
         r.verdict = WsFrameAction::ForwardText;
         u8 input[] = {0x82, 0}, out[8], msg[8];
@@ -1680,7 +1690,7 @@ TEST(ws_terminate, binary_replacement_rejects_invalid_metadata_and_output_bounds
                          input,
                          sizeof(input),
                          out,
-                         invalid == 5 ? 3 : sizeof(out),
+                         invalid.to<unsigned>() == 5 ? 3 : sizeof(out),
                          msg,
                          sizeof(msg),
                          record,
@@ -2374,7 +2384,8 @@ TEST(ws_terminate, handler_close_emits_close_and_stops) {
 // forward Close (emitted here) and the echo code the caller reads back for the other peer.
 TEST(ws_terminate, handler_close_reason_and_echo_serialize_both_roles) {
     char reason[kWsMaxCloseReasonBytes];
-    for (u32 i = 0; i < sizeof(reason); i++) reason[i] = 'r';
+    for (::safecpp::range_int<0, __int128_t{sizeof(reason)} + 1> i; i < sizeof(reason); ++i)
+        reason[i.index()] = 'r';
     reason[1] = 0;
     for (bool masked : kMaskDirections) {
         WsInspector st = make_state(masked);
@@ -2418,12 +2429,14 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
     const WsClosePolicy policies[] = {
         {1008, {"policy\0one", 10}}, {1009, {}}, {1011, {"third", 5}}, {4001, {"fourth", 6}}};
     for (bool masked : kMaskDirections) {
-        for (u32 index = 0; index < kWsMaxClosePolicies; index++) {
+        for (::safecpp::range_int<0, __int128_t{kWsMaxClosePolicies} + 1> index;
+             index < kWsMaxClosePolicies;
+             ++index) {
             WsInspector st = make_state(masked);
             st.close_code = 1000;
             st.close_reason = {"default", 7};
             Recorder r;
-            r.verdict = kBranchCloseActions[index];
+            r.verdict = kBranchCloseActions[index.index()];
             const u8 msg[] = {'x'};
             u8 in[16], out[256], mbuf[64], payload[128];
             const u32 n = build(in, WsOpcode::Text, true, masked, msg, 1);
@@ -2445,31 +2458,33 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
                                kWsMaxClosePolicies) == WsInspectStatus::Close);
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
-            CHECK_EQ(h.payload_len, add_ws_fixture_bytes(2u, policies[index].reason.len.value()));
-            CHECK_EQ((static_cast<u16>(payload[0]) << 8) | payload[1], policies[index].code);
-            if (!policies[index].reason.empty())
+            CHECK_EQ(h.payload_len,
+                     add_ws_fixture_bytes(2u, policies[index.index()].reason.len.value()));
+            CHECK_EQ((::rut::test::checked_test_integer<u16>(payload[0]) << 8) | payload[1],
+                     policies[index.index()].code);
+            if (!policies[index.index()].reason.empty())
                 CHECK(memcmp(payload + 2,
-                             policies[index].reason.ptr,
-                             policies[index].reason.len.value()) == 0);
-            CHECK_EQ(st.echo_close_code, policies[index].code);
-            CHECK(st.echo_close_reason().eq(policies[index].reason));
+                             policies[index.index()].reason.ptr,
+                             policies[index.index()].reason.len.value()) == 0);
+            CHECK_EQ(st.echo_close_code, policies[index.index()].code);
+            CHECK(st.echo_close_reason().eq(policies[index.index()].reason));
         }
     }
 }
 
 TEST(ws_terminate, invalid_branch_close_policy_fails_without_output) {
     WsClosePolicy policies[] = {{1008, {"reason", 6}}};
-    for (u32 invalid = 0; invalid < 6; invalid++) {
+    for (const auto invalid : ::safecpp::checked_index_range<6>::constant<6>()) {
         WsInspector st = make_state(false);
         Recorder r;
         r.verdict = WsFrameAction::ClosePolicy0;
-        if (invalid == 0) r.verdict = WsFrameAction::ClosePolicy1;
-        if (invalid == 3) policies[0].code = 1006;
-        if (invalid == 4) {
+        if (invalid.to<unsigned>() == 0) r.verdict = WsFrameAction::ClosePolicy1;
+        if (invalid.to<unsigned>() == 3) policies[0].code = 1006;
+        if (invalid.to<unsigned>() == 4) {
             policies[0].code = 1008;
             policies[0].reason = {nullptr, 1};
         }
-        if (invalid == 5) r.verdict = static_cast<WsFrameAction>(12);
+        if (invalid.to<unsigned>() == 5) r.verdict = WsFrameAction{12};
         const u8 msg[] = {'x'};
         u8 in[16], out[256], mbuf[64];
         const u32 n = build(in, WsOpcode::Text, true, false, msg, 1);
@@ -2487,8 +2502,9 @@ TEST(ws_terminate, invalid_branch_close_policy_fails_without_output) {
                          &produced,
                          nullptr,
                          0,
-                         invalid == 1 ? nullptr : policies,
-                         invalid == 2 ? kWsMaxClosePolicies + 1 : 1) == WsInspectStatus::Error);
+                         invalid.to<unsigned>() == 1 ? nullptr : policies,
+                         invalid.to<unsigned>() == 2 ? kWsMaxClosePolicies + 1 : 1) ==
+              WsInspectStatus::Error);
         CHECK_EQ(produced, 0u);
     }
 }
@@ -2652,7 +2668,7 @@ TEST(ws_terminate, peer_close_reply_owns_exact_payload_in_both_roles) {
             memcpy(body + 2, reason, sizeof(reason));
             u8 in[256], out[256], mbuf[64], decoded[kWsMaxControlPayload];
             const u32 in_len = build(in, WsOpcode::Close, true, masked, body, body_len);
-            for (u32 split = 0; split < in_len; ++split) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> split; split < in_len; ++split) {
                 WsInspector st = make_state(masked);
                 st.close_code = 1008;
                 st.close_reason = lit_str("policy");
@@ -2661,7 +2677,7 @@ TEST(ws_terminate, peer_close_reply_owns_exact_payload_in_both_roles) {
                 i64 consumed = 0, produced = 0;
                 REQUIRE(ws_inspect(st,
                                    in,
-                                   split,
+                                   split.to<unsigned>(),
                                    out,
                                    sizeof(out),
                                    mbuf,
@@ -3012,14 +3028,14 @@ TEST(ws_terminate, masked_payload_split_at_every_byte) {
     const u8 message[] = "split masked payload";
     u8 frame[128];
     const u32 n = build(frame, WsOpcode::Text, true, true, message, sizeof(message) - 1);
-    for (u32 split = 6; split < n; ++split) {
+    for (::safecpp::range_int<6, UINT32_MAX + 1LL> split; split < n; ++split) {
         WsInspector st = make_state(true);
         Recorder r;
         u8 out[128], msg[128], decoded[128];
         i64 consumed = 0, produced = 0;
         REQUIRE(ws_inspect(st,
                            frame,
-                           split,
+                           split.to<unsigned>(),
                            out,
                            sizeof(out),
                            msg,
@@ -3031,8 +3047,8 @@ TEST(ws_terminate, masked_payload_split_at_every_byte) {
         CHECK_EQ(consumed, split);
         CHECK_EQ(produced, 0u);
         REQUIRE(ws_inspect(st,
-                           frame + split,
-                           remaining_ws_fixture_bytes(n, split),
+                           frame + split.to<unsigned>(),
+                           remaining_ws_fixture_bytes(n, split.to<unsigned>()),
                            out,
                            sizeof(out),
                            msg,
@@ -3041,7 +3057,7 @@ TEST(ws_terminate, masked_payload_split_at_every_byte) {
                            &r,
                            &consumed,
                            &produced) == WsInspectStatus::Ok);
-        CHECK_EQ(consumed, remaining_ws_fixture_bytes(n, split));
+        CHECK_EQ(consumed, remaining_ws_fixture_bytes(n, split.to<unsigned>()));
         CHECK_EQ(r.calls, 1);
         WsFrameHeader h;
         CHECK_EQ(parse_one(out, produced, true, &h, decoded), produced);
@@ -3059,7 +3075,8 @@ TEST(ws_terminate, large_frame_arrives_in_bounded_chunks) {
     REQUIRE(!add_overflow(header, kLen, &length));
     REQUIRE_LE(length, sizeof(input));
     u8* const wire_payload = input + header;
-    for (size_t i = 0; i < kLen; ++i) wire_payload[i] = bounded_remainder<256>(i).to<u8>();
+    for (::safecpp::range_int<0, __int128_t{kLen} + 1> i; i < kLen; ++i)
+        wire_payload[i.index()] = bounded_remainder<256>(i.to_u64()).to<u8>();
     ws_unmask(wire_payload, kLen, key);
     WsInspector st = make_state(true);
     Recorder recorder;
@@ -3092,8 +3109,8 @@ TEST(ws_terminate, large_frame_arrives_in_bounded_chunks) {
     REQUIRE_GE(remaining_ws_fixture_bytes(produced, h.header_len), kLen);
     u8* const decoded_payload = output + h.header_len;
     ws_unmask(decoded_payload, h.payload_len, h.mask_key);
-    for (size_t i = 0; i < kLen; ++i)
-        REQUIRE_EQ(decoded_payload[i], bounded_remainder<256>(i).to<u8>());
+    for (::safecpp::range_int<0, __int128_t{kLen} + 1> i; i < kLen; ++i)
+        REQUIRE_EQ(decoded_payload[i.index()], bounded_remainder<256>(i.to_u64()).to<u8>());
 }
 
 // === Bounds & errors ===
@@ -3155,11 +3172,12 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
     const WsTextRewrite texts[] = {
         {{"", 0}}, {{"one\0two", 7}}, {{"\xe2\x82\xac", 3}}, {{"fourth", 6}}};
     for (bool masked : kMaskDirections) {
-        for (u32 i = 0; i < kWsMaxForwardTexts; i++) {
+        for (::safecpp::range_int<0, __int128_t{kWsMaxForwardTexts} + 1> i; i < kWsMaxForwardTexts;
+             ++i) {
             auto st = make_state(masked);
             st.forward_text = {{"default", 7}};
             Recorder r;
-            r.verdict = kBranchTextActions[i];
+            r.verdict = kBranchTextActions[i.index()];
             const u8 data[] = {'x'};
             u8 in[32], out[128], msg[32], payload[64];
             const u32 n = build(in, WsOpcode::Binary, true, masked, data, 1);
@@ -3181,9 +3199,11 @@ TEST(ws_terminate, branch_text_policies_select_independent_payloads) {
             WsFrameHeader h;
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
             CHECK(h.opcode == WsOpcode::Text);
-            CHECK_EQ(h.payload_len, texts[i].prefix.len.value());
-            if (texts[i].prefix.len.value())
-                CHECK(memcmp(payload, texts[i].prefix.ptr, texts[i].prefix.len.value()) == 0);
+            CHECK_EQ(h.payload_len, texts[i.index()].prefix.len.value());
+            if (texts[i.index()].prefix.len.value())
+                CHECK(memcmp(payload,
+                             texts[i.index()].prefix.ptr,
+                             texts[i.index()].prefix.len.value()) == 0);
         }
     }
 }
@@ -3223,17 +3243,17 @@ TEST(ws_terminate, branch_table_is_borrowed_for_one_inspection) {
 
 TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
     const char bad[] = {static_cast<char>(0xff)};
-    for (u32 invalid = 0; invalid < 7; invalid++) {
+    for (const auto invalid : ::safecpp::checked_index_range<7>::constant<7>()) {
         WsTextRewrite texts[] = {{{"replacement", 11}}};
         auto st = make_state(false);
         Recorder r;
         r.verdict = WsFrameAction::ForwardTextPolicy0;
         u32 capacity = 128;
-        if (invalid == 0) r.verdict = WsFrameAction::ForwardTextPolicy1;
-        if (invalid == 3) texts[0] = {{bad, 1}};
-        if (invalid == 4) texts[0] = {{nullptr, 1}};
-        if (invalid == 5) st.max_message_size = 4;
-        if (invalid == 6) capacity = 4;
+        if (invalid.to<unsigned>() == 0) r.verdict = WsFrameAction::ForwardTextPolicy1;
+        if (invalid.to<unsigned>() == 3) texts[0] = {{bad, 1}};
+        if (invalid.to<unsigned>() == 4) texts[0] = {{nullptr, 1}};
+        if (invalid.to<unsigned>() == 5) st.max_message_size = 4;
+        if (invalid.to<unsigned>() == 6) capacity = 4;
         const u8 data[] = {'x'};
         u8 in[32], out[128], msg[32];
         const u32 n = build(in, WsOpcode::Text, true, false, data, 1);
@@ -3249,8 +3269,9 @@ TEST(ws_terminate, invalid_branch_text_policy_fails_without_output) {
                          &r,
                          &used,
                          &produced,
-                         invalid == 1 ? nullptr : texts,
-                         invalid == 2 ? kWsMaxForwardTexts + 1 : 1) == WsInspectStatus::Error);
+                         invalid.to<unsigned>() == 1 ? nullptr : texts,
+                         invalid.to<unsigned>() == 2 ? kWsMaxForwardTexts + 1 : 1) ==
+              WsInspectStatus::Error);
         CHECK_EQ(produced, 0u);
     }
 }
@@ -3308,10 +3329,10 @@ TEST(ws_terminate, affix_rewrite_reassembles_preserves_control_and_masks_both_ro
         {{}, {}, {}, WsTextSource::MessageText},
         {{}, {"end", 3}, {}, WsTextSource::MessageText}};
     for (bool masked : kMaskDirections) {
-        for (u32 i = 0; i < 3; i++) {
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
             auto st = make_state(masked);
             Recorder r;
-            r.verdict = kBranchTextActions[i];
+            r.verdict = kBranchTextActions[i.index()];
             const u8 a[] = {'a'}, b[] = {0, 'b'};
             u8 in[64], out[128], msg[64], payload[64];
             u32 n = build(in, WsOpcode::Text, false, masked, a, 1);
@@ -3353,7 +3374,7 @@ TEST(ws_terminate, affix_rewrite_reassembles_preserves_control_and_masks_both_ro
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload, ping),
                        remaining_ws_fixture_bytes(produced, ping));
             CHECK(h.opcode == WsOpcode::Text);
-            const auto& recipe = recipes[i];
+            const auto& recipe = recipes[i.index()];
             const i64 affix_bytes =
                 add_ws_fixture_bytes(recipe.prefix.len.value(), recipe.suffix.len.value());
             REQUIRE_EQ(h.payload_len, add_ws_fixture_bytes(affix_bytes, 3u));
@@ -3371,24 +3392,24 @@ TEST(ws_terminate, affix_rewrite_reassembles_preserves_control_and_masks_both_ro
 
 TEST(ws_terminate, affix_rewrite_rejects_invalid_binary_text_size_utf8_and_truncated_output) {
     const char bad[] = {static_cast<char>(0xff)};
-    for (u32 invalid = 0; invalid < 6; invalid++) {
+    for (const auto invalid : ::safecpp::checked_index_range<6>::constant<6>()) {
         auto st = make_state(false);
         st.forward_text = {{"pre", 3}, {"end", 3}, {}, WsTextSource::MessageText};
         Recorder r;
         r.verdict = WsFrameAction::ForwardText;
         u32 cap = 128;
         WsOpcode op = WsOpcode::Text;
-        if (invalid == 0) op = WsOpcode::Binary;
-        if (invalid == 1) st.max_message_size = 6;
-        if (invalid == 2) st.forward_text.suffix = {bad, 1};
-        if (invalid == 3) st.forward_text.prefix = {nullptr, 3};
-        if (invalid == 4) cap = 8;  // payload 7 plus header 2
+        if (invalid.to<unsigned>() == 0) op = WsOpcode::Binary;
+        if (invalid.to<unsigned>() == 1) st.max_message_size = 6;
+        if (invalid.to<unsigned>() == 2) st.forward_text.suffix = {bad, 1};
+        if (invalid.to<unsigned>() == 3) st.forward_text.prefix = {nullptr, 3};
+        if (invalid.to<unsigned>() == 4) cap = 8;  // payload 7 plus header 2
         char oversized[kWsTerminateMessageCapacity];
         memset(oversized, 'a', sizeof(oversized));
-        if (invalid == 5) {
+        if (invalid.to<unsigned>() == 5) {
             st.forward_text = {{oversized, sizeof(oversized)}, {}, {}, WsTextSource::MessageText};
         }
-        const u8 input[] = {invalid == 0 ? u8{0xff} : u8{'x'}};
+        const u8 input[] = {invalid.to<unsigned>() == 0 ? u8{0xff} : u8{'x'}};
         u8 in[32], out[128], msg[32];
         const u32 n = build(in, op, true, false, input, 1);
         i64 used = 0, produced = 0;
@@ -3607,11 +3628,11 @@ TEST(ws_terminate, dynamic_close_owns_echo_reason_after_callback_storage_retires
 }
 
 TEST(ws_terminate, dynamic_output_rejects_missing_stale_or_invalid_publications) {
-    for (u32 mode = 0; mode < 7; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<7>::constant<7>()) {
         struct Output {
             WsHandlerOutput value{};
             u32 mode;
-        } output{{}, mode};
+        } output{{}, mode.to<unsigned>()};
         WsInspector st = make_state(false);
         st.max_message_size = 32;
         st.forward_text.source = WsTextSource::Dynamic;

@@ -1,5 +1,7 @@
 #include "rut/harness/connection_execution.h"
 
+#include "safecpp/checked_index_range.h"
+
 #include <unistd.h>
 
 namespace rut::harness {
@@ -7,13 +9,13 @@ namespace {
 
 void close_owned_descriptors(Connection& connection) {
     const i32 descriptors[] = {connection.fd, connection.upstream_fd, connection.idle_return_fd};
-    for (u32 i = 0; i < 3; i++) {
-        if (descriptors[i] < 0) continue;
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        if (descriptors[i.index()] < 0) continue;
         bool duplicate = false;
-        for (u32 j = 0; j < i; j++) {
-            if (descriptors[j] == descriptors[i]) duplicate = true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < i.to<unsigned>(); ++j) {
+            if (descriptors[j.index()] == descriptors[i.index()]) duplicate = true;
         }
-        if (!duplicate) ::close(descriptors[i]);
+        if (!duplicate) ::close(descriptors[i.index()]);
     }
 }
 

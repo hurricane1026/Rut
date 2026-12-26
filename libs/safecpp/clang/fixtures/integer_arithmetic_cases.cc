@@ -1,5 +1,7 @@
+#include "arithmetic_flow_cases.h"
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
+#include "system_integer_macro.h"
 
 using namespace rut;
 
@@ -1582,4 +1584,171 @@ u32 checked_fixture_aliased_product(u32 bytes) {
     if (bytes > 0xffffffffu / 4) return 0;
     replace_fixture_scale(bytes);
     return bytes * 4;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+
+// A well-defined operation may still lose bits at the destination.
+u8 exact_high_byte(u16 word) {
+    return word >> 8;
+}
+u8 truncated_high_byte(u16 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word >> 7;
+}
+u8 truncated_left_byte(u8 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word << 1;
+}
+u8 exact_unsigned_quotient(u16 word) {
+    return word / 256;
+}
+u8 large_unsigned_quotient(u16 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word / 255;
+}
+signed char exact_negative_quotient(signed char word) {
+    return word / -2;
+}
+signed char large_negative_quotient(signed char word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word / -1;
+}
+signed char exact_signed_remainder(int word) {
+    return word % -128;
+}
+u8 negative_remainder(int word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word % 10;
+}
+u8 exact_unsigned_remainder(u64 word) {
+    return word % 256;
+}
+u8 large_unsigned_remainder(u64 word) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return word % 257;
+}
+
+signed char unary_negative_fits(unsigned char value) {
+    return -(value % 128);
+}
+signed char unary_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+unsigned char unary_negative_unsigned(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+unsigned char postfix_increment_same_width(unsigned char value) {
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char prefix_increment_same_width(unsigned char value) {
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char postfix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char prefix_increment_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return ++value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char postfix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value--;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char prefix_decrement_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return --value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+unsigned char postfix_boundary(unsigned short value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return value++;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char nested_negative_fits(unsigned char value) {
+    return -(value % 128) + 0;
+}
+signed char nested_negative_narrows(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value + 0;
+}
+unsigned char unsigned_negation_fallback(unsigned value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char negated_minimum(signed char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return -value;
+}
+short widened_negation(signed char value) {
+    return -value;
+}
+signed char promoted_negation(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(-value);
+}
+unsigned char promoted_byte(unsigned char value) {
+    return +value;
+}
+signed char promoted_postfix(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return +(value++);  // expected-warning {{integer arithmetic needs a range proof}}
+}
+signed char guarded_negation(unsigned char value) {
+    if (value < 129) return -value;
+    return 0;
+}
+signed char insufficient_negation_guard(unsigned char value) {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    if (value < 130) return -value;
+    return 0;
+}
+
+unsigned system_all_ones() {
+    return SYSTEM_ALL_ONES;
+}
+unsigned caller_literal() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return SYSTEM_NEGATE(1);
+}
+unsigned caller_cast() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return static_cast<unsigned>(SYSTEM_NEGATIVE_ONE);
+}
+unsigned application_all_ones() {
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return (unsigned)-1;
+}
+
+template <typename T>
+unsigned char flow_from_template(T input) {
+    const auto result = input / 2;
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return result;
+}
+template unsigned char flow_from_template<unsigned>(unsigned);
+
+unsigned char flow_list_capture(unsigned input) {
+    const unsigned quotient{input / 2};
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return quotient;
+}
+
+unsigned char flow_list_capture_fits(unsigned input) {
+    const unsigned remainder{input % 256};
+    return remainder;
+}
+
+struct FlowCleanup {
+    ~FlowCleanup();
+};
+
+unsigned char flow_with_cleanup(unsigned x) {
+    const auto result = ((void)FlowCleanup{}, x / 2);
+    // expected-warning@+1 {{integer arithmetic result may not fit the destination}}
+    return result;
+}
+
+unsigned char flow_with_cleanup_fits(unsigned x) {
+    const auto result = ((void)FlowCleanup{}, x % 256);
+    return result;
 }

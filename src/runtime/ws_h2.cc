@@ -17,6 +17,7 @@
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 namespace {
@@ -25,8 +26,8 @@ bool header_is(Str name, Str expected) {
 }
 bool offered(const ParsedRequest& request, Str required) {
     if (!required.len.value()) return true;
-    for (u32 i = 0; i < request.header_count; ++i) {
-        const auto& h = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const auto& h = request.headers[i.index()];
         if (!header_is(h.name, lit_str("sec-websocket-protocol"))) continue;
         if (ws_protocol_list_contains(h.value, required)) return true;
     }
@@ -45,17 +46,18 @@ bool offered(const ParsedRequest& request, Str required) {
 }
 bool fill_closes(WsH2Session& session) {
     auto& c = session.callback;
-    for (u32 index = 0; index < 2; ++index) {
-        bool& needed = index == 0 ? c.ws_close_upstream_need : c.ws_close_client_need;
-        if (!needed || session.output_length[index]) continue;
-        u8* output = index == 0 ? c.ws_c2u_out.data() : c.ws_u2c_out.data();
-        u64& rng = index == 0 ? c.ws_c2u.mask_rng : c.ws_u2c.mask_rng;
+    for (const auto index : ::safecpp::checked_index_range<2>::constant<2>()) {
+        bool& needed =
+            index.to<unsigned>() == 0 ? c.ws_close_upstream_need : c.ws_close_client_need;
+        if (!needed || session.output_length[index.index()]) continue;
+        u8* output = index.to<unsigned>() == 0 ? c.ws_c2u_out.data() : c.ws_u2c_out.data();
+        u64& rng = index.to<unsigned>() == 0 ? c.ws_c2u.mask_rng : c.ws_u2c.mask_rng;
         const i64 kN = ws_emit_close_payload(
-            output, session.output_capacity(), index == 0, rng, c.ws_close_payload);
+            output, session.output_capacity(), index.to<unsigned>() == 0, rng, c.ws_close_payload);
         if (!kN) return false;
-        session.output_length[index] = kN;
-        session.output_offset[index] = 0;
-        session.output_close[index] = true;
+        session.output_length[index.index()] = kN;
+        session.output_offset[index.index()] = 0;
+        session.output_close[index.index()] = true;
         needed = false;
     }
     return true;
@@ -137,8 +139,8 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
         out->header_count = count.to<decltype(out->header_count)>();
         return true;
     };
-    for (u32 i = 0; i < request.header_count; ++i) {
-        const auto& h = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const auto& h = request.headers[i.index()];
         if (header_is(h.name, lit_str("sec-websocket-extensions")) ||
             (c.ws_subprotocol.len.value() && header_is(h.name, lit_str("sec-websocket-protocol"))))
             continue;
@@ -161,9 +163,9 @@ bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, P
     range_int<1, kWsMaxMessageCapacity + 1> message_cap;
     if (!message_cap.try_set(c.ws_max_message_size)) return false;
     Str selected{};
-    for (i64 i = 0; i < header_count.value(); ++i)
-        if (header_is(headers[i].name, lit_str("sec-websocket-protocol")))
-            selected = headers[i].value;
+    for (::safecpp::range_int<0> i; i < header_count.value(); ++i)
+        if (header_is(headers[i.index()].name, lit_str("sec-websocket-protocol")))
+            selected = headers[i.index()].value;
     if (c.ws_subprotocol.len.value() && !selected.eq(c.ws_subprotocol)) return false;
     if (selected.len.value()) {
         if (selected.len.value() > range_constant<SlicePool::kSliceSize>().value()) return false;

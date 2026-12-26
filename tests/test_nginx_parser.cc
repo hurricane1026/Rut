@@ -16,6 +16,7 @@
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_buffer.h"
 #include <algorithm>
@@ -180,10 +181,10 @@ static std::string make_exact_local_return_source(const std::string& body,
 }
 
 static bool find_const_i32(const rir::Function& function, rir::ValueId value, i32& out) {
-    for (u32 bi = 0; bi < function.block_count; bi++) {
-        const auto& block = function.blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& instruction = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi) {
+        const auto& block = function.blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& instruction = block.insts[ii.index()];
             if (instruction.op == rir::Opcode::ConstI32 && instruction.result == value) {
                 out = instruction.imm.i32_val;
                 return true;
@@ -208,11 +209,15 @@ static bool str_is_in_owned_pool(Str value, const char* pool, u32 used) {
 static u32 count_text(const std::string& source, const std::string& needle) {
     if (needle.empty()) return 0;
     u32 count = 0;
-    for (size_t offset = 0;;) {
-        offset = source.find(needle, offset);
-        if (offset == std::string::npos) return count;
+    rut::range_int<0, rut::kI64ExclusiveEnd> offset;
+    for (;;) {
+        const size_t found = source.find(needle, offset.index());
+        if (found == std::string::npos) return count;
+        if (!offset.try_set(found)) test::test_arithmetic_failure();
         test::add_test_count(count);
-        if (!try_add_to(&offset, needle.size())) test::test_arithmetic_failure();
+        size_t next = offset.index();
+        if (!try_add_to(&next, needle.size()) || !offset.try_set(next))
+            test::test_arithmetic_failure();
     }
 }
 
@@ -917,8 +922,8 @@ TEST(nginx_complete_converter, authenticates_complete_source_before_lowering) {
     const auto check_global_span = [&](const Span& span, u32 start, u32 end) {
         u32 line = 1u;
         u32 col = 1u;
-        for (u32 i = 0u; i < start; i++) {
-            if (source[i] == '\n') {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < start; ++i) {
+            if (source[i.index()] == '\n') {
                 test::add_test_count(line);
                 col = 1u;
             } else {
@@ -1091,8 +1096,8 @@ TEST(nginx_complete_converter, rebases_lowering_diagnostics_to_complete_source) 
     const auto check_global_span = [&](const Span& span, u32 start, u32 end) {
         u32 line = 1u;
         u32 col = 1u;
-        for (u32 i = 0u; i < start; i++) {
-            if (source[i] == '\n') {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < start; ++i) {
+            if (source[i.index()] == '\n') {
                 test::add_test_count(line);
                 col = 1u;
             } else {
@@ -2765,7 +2770,8 @@ TEST(nginx_parser, accepts_and_rejects_local_return_body_capacity_boundaries) {
 TEST(nginx_parser, accepts_internal_spaces_at_maximum_local_return_body_size) {
     std::string body(nginx::kMaxLocalReturnBodyLen, 'a');
     const size_t final_quote = test::checked_test_difference<size_t>(body.size(), 1u);
-    for (size_t i = 1; i < final_quote; test::add_test_count(i, 2u)) body[i] = ' ';
+    for (::safecpp::range_int<1> i; i < final_quote; test::add_test_count(i, 2u))
+        body[i.index()] = ' ';
     body[2] = ' ';
     body[32] = ' ';
     const std::string source = make_exact_local_return_source(body);
@@ -3978,15 +3984,15 @@ TEST(nginx_converter, admits_authenticated_explicit_proxy_buffering_on_timeout_f
         "proxy_pass http://127.0.0.1:9000; proxy_buffering on; } }",
     };
     const char* timeouts[] = {"1", "1", "63", "63"};
-    for (u32 index = 0u; index < 4u; index++) {
-        const char* variant = variants[index];
+    for (::safecpp::range_int<0, 5> index; index < 4u; ++index) {
+        const char* variant = variants[index.index()];
         const auto candidate = nginx::parse({variant, static_cast<u32>(strlen(variant))});
         REQUIRE(candidate);
         const auto candidate_lowered = nginx::lower_to_rut(candidate.value());
         REQUIRE(candidate_lowered);
         const std::string expected_source =
             std::string("server { listen 127.0.0.1:8080; location / { proxy_read_timeout ") +
-            timeouts[index] + "s; proxy_pass http://127.0.0.1:9000; } }";
+            timeouts[index.index()] + "s; proxy_pass http://127.0.0.1:9000; } }";
         const auto expected =
             nginx::parse({expected_source.data(), static_cast<u32>(expected_source.size())});
         REQUIRE(expected);
@@ -4411,7 +4417,10 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_location_capacity) {
 
     char rejected_path[nginx::kMaxProxyLocationPathLen + 2u]{};
     rejected_path[0] = '/';
-    for (u32 i = 1; i < nginx::kMaxProxyLocationPathLen; i++) rejected_path[i] = 'a';
+    for (::safecpp::range_int<1, __int128_t{nginx::kMaxProxyLocationPathLen} + 1> i;
+         i < nginx::kMaxProxyLocationPathLen;
+         ++i)
+        rejected_path[i.index()] = 'a';
     rejected_path[nginx::kMaxProxyLocationPathLen] = '/';
 
     char rejected_source[256]{};
@@ -4996,7 +5005,10 @@ TEST(nginx_parser, enforces_complete_static_query_proxy_uri_capacity) {
     char accepted_uri[nginx::kMaxProxyPassUriLen + 1u]{};
     accepted_uri[0] = '/';
     accepted_uri[1] = '?';
-    for (u32 i = 2; i < nginx::kMaxProxyPassUriLen; i++) accepted_uri[i] = 'a';
+    for (::safecpp::range_int<2, __int128_t{nginx::kMaxProxyPassUriLen} + 1> i;
+         i < nginx::kMaxProxyPassUriLen;
+         ++i)
+        accepted_uri[i.index()] = 'a';
 
     char accepted_source[512]{};
     const int accepted_len = snprintf(accepted_source,
@@ -5015,7 +5027,10 @@ TEST(nginx_parser, enforces_complete_static_query_proxy_uri_capacity) {
     char rejected_uri[nginx::kMaxProxyPassUriLen + 2u]{};
     rejected_uri[0] = '/';
     rejected_uri[1] = '?';
-    for (u32 i = 2; i <= nginx::kMaxProxyPassUriLen; i++) rejected_uri[i] = 'b';
+    for (::safecpp::range_int<2, __int128_t{nginx::kMaxProxyPassUriLen} + 2> i;
+         i <= nginx::kMaxProxyPassUriLen;
+         ++i)
+        rejected_uri[i.index()] = 'b';
 
     char rejected_source[512]{};
     const int rejected_len = snprintf(rejected_source,
@@ -5118,7 +5133,10 @@ TEST(nginx_parser, enforces_bounded_clean_proxy_uri_capacity) {
 
     char rejected_uri[nginx::kMaxProxyPassUriLen + 2u]{};
     rejected_uri[0] = '/';
-    for (u32 i = 1; i < nginx::kMaxProxyPassUriLen; i++) rejected_uri[i] = 'a';
+    for (::safecpp::range_int<1, __int128_t{nginx::kMaxProxyPassUriLen} + 1> i;
+         i < nginx::kMaxProxyPassUriLen;
+         ++i)
+        rejected_uri[i.index()] = 'a';
     rejected_uri[nginx::kMaxProxyPassUriLen] = '/';
 
     char rejected_source[512]{};
@@ -5943,8 +5961,10 @@ TEST(nginx_parser, rejects_modifiers_variables_and_non_http_upstreams) {
         "server { listen 8080; location ~* /service/ { proxy_pass http://127.0.0.1:1/; } }",
         "server { listen 8080; location @named { proxy_pass http://127.0.0.1:1; } }",
     };
-    for (u32 i = 0; i < 4; i++) {
-        CHECK(is_error(nginx::parse({modifiers[i], static_cast<u32>(strlen(modifiers[i]))}),
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        CHECK(is_error(nginx::parse({modifiers[i.index()],
+                                     ::rut::test::checked_test_integer<unsigned>(
+                                         strlen(modifiers[i.index()]))}),
                        FrontendError::UnsupportedSyntax,
                        1,
                        32,
@@ -6633,19 +6653,19 @@ TEST(nginx_converter, emits_clean_trailing_slash_and_multisegment_exact_local_pa
     const char* routes[] = {"route exact slash_normalized \"/healthz/\"",
                             "route exact slash_normalized \"/health/check\"",
                             "route exact slash_normalized \"/old/\""};
-    for (u32 i = 0; i < 3; i++) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         char source[256]{};
         const int len = snprintf(source,
                                  sizeof(source),
                                  "server { listen 8080; location / { proxy_pass "
                                  "http://127.0.0.1:9000; } location = %s { return 200 \"ok\"; } }",
-                                 paths[i]);
+                                 paths[i.index()]);
         REQUIRE_GT(len, 0);
         const auto parsed = nginx::parse({source, static_cast<u32>(len)});
         REQUIRE(parsed);
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
-        CHECK(strstr(lowered.value().data, routes[i]) != nullptr);
+        CHECK(strstr(lowered.value().data, routes[i.index()]) != nullptr);
         CHECK(strstr(lowered.value().data, "body: b\"ok\"") != nullptr);
         CHECK(strstr(lowered.value().data, "route exact \"") == nullptr);
     }
@@ -6672,11 +6692,14 @@ TEST(nginx_converter, lowers_exact_local_return_in_either_declaration_order_to_s
     const std::string generated(root_lowered.value().data, root_lowered.value().len);
     const auto count = [&](const char* literal) {
         u32 occurrences = 0;
-        for (size_t offset = 0;;) {
-            offset = generated.find(literal, offset);
-            if (offset == std::string::npos) return occurrences;
+        rut::range_int<0, rut::kI64ExclusiveEnd> offset;
+        for (;;) {
+            const size_t found = generated.find(literal, offset.index());
+            if (found == std::string::npos) return occurrences;
+            if (!offset.try_set(found)) test::test_arithmetic_failure();
             test::add_test_count(occurrences);
-            test::add_test_count(offset, strlen(literal));
+            const size_t next = test::checked_test_sum<size_t>(offset.index(), strlen(literal));
+            if (!offset.try_set(next)) test::test_arithmetic_failure();
         }
     };
     CHECK_EQ(count("route exact slash_normalized \"/static\" { return local_response({"), 1u);
@@ -6747,7 +6770,10 @@ TEST(nginx_converter, exact_local_return_maximum_path_and_body_fit_bounded_sourc
     body[31] = ' ';
     char path[nginx::kMaxExactLocalReturnPathLen + 1u]{};
     path[0] = '/';
-    for (u32 i = 1; i < nginx::kMaxExactLocalReturnPathLen; i++) path[i] = 'p';
+    for (::safecpp::range_int<1, __int128_t{nginx::kMaxExactLocalReturnPathLen} + 1> i;
+         i < nginx::kMaxExactLocalReturnPathLen;
+         ++i)
+        path[i.index()] = 'p';
     const std::string source =
         make_exact_local_return_source(body, path, "65535", "255.255.255.255:65535");
     const auto parsed = nginx::parse({source.data(), static_cast<u32>(source.size())});
@@ -6795,7 +6821,8 @@ TEST(nginx_converter, normalized_exact_local_return_maximum_path_and_body_fit_bo
 TEST(nginx_converter, multiple_space_maximum_path_and_body_keep_exact_source_capacity) {
     std::string body(nginx::kMaxLocalReturnBodyLen, 'a');
     const size_t final_quote = test::checked_test_difference<size_t>(body.size(), 1u);
-    for (size_t i = 1; i < final_quote; test::add_test_count(i, 2u)) body[i] = ' ';
+    for (::safecpp::range_int<1> i; i < final_quote; test::add_test_count(i, 2u))
+        body[i.index()] = ' ';
     body[2] = ' ';
     body[32] = ' ';
 
@@ -6807,7 +6834,10 @@ TEST(nginx_converter, multiple_space_maximum_path_and_body_keep_exact_source_cap
     for (const auto& vector : vectors) {
         char path[nginx::kMaxExactLocalReturnPathLen + 1u]{};
         path[0] = '/';
-        for (u32 i = 1; i < nginx::kMaxExactLocalReturnPathLen; i++) path[i] = 'p';
+        for (::safecpp::range_int<1, __int128_t{nginx::kMaxExactLocalReturnPathLen} + 1> i;
+             i < nginx::kMaxExactLocalReturnPathLen;
+             ++i)
+            path[i.index()] = 'p';
         if (vector.trailing_slash) path[nginx::kMaxExactLocalReturnPathLen - 1u] = '/';
 
         const std::string source =
@@ -6879,7 +6909,7 @@ TEST(nginx_converter, rejects_forged_exact_local_return_model_inconsistencies) {
                     wrong_path.exact_local_return.path_span);
     auto short_path = parsed.value();
     REQUIRE(short_path.exact_local_return.path.try_set_len(
-        short_path.exact_local_return.path.len.value() - 1));
+        ::rut::test::checked_test_difference(short_path.exact_local_return.path.len.value(), 1)));
     expect_rejected(short_path,
                     lit_str("invalid exact local return path span"),
                     short_path.exact_local_return.path_span);
@@ -7332,7 +7362,7 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
     REQUIRE(old_parsed);
     auto old_model = old_parsed.value();
     REQUIRE(old_model.exact_local_return.path.try_set_len(
-        old_model.exact_local_return.path.len.value() - 1));
+        ::rut::test::checked_test_difference(old_model.exact_local_return.path.len.value(), 1)));
     change_fixture_field(old_model.exact_local_return.path_span.end, -1);
     expect_rejected(old_model,
                     lit_str("invalid bounded exact local return path model"),
@@ -7340,7 +7370,10 @@ TEST(nginx_converter, validates_exact_local_return_before_dynamic_reads_and_late
 
     char maximum_path[nginx::kMaxExactLocalReturnPathLen + 1u]{};
     maximum_path[0] = '/';
-    for (u32 i = 1; i < nginx::kMaxExactLocalReturnPathLen; i++) maximum_path[i] = 'a';
+    for (::safecpp::range_int<1, __int128_t{nginx::kMaxExactLocalReturnPathLen} + 1> i;
+         i < nginx::kMaxExactLocalReturnPathLen;
+         ++i)
+        maximum_path[i.index()] = 'a';
     char maximum_source[512]{};
     const int maximum_source_len =
         snprintf(maximum_source,
@@ -7612,7 +7645,8 @@ TEST(nginx_converter, lowers_parsed_302_and_rejects_forged_status_provenance) {
         forged, lit_str("invalid exact absolute redirect status provenance"), status_span);
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.status_lexeme.try_set_len(
-        forged.exact_absolute_redirect.response.status_lexeme.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.status_lexeme.len.value(), 1)));
     expect_not_lowered(
         forged, lit_str("invalid exact absolute redirect status provenance"), status_span);
     forged = accepted;
@@ -7759,7 +7793,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect status provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.status_lexeme.try_set_len(
-        forged.exact_absolute_redirect.response.status_lexeme.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.status_lexeme.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect status provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.status_lexeme = {nullptr, 3};
@@ -7771,7 +7806,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
                     accepted.exact_absolute_redirect.response.target_span);
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.target.try_set_len(
-        forged.exact_absolute_redirect.response.target.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.target.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect target provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.target = {nullptr, 27};
@@ -7788,7 +7824,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect authority provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.authority.try_set_len(
-        forged.exact_absolute_redirect.response.authority.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.authority.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect authority provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.authority = {nullptr, 16};
@@ -7804,7 +7841,8 @@ TEST(nginx_converter, rejects_forged_exact_absolute_redirect_inventory) {
     expect_rejected(forged, lit_str("invalid exact absolute redirect target path provenance"));
     forged = accepted;
     REQUIRE(forged.exact_absolute_redirect.response.path.try_set_len(
-        forged.exact_absolute_redirect.response.path.len.value() - 1));
+        ::rut::test::checked_test_difference(
+            forged.exact_absolute_redirect.response.path.len.value(), 1)));
     expect_rejected(forged, lit_str("invalid exact absolute redirect target path provenance"));
     forged = accepted;
     forged.exact_absolute_redirect.response.path = {nullptr, 4};
@@ -8711,23 +8749,27 @@ TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source
     char paths[2][nginx::kMaxExactLocalReturnPathLen + 1u]{};
     paths[0][0] = '/';
     paths[1][0] = '/';
-    for (u32 i = 1; i < nginx::kMaxExactLocalReturnPathLen; i++) {
-        paths[0][i] = 'a';
-        paths[1][i] =
-            test::checked_test_sum(i, 1u) == nginx::kMaxExactLocalReturnPathLen ? '/' : 'b';
+    for (::safecpp::range_int<1, __int128_t{nginx::kMaxExactLocalReturnPathLen} + 1> i;
+         i < nginx::kMaxExactLocalReturnPathLen;
+         ++i) {
+        paths[0][i.index()] = 'a';
+        paths[1][i.index()] =
+            test::checked_test_sum(i.to<unsigned>(), 1u) == nginx::kMaxExactLocalReturnPathLen
+                ? '/'
+                : 'b';
     }
     const u32 expected_lengths[] = {5587u, 5587u};
     const u32 expected_headroom[] = {7300u, 7300u};
     const char* expected_selectors[] = {"route exact slash_normalized GET \"/aaaa",
                                         "route exact slash_normalized GET \"/bbbb"};
-    for (u32 vector = 0; vector < 2u; vector++) {
+    for (const auto vector : ::safecpp::checked_index_range<2>::constant<2>()) {
         char source[256]{};
         const int source_len =
             snprintf(source,
                      sizeof(source),
                      "server { listen 65535; location / { proxy_pass "
                      "http://255.255.255.255:65535; } location = %s { return 204; } }",
-                     paths[vector]);
+                     paths[vector.index()]);
         REQUIRE_GT(source_len, 0);
         REQUIRE_LT(static_cast<u32>(source_len), static_cast<u32>(sizeof(source)));
         const auto parsed = nginx::parse({source, static_cast<u32>(source_len)});
@@ -8736,11 +8778,11 @@ TEST(nginx_converter, bounded_exact_no_content_maximum_paths_fit_existing_source
                    nginx::kMaxExactLocalReturnPathLen);
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
-        CHECK_EQ(lowered.value().len, expected_lengths[vector]);
+        CHECK_EQ(lowered.value().len, expected_lengths[vector.index()]);
         CHECK_LT(lowered.value().len, nginx::RutSource::kCapacity);
         CHECK_EQ(test::checked_test_difference(nginx::RutSource::kCapacity, lowered.value().len),
-                 expected_headroom[vector]);
-        CHECK(strstr(lowered.value().data, expected_selectors[vector]) != nullptr);
+                 expected_headroom[vector.index()]);
+        CHECK(strstr(lowered.value().data, expected_selectors[vector.index()]) != nullptr);
         const auto lexed = lex(lowered.value().view());
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
@@ -8885,7 +8927,10 @@ TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capac
     char uri[nginx::kMaxProxyPassUriLen + 1u]{};
     uri[0] = '/';
     uri[1] = '?';
-    for (u32 i = 2; i < nginx::kMaxProxyPassUriLen; i++) uri[i] = 'q';
+    for (::safecpp::range_int<2, __int128_t{nginx::kMaxProxyPassUriLen} + 1> i;
+         i < nginx::kMaxProxyPassUriLen;
+         ++i)
+        uri[i.index()] = 'q';
 
     char source[1024]{};
     const int source_len = snprintf(source,
@@ -8921,7 +8966,10 @@ TEST(nginx_converter, maximum_static_query_uri_fits_strict_existing_source_capac
     char oversized_uri[nginx::kMaxProxyPassUriLen + 2u]{};
     oversized_uri[0] = '/';
     oversized_uri[1] = '?';
-    for (u32 i = 2; i <= nginx::kMaxProxyPassUriLen; i++) oversized_uri[i] = 'r';
+    for (::safecpp::range_int<2, __int128_t{nginx::kMaxProxyPassUriLen} + 2> i;
+         i <= nginx::kMaxProxyPassUriLen;
+         ++i)
+        oversized_uri[i.index()] = 'r';
     char oversized_source[512]{};
     const int oversized_len = snprintf(oversized_source,
                                        sizeof(oversized_source),
@@ -8993,8 +9041,8 @@ TEST(nginx_converter, emitted_no_content_source_reaches_independent_owned_runtim
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodGet);
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].path_view,
                  ExactPathView::SlashNormalized);
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -9111,9 +9159,11 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
         "server { listen 8080; location = " + maximum_path +
             " { return 204; } location / { proxy_pass http://127.0.0.1:9000; } }",
     };
-    for (size_t source_index = 0u; source_index < std::size(sources); source_index++) {
-        const std::string& original = sources[source_index];
-        const std::string expected_path = source_index < 2u ? "/healthz" : maximum_path;
+    for (::safecpp::range_int<0, __int128_t{std::size(sources)} + 1> source_index;
+         source_index < std::size(sources);
+         ++source_index) {
+        const std::string& original = sources[source_index.index()];
+        const std::string expected_path = source_index.to_u64() < 2u ? "/healthz" : maximum_path;
         auto populated = rut::make_mapped<RouteConfig>();
         uintptr_t nginx_begin = 0;
         uintptr_t nginx_end = 0;
@@ -9246,7 +9296,7 @@ TEST(nginx_converter, emitted_no_content_paths_are_owned_with_normalized_selecti
               ExactStrictLocalResponseMatchState::Miss);
         CHECK(select(lit_str("/"), kRouteMethodGet).state ==
               ExactStrictLocalResponseMatchState::Miss);
-        if (source_index == 2u) {
+        if (source_index.to_u64() == 2u) {
             std::string doubled = expected_path;
             doubled.insert(doubled.find('/', 1u), "/");
             const auto doubled_match =
@@ -9335,8 +9385,8 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].method, kRouteMethodAny);
         CHECK_EQ(mir_owned->exact_strict_local_response_bindings[0].path_view,
                  ExactPathView::SlashNormalized);
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -9350,9 +9400,11 @@ TEST(nginx_converter, emitted_exact_source_reaches_owned_runtime_config) {
         CHECK_EQ(rir_binding.policy_id, 5u);
         CHECK_EQ(rir_binding.path_view, ExactPathView::SlashNormalized);
         CHECK((Str{rir_binding.path, rir_binding.path_len}.eq(lit_str("/a/b"))));
-        for (u32 i = 1; i < kMaxExactStrictLocalResponseBindings; i++)
+        for (::safecpp::range_int<1, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+             i < kMaxExactStrictLocalResponseBindings;
+             ++i)
             CHECK(exact_strict_local_response_binding_is_neutral(
-                rir.module.exact_strict_local_response_bindings[i]));
+                rir.module.exact_strict_local_response_bindings[i.index()]));
         REQUIRE(populate_route_config(*populated, rir.module));
         memset(lowered.value().data, 'y', lowered.value().len);
     }
@@ -9494,8 +9546,8 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
                    mir_owned->exact_strict_local_response_bindings[0].path_len}
                    .eq(lit_str("/static"))));
         CHECK(mir_owned->strict_local_response_policies[4].body.eq(lit_str("hello world")));
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -9510,9 +9562,11 @@ TEST(nginx_converter, emitted_body_space_exact_source_reaches_owned_runtime_conf
         CHECK_EQ(rir_binding.path_view, ExactPathView::SlashNormalized);
         CHECK((Str{rir_binding.path, rir_binding.path_len}.eq(lit_str("/static"))));
         CHECK(rir.module.strict_local_response_policies[4].body.eq(lit_str("hello world")));
-        for (u32 i = 1; i < kMaxExactStrictLocalResponseBindings; i++)
+        for (::safecpp::range_int<1, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+             i < kMaxExactStrictLocalResponseBindings;
+             ++i)
             CHECK(exact_strict_local_response_binding_is_neutral(
-                rir.module.exact_strict_local_response_bindings[i]));
+                rir.module.exact_strict_local_response_bindings[i.index()]));
         char printed_storage[65536]{};
         rir::PrintBuf printed;
         printed.init(printed_storage, sizeof(printed_storage), -1);
@@ -9910,8 +9964,9 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
               ForwardPreflightMode::AfterCanonicalSelection);
         bool mir_redirect = false;
         bool mir_forward = false;
-        for (u32 bi = 0; bi < mir_owned->functions[1].blocks.len; bi++) {
-            const auto& term = mir_owned->functions[1].blocks[bi].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir_owned->functions[1].blocks.len;
+             ++bi) {
+            const auto& term = mir_owned->functions[1].blocks[bi.index()].term;
             if (term.kind == MirTerminatorKind::Redirect) {
                 mir_redirect = true;
                 CHECK_EQ(term.redirect_policy_id, 1u);
@@ -9975,10 +10030,10 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
         bool saw_branch = false;
         bool saw_redirect = false;
         bool saw_forward = false;
-        for (u32 bi = 0; bi < function.block_count; bi++) {
-            const auto& block = function.blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                const auto& instruction = block.insts[ii];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                const auto& instruction = block.insts[ii.index()];
                 if (instruction.op == rir::Opcode::ReqPathOnly) saw_path_only = true;
                 if (instruction.op == rir::Opcode::ConstStr &&
                     instruction.imm.str_val.eq(lit_str("/old")))
@@ -10042,31 +10097,34 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
 
     REQUIRE_EQ(populated->response_policy_count, 2u);
     static constexpr Str kHiddenHeaders[] = {lit_str("Date"), lit_str("Server"), lit_str("X-Pad")};
-    for (u32 i = 0; i < populated->response_policy_count; i++) {
-        REQUIRE(populated->response_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
-        const auto& policy = populated->response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < populated->response_policy_count; ++i) {
+        REQUIRE(populated->response_policy_id_is_valid(
+            test::checked_test_sum<u16>(i.to<unsigned>(), 1u)));
+        const auto& policy = populated->response_policies[i.index()];
         CHECK(policy.server.eq(lit_str("nginx/1.29.7")));
         CHECK(str_is_in_owned_pool(policy.server,
                                    populated->response_policy_bytes,
                                    populated->response_policy_bytes_used));
         REQUIRE_EQ(policy.hide_header_count, 3u);
-        for (u32 header = 0; header < policy.hide_header_count; header++) {
-            CHECK(policy.hide_headers[header].eq(kHiddenHeaders[header]));
-            CHECK(str_is_in_owned_pool(policy.hide_headers[header],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> header; header < policy.hide_header_count;
+             ++header) {
+            CHECK(policy.hide_headers[header.index()].eq(kHiddenHeaders[header.index()]));
+            CHECK(str_is_in_owned_pool(policy.hide_headers[header.index()],
                                        populated->response_policy_bytes,
                                        populated->response_policy_bytes_used));
         }
     }
 
     REQUIRE_EQ(populated->failure_policy_count, 3u);
-    for (u32 i = 0; i < populated->failure_policy_count; i++) {
-        if (i == 2)
-            REQUIRE(
-                populated->timeout_failure_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < populated->failure_policy_count; ++i) {
+        if (i.to<unsigned>() == 2)
+            REQUIRE(populated->timeout_failure_policy_id_is_valid(
+                test::checked_test_sum<u16>(i.to<unsigned>(), 1u)));
         else
-            REQUIRE(populated->failure_policy_id_is_valid(test::checked_test_sum<u16>(i, 1u)));
-        const auto& policy = populated->failure_policies[i];
-        const bool timeout = i == 2;
+            REQUIRE(populated->failure_policy_id_is_valid(
+                test::checked_test_sum<u16>(i.to<unsigned>(), 1u)));
+        const auto& policy = populated->failure_policies[i.index()];
+        const bool timeout = i.to<unsigned>() == 2;
         CHECK_EQ(policy.status_code, timeout ? 504u : 502u);
         CHECK(policy.reason.eq(timeout ? lit_str("Gateway Time-out") : lit_str("Bad Gateway")));
         CHECK(policy.content_type.eq(lit_str("text/html")));
@@ -10081,7 +10139,8 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     }
 
     REQUIRE_EQ(populated->policy_bundle_count, 3u);
-    for (u16 id = 1; id <= 3; id++) REQUIRE(populated->policy_bundle_id_is_valid(id));
+    for (::safecpp::range_int<1, 5> id; id <= 3; ++id)
+        REQUIRE(populated->policy_bundle_id_is_valid(id.to<unsigned short>()));
     const auto& head_bundle = populated->policy_bundles[0];
     CHECK_EQ(head_bundle.response_policy_id, 1u);
     CHECK_EQ(head_bundle.failure_policy_id, 1u);
@@ -10107,10 +10166,11 @@ TEST(nginx_converter, emitted_exact_redirect_reaches_owned_runtime_config) {
     CHECK_EQ(populated->unmatched_policy_ids[kRouteMethodConnect], 1u);
     CHECK_EQ(populated->unmatched_policy_ids[kRouteMethodAny], 3u);
     CHECK(populated->strict_local_response_table_is_valid());
-    for (size_t index = 0; index < populated->strict_local_response_policy_count; ++index) {
-        const u16 id = test::checked_test_sum<u16>(index, 1u);
+    for (::safecpp::range_int<0> index; index < populated->strict_local_response_policy_count;
+         ++index) {
+        const u16 id = test::checked_test_sum<u16>(index.to_u64(), 1u);
         REQUIRE(populated->strict_local_response_policy_id_is_owned(id));
-        const auto& policy = populated->strict_local_response_policies[index];
+        const auto& policy = populated->strict_local_response_policies[index.index()];
         const bool bad_request = policy.status_code == 400;
         CHECK(policy.reason.eq(bad_request ? lit_str("Bad Request") : lit_str("Not Allowed")));
         CHECK(policy.content_type.eq(lit_str("text/html")));
@@ -10234,8 +10294,9 @@ TEST(nginx_converter, emitted_exact_302_redirect_reaches_owned_runtime_config) {
               ForwardPreflightMode::AfterCanonicalSelection);
         bool saw_redirect = false;
         bool saw_forward = false;
-        for (u32 bi = 0; bi < mir_owned->functions[1].blocks.len; bi++) {
-            const auto& term = mir_owned->functions[1].blocks[bi].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir_owned->functions[1].blocks.len;
+             ++bi) {
+            const auto& term = mir_owned->functions[1].blocks[bi.index()].term;
             if (term.kind == MirTerminatorKind::Redirect) {
                 saw_redirect = true;
                 CHECK_EQ(term.redirect_policy_id, 1u);
@@ -10362,11 +10423,11 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
     CHECK(ast_owned->items[8].kind == AstItemKind::Route);
     const u8 expected_route_methods[] = {
         static_cast<u8>(TokenType::KwHead), static_cast<u8>(TokenType::KwGet), 0};
-    for (u32 i = 0; i < 3; i++) {
-        const auto& route = ast_owned->items[test::checked_test_sum(i, 6)].route;
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto& route = ast_owned->items[test::checked_test_sum(i.to<unsigned>(), 6)].route;
         CHECK(route.path.eq(lit_str("/")));
-        CHECK_EQ(route.method_is_any, i == 2);
-        if (i != 2) CHECK_EQ(route.method, expected_route_methods[i]);
+        CHECK_EQ(route.method_is_any, i.to<unsigned>() == 2);
+        if (i.to<unsigned>() != 2) CHECK_EQ(route.method, expected_route_methods[i.index()]);
         REQUIRE_EQ(route.statements.len, 1u);
         const AstStatement& forward = *route.statements[0];
         CHECK(forward.kind == AstStmtKind::ForwardUpstream);
@@ -10378,26 +10439,27 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
         CHECK_EQ(strcmp(request_policy_version(forward.forward_request_policy_id), "HTTP/1.1"), 0);
         CHECK(forward.has_forward_response_policy);
         CHECK(forward.has_forward_failure_policy);
-        CHECK_EQ(forward.forward_timeout_failure_policy_id, i == 1 ? 3u : 0u);
-        CHECK_EQ(forward.has_forward_timeout_failure_policy, i == 1);
-        CHECK_EQ(forward.forward_response_read_timeout_seconds, i == 1 ? 60u : 0u);
-        CHECK_EQ(forward.has_forward_response_read_timeout, i == 1);
+        CHECK_EQ(forward.forward_timeout_failure_policy_id, i.to<unsigned>() == 1 ? 3u : 0u);
+        CHECK_EQ(forward.has_forward_timeout_failure_policy, i.to<unsigned>() == 1);
+        CHECK_EQ(forward.forward_response_read_timeout_seconds, i.to<unsigned>() == 1 ? 60u : 0u);
+        CHECK_EQ(forward.has_forward_response_read_timeout, i.to<unsigned>() == 1);
         CHECK(forward.forward_response_buffering ==
-              (i == 1 ? ForwardResponseBufferingMode::CompleteContentLength
-                      : ForwardResponseBufferingMode::None));
-        CHECK_EQ(forward.has_forward_response_buffering, i == 1);
+              (i.to<unsigned>() == 1 ? ForwardResponseBufferingMode::CompleteContentLength
+                                     : ForwardResponseBufferingMode::None));
+        CHECK_EQ(forward.has_forward_response_buffering, i.to<unsigned>() == 1);
     }
     REQUIRE_EQ(ast_owned->strict_local_response_policies.len, 4u);
     CHECK_EQ(ast_owned->pre_route_policy_ids[kRouteMethodTrace], 1u);
     CHECK_EQ(ast_owned->unmatched_policy_ids[kRouteMethodOptions], 2u);
     CHECK_EQ(ast_owned->unmatched_policy_ids[kRouteMethodConnect], 3u);
     CHECK_EQ(ast_owned->unmatched_policy_ids[kRouteMethodAny], 4u);
-    for (u32 slot = 0; slot < kRouteMethodSlots; slot++)
-        CHECK_EQ(ast_owned->unmatched_policy_ids[slot],
-                 slot == kRouteMethodOptions   ? 2u
-                 : slot == kRouteMethodConnect ? 3u
-                 : slot == kRouteMethodAny     ? 4u
-                                               : 0u);
+    for (::safecpp::range_int<0, __int128_t{kRouteMethodSlots} + 1> slot; slot < kRouteMethodSlots;
+         ++slot)
+        CHECK_EQ(ast_owned->unmatched_policy_ids[slot.index()],
+                 slot.to<unsigned>() == kRouteMethodOptions   ? 2u
+                 : slot.to<unsigned>() == kRouteMethodConnect ? 3u
+                 : slot.to<unsigned>() == kRouteMethodAny     ? 4u
+                                                              : 0u);
     static constexpr char kBadRequestBody[] =
         "<html>\r\n<head><title>400 Bad Request</title></head>\r\n<body>\r\n"
         "<center><h1>400 Bad Request</h1></center>\r\n<hr><center>nginx/1.29.7</center>\r\n"
@@ -10464,9 +10526,9 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
     CHECK_EQ(hir_owned->routes[0].method, kRouteMethodHead);
     CHECK_EQ(hir_owned->routes[1].method, kRouteMethodGet);
     CHECK_EQ(hir_owned->routes[2].method, kRouteMethodAny);
-    for (u32 i = 0; i < hir_owned->routes.len; i++) {
-        REQUIRE(hir_owned->routes[i].control.kind == HirControlKind::Direct);
-        const auto& term = hir_owned->routes[i].control.direct_term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir_owned->routes.len; ++i) {
+        REQUIRE(hir_owned->routes[i.index()].control.kind == HirControlKind::Direct);
+        const auto& term = hir_owned->routes[i.index()].control.direct_term;
         CHECK_EQ(term.kind, HirTerminatorKind::ForwardUpstream);
         CHECK_EQ(term.forward_request_policy_id, 1u);
     }
@@ -10505,15 +10567,15 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
     CHECK_EQ(mir_owned->functions[0].method, kRouteMethodHead);
     CHECK_EQ(mir_owned->functions[1].method, kRouteMethodGet);
     CHECK_EQ(mir_owned->functions[2].method, kRouteMethodAny);
-    for (u32 fi = 0; fi < mir_owned->functions.len; fi++)
-        CHECK(mir_owned->functions[fi].path.eq(lit_str("/")));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < mir_owned->functions.len; ++fi)
+        CHECK(mir_owned->functions[fi.index()].path.eq(lit_str("/")));
     CHECK(request_policy_is_supported(1));
     const char* request_version = request_policy_version(1);
     REQUIRE(request_version != nullptr);
     const Str request_version_str{request_version, 8};
     CHECK(request_version_str.eq(lit_str("HTTP/1.1")));
-    for (u32 fi = 0; fi < mir_owned->functions.len; fi++) {
-        const auto& function = mir_owned->functions[fi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < mir_owned->functions.len; ++fi) {
+        const auto& function = mir_owned->functions[fi.index()];
         REQUIRE_EQ(function.blocks.len, 1u);
         const auto& term = function.blocks[0].term;
         CHECK_EQ(term.kind, MirTerminatorKind::ForwardUpstream);
@@ -10621,18 +10683,18 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
           ForwardResponseBufferingMode::CompleteContentLength);
 
     REQUIRE_EQ(rir.module.func_count, 3u);
-    for (u32 fi = 0; fi < rir.module.func_count; fi++) {
-        const auto& function = rir.module.functions[fi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> fi; fi < rir.module.func_count; ++fi) {
+        const auto& function = rir.module.functions[fi.index()];
         CHECK(function.route_pattern.eq(lit_str("/")));
         CHECK_EQ(function.http_method,
-                 fi == 0   ? kRouteMethodHead
-                 : fi == 1 ? kRouteMethodGet
-                           : kRouteMethodAny);
+                 fi.to<unsigned>() == 0   ? kRouteMethodHead
+                 : fi.to<unsigned>() == 1 ? kRouteMethodGet
+                                          : kRouteMethodAny);
         u32 ret_count = 0;
-        for (u32 bi = 0; bi < function.block_count; bi++) {
-            const auto& block = function.blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                const auto& instruction = block.insts[ii];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi) {
+            const auto& block = function.blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                const auto& instruction = block.insts[ii.index()];
                 if (instruction.op != rir::Opcode::RetForwardBundle) continue;
                 test::add_test_count(ret_count);
                 REQUIRE_EQ(instruction.operand_count, 3u);
@@ -10644,7 +10706,7 @@ TEST(nginx_converter, emitted_source_reaches_rir_with_source_metadata) {
                 REQUIRE(find_const_i32(function, instruction.operand(2), bundle_id));
                 CHECK_EQ(upstream_id, 0);
                 CHECK_EQ(request_policy_id, 1);
-                CHECK_EQ(bundle_id, fi == 0 ? 1 : fi == 1 ? 2 : 3);
+                CHECK_EQ(bundle_id, fi.to<unsigned>() == 0 ? 1 : fi.to<unsigned>() == 1 ? 2 : 3);
             }
         }
         CHECK_EQ(ret_count, 1u);
@@ -10722,8 +10784,8 @@ TEST(nginx_converter, root_pre_route_trace_policy_remains_owned_after_frontend_l
         REQUIRE(mir);
         auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -10813,8 +10875,9 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
     CHECK(mir_owned->functions[0].path.eq(lit_str("/api")));
     bool mir_redirect = false;
     bool mir_forward = false;
-    for (u32 bi = 0; bi < mir_owned->functions[0].blocks.len; bi++) {
-        const auto& term = mir_owned->functions[0].blocks[bi].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir_owned->functions[0].blocks.len;
+         ++bi) {
+        const auto& term = mir_owned->functions[0].blocks[bi.index()].term;
         if (term.kind == MirTerminatorKind::Redirect) {
             mir_redirect = true;
             CHECK_EQ(term.redirect_policy_id, 1u);
@@ -10878,10 +10941,10 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
     bool saw_branch = false;
     bool saw_redirect = false;
     bool saw_forward = false;
-    for (u32 bi = 0; bi < function.block_count; bi++) {
-        const auto& block = function.blocks[bi];
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& instruction = block.insts[ii];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < function.block_count; ++bi) {
+        const auto& block = function.blocks[bi.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& instruction = block.insts[ii.index()];
             if (instruction.op == rir::Opcode::Br) saw_branch = true;
             if (instruction.op == rir::Opcode::RetRedirect) {
                 saw_redirect = true;
@@ -10900,10 +10963,11 @@ TEST(nginx_converter, emitted_api_source_reaches_rir_with_target_transform) {
             CHECK_EQ(upstream_id, 0);
             CHECK_EQ(request_policy_id, 1);
             CHECK_EQ(bundle_id, 1);
-            REQUIRE(ii > 0);
-            CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].op,
+            REQUIRE(ii.to<unsigned>() > 0);
+            CHECK_EQ(block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].op,
                      rir::Opcode::ReqSetTargetTransform);
-            CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].imm.i32_val, 1);
+            CHECK_EQ(block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].imm.i32_val,
+                     1);
         }
     }
     CHECK(saw_branch);
@@ -10986,8 +11050,9 @@ TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime
         CHECK(mir_owned->functions[0].path.eq(lit_str("/service")));
         const MirTerminator* mir_redirect = nullptr;
         const MirTerminator* mir_forward = nullptr;
-        for (u32 bi = 0; bi < mir_owned->functions[0].blocks.len; bi++) {
-            const auto& term = mir_owned->functions[0].blocks[bi].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir_owned->functions[0].blocks.len;
+             ++bi) {
+            const auto& term = mir_owned->functions[0].blocks[bi.index()].term;
             if (term.kind == MirTerminatorKind::Redirect) mir_redirect = &term;
             if (term.kind == MirTerminatorKind::ForwardUpstream) mir_forward = &term;
         }
@@ -11027,15 +11092,18 @@ TEST(nginx_converter, emitted_generic_non_root_replacement_reaches_owned_runtime
 
         bool saw_redirect = false;
         bool saw_transform_before_forward = false;
-        for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-            const auto& block = rir.module.functions[0].blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                if (block.insts[ii].op == rir::Opcode::RetRedirect) saw_redirect = true;
-                if (block.insts[ii].op != rir::Opcode::RetForwardBundle) continue;
-                REQUIRE(ii > 0);
-                CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].op,
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+             ++bi) {
+            const auto& block = rir.module.functions[0].blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                if (block.insts[ii.index()].op == rir::Opcode::RetRedirect) saw_redirect = true;
+                if (block.insts[ii.index()].op != rir::Opcode::RetForwardBundle) continue;
+                REQUIRE(ii.to<unsigned>() > 0);
+                CHECK_EQ(block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].op,
                          rir::Opcode::ReqSetTargetTransform);
-                CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].imm.i32_val, 1);
+                CHECK_EQ(
+                    block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].imm.i32_val,
+                    1);
                 saw_transform_before_forward = true;
             }
         }
@@ -11164,8 +11232,9 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
         CHECK(mir_owned->functions[0].path.eq(lit_str("/api")));
         const MirTerminator* mir_redirect = nullptr;
         const MirTerminator* mir_forward = nullptr;
-        for (u32 bi = 0; bi < mir_owned->functions[0].blocks.len; bi++) {
-            const auto& term = mir_owned->functions[0].blocks[bi].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < mir_owned->functions[0].blocks.len;
+             ++bi) {
+            const auto& term = mir_owned->functions[0].blocks[bi.index()].term;
             if (term.kind == MirTerminatorKind::Redirect) mir_redirect = &term;
             if (term.kind == MirTerminatorKind::ForwardUpstream) mir_forward = &term;
         }
@@ -11208,25 +11277,29 @@ static void check_query_replacement_reaches_owned_runtime_config(rut::test::Test
 
         bool saw_redirect = false;
         bool saw_bound_transform = false;
-        for (u32 bi = 0; bi < rir.module.functions[0].block_count; bi++) {
-            const auto& block = rir.module.functions[0].blocks[bi];
-            for (u32 ii = 0; ii < block.inst_count; ii++) {
-                if (block.insts[ii].op == rir::Opcode::RetRedirect) saw_redirect = true;
-                if (block.insts[ii].op != rir::Opcode::RetForwardBundle) continue;
-                REQUIRE(ii > 0);
-                CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].op,
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < rir.module.functions[0].block_count;
+             ++bi) {
+            const auto& block = rir.module.functions[0].blocks[bi.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+                if (block.insts[ii.index()].op == rir::Opcode::RetRedirect) saw_redirect = true;
+                if (block.insts[ii.index()].op != rir::Opcode::RetForwardBundle) continue;
+                REQUIRE(ii.to<unsigned>() > 0);
+                CHECK_EQ(block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].op,
                          rir::Opcode::ReqSetTargetTransform);
-                CHECK_EQ(block.insts[test::checked_test_difference(ii, 1u)].imm.i32_val, 1);
-                REQUIRE_EQ(block.insts[ii].operand_count, 3u);
+                CHECK_EQ(
+                    block.insts[test::checked_test_difference(ii.to<unsigned>(), 1u)].imm.i32_val,
+                    1);
+                REQUIRE_EQ(block.insts[ii.index()].operand_count, 3u);
                 i32 upstream_id = -1;
                 i32 request_policy_id = -1;
                 i32 bundle_id = -1;
                 REQUIRE(find_const_i32(
-                    rir.module.functions[0], block.insts[ii].operand(0), upstream_id));
+                    rir.module.functions[0], block.insts[ii.index()].operand(0), upstream_id));
+                REQUIRE(find_const_i32(rir.module.functions[0],
+                                       block.insts[ii.index()].operand(1),
+                                       request_policy_id));
                 REQUIRE(find_const_i32(
-                    rir.module.functions[0], block.insts[ii].operand(1), request_policy_id));
-                REQUIRE(
-                    find_const_i32(rir.module.functions[0], block.insts[ii].operand(2), bundle_id));
+                    rir.module.functions[0], block.insts[ii.index()].operand(2), bundle_id));
                 CHECK_EQ(upstream_id, 0);
                 CHECK_EQ(request_policy_id, 1);
                 CHECK_EQ(bundle_id, 1);
@@ -11380,22 +11453,23 @@ TEST(nginx_converter_issue252,
     };
     const u16 expected_ports[][2] = {{8081u, 9001u}, {8182u, 9102u}};
 
-    for (u32 vector = 0; vector < 2u; vector++) {
+    for (const auto vector : ::safecpp::checked_index_range<2>::constant<2>()) {
         char nginx_source[256]{};
-        const size_t source_len = strlen(kSources[vector]);
+        const size_t source_len = strlen(kSources[vector.index()]);
         REQUIRE_LT(source_len, sizeof(nginx_source));
-        memcpy(nginx_source, kSources[vector], source_len);
+        memcpy(nginx_source, kSources[vector.index()], source_len);
         const auto parsed = nginx::parse({nginx_source, static_cast<u32>(source_len)});
         REQUIRE(parsed);
         auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
         const std::string output(lowered.value().data, lowered.value().len);
-        CHECK_EQ(output.rfind(
-                     "listen 127.0.0.1:" + std::to_string(expected_ports[vector][0]) + "\n", 0u),
-                 0u);
+        CHECK_EQ(
+            output.rfind(
+                "listen 127.0.0.1:" + std::to_string(expected_ports[vector.index()][0]) + "\n", 0u),
+            0u);
         CHECK_EQ(count_text(output,
                             "upstream nginx_upstream at \"127.0.0.1:" +
-                                std::to_string(expected_ports[vector][1]) + "\"\n"),
+                                std::to_string(expected_ports[vector.index()][1]) + "\"\n"),
                  1u);
         CHECK_EQ(count_text(output, "if req.hasContentLength"), 1u);
         CHECK_EQ(count_text(output, "retained_header_value: .trimSpPreserveHtab"), 1u);
@@ -11413,9 +11487,9 @@ TEST(nginx_converter_issue252,
         REQUIRE_EQ(ast_owned->items.len, 9u);
         const AstRouteDecl* get_ast = nullptr;
         u32 get_ast_count = 0u;
-        for (u32 item = 0u; item < ast_owned->items.len; item++) {
-            if (ast_owned->items[item].kind != AstItemKind::Route) continue;
-            const AstRouteDecl& route = ast_owned->items[item].route;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> item; item < ast_owned->items.len; ++item) {
+            if (ast_owned->items[item.index()].kind != AstItemKind::Route) continue;
+            const AstRouteDecl& route = ast_owned->items[item.index()].route;
             if (route.method != static_cast<u8>(TokenType::KwGet) || route.method_is_any) continue;
             get_ast = &route;
             test::add_test_count(get_ast_count);
@@ -11433,9 +11507,11 @@ TEST(nginx_converter_issue252,
         REQUIRE_EQ(hir_owned->routes.len, 3u);
         const HirRoute* get_hir = nullptr;
         u32 get_hir_count = 0u;
-        for (u32 route_index = 0u; route_index < hir_owned->routes.len; route_index++) {
-            if (hir_owned->routes[route_index].method != kRouteMethodGet) continue;
-            get_hir = &hir_owned->routes[route_index];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> route_index;
+             route_index < hir_owned->routes.len;
+             ++route_index) {
+            if (hir_owned->routes[route_index.index()].method != kRouteMethodGet) continue;
+            get_hir = &hir_owned->routes[route_index.index()];
             test::add_test_count(get_hir_count);
         }
         REQUIRE_EQ(get_hir_count, 1u);
@@ -11468,9 +11544,11 @@ TEST(nginx_converter_issue252,
         REQUIRE_EQ(mir_owned->functions.len, 3u);
         const MirFunction* get_mir = nullptr;
         u32 get_mir_count = 0u;
-        for (u32 function = 0u; function < mir_owned->functions.len; function++) {
-            if (mir_owned->functions[function].method != kRouteMethodGet) continue;
-            get_mir = &mir_owned->functions[function];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> function;
+             function < mir_owned->functions.len;
+             ++function) {
+            if (mir_owned->functions[function.index()].method != kRouteMethodGet) continue;
+            get_mir = &mir_owned->functions[function.index()];
             test::add_test_count(get_mir_count);
         }
         REQUIRE_EQ(get_mir_count, 1u);
@@ -11493,9 +11571,10 @@ TEST(nginx_converter_issue252,
         REQUIRE_EQ(rir.module.func_count, 3u);
         const rir::Function* get_function = nullptr;
         u32 get_function_count = 0u;
-        for (u32 function = 0u; function < rir.module.func_count; function++) {
-            if (rir.module.functions[function].http_method != kRouteMethodGet) continue;
-            get_function = &rir.module.functions[function];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> function; function < rir.module.func_count;
+             ++function) {
+            if (rir.module.functions[function.index()].http_method != kRouteMethodGet) continue;
+            get_function = &rir.module.functions[function.index()];
             test::add_test_count(get_function_count);
         }
         REQUIRE_EQ(get_function_count, 1u);
@@ -11504,14 +11583,15 @@ TEST(nginx_converter_issue252,
         CHECK_EQ(get_function->blocks[0].insts[0].op, rir::Opcode::ReqHasContentLength);
         i32 branch_policy[2] = {-1, -1};
         i32 branch_bundle[2] = {-1, -1};
-        for (u32 branch = 0; branch < 2u; branch++) {
-            const auto& block = get_function->blocks[test::checked_test_sum(branch, 1u)];
+        for (const auto branch : ::safecpp::checked_index_range<2>::constant<2>()) {
+            const auto& block =
+                get_function->blocks[test::checked_test_sum(branch.to<unsigned>(), 1u)];
             REQUIRE_EQ(block.insts[test::checked_test_difference(block.inst_count, 1u)].op,
                        rir::Opcode::RetForwardBundle);
             const auto& ret = block.insts[test::checked_test_difference(block.inst_count, 1u)];
             REQUIRE_EQ(ret.operand_count, 3u);
-            REQUIRE(find_const_i32(*get_function, ret.operand(1), branch_policy[branch]));
-            REQUIRE(find_const_i32(*get_function, ret.operand(2), branch_bundle[branch]));
+            REQUIRE(find_const_i32(*get_function, ret.operand(1), branch_policy[branch.index()]));
+            REQUIRE(find_const_i32(*get_function, ret.operand(2), branch_bundle[branch.index()]));
         }
         CHECK_EQ(branch_policy[0], static_cast<i32>(RequestPolicyId::Http11FixedStrip));
         CHECK_EQ(branch_policy[1],
@@ -11614,11 +11694,11 @@ TEST(nginx_converter_issue468,
              legacy.forward_response_read_timeout_seconds);
     CHECK_EQ(after_host.forward_response_buffering, legacy.forward_response_buffering);
     CHECK_EQ(after_host.forward_response_buffering, ForwardResponseBufferingMode::None);
-    for (u32 i = 1; i < hir_owned->routes.len; ++i) {
-        CHECK_NE(hir_owned->routes[i].forward_preflight_mode,
+    for (::safecpp::range_int<1, UINT32_MAX + 1LL> i; i < hir_owned->routes.len; ++i) {
+        CHECK_NE(hir_owned->routes[i.index()].forward_preflight_mode,
                  ForwardPreflightMode::AfterRequestFramingSelection);
-        REQUIRE_EQ(hir_owned->routes[i].control.kind, HirControlKind::Direct);
-        CHECK_EQ(hir_owned->routes[i].control.direct_term.forward_request_policy_id,
+        REQUIRE_EQ(hir_owned->routes[i.index()].control.kind, HirControlKind::Direct);
+        CHECK_EQ(hir_owned->routes[i.index()].control.direct_term.forward_request_policy_id,
                  static_cast<u16>(RequestPolicyId::Http11FixedStrip));
     }
 
@@ -11644,15 +11724,15 @@ TEST(nginx_converter_issue468,
     i32 branch_upstreams[2] = {-1, -1};
     i32 branch_policies[2] = {-1, -1};
     i32 branch_bundles[2] = {-1, -1};
-    for (u32 branch = 0; branch < 2u; ++branch) {
-        const auto& block = function.blocks[test::checked_test_sum(branch, 1u)];
+    for (const auto branch : ::safecpp::checked_index_range<2>::constant<2>()) {
+        const auto& block = function.blocks[test::checked_test_sum(branch.to<unsigned>(), 1u)];
         REQUIRE_EQ(block.inst_count, 4u);
         const auto& forward = block.insts[3];
         REQUIRE_EQ(forward.op, rir::Opcode::RetForwardBundle);
         REQUIRE_EQ(forward.operand_count, 3u);
-        REQUIRE(find_const_i32(function, forward.operand(0), branch_upstreams[branch]));
-        REQUIRE(find_const_i32(function, forward.operand(1), branch_policies[branch]));
-        REQUIRE(find_const_i32(function, forward.operand(2), branch_bundles[branch]));
+        REQUIRE(find_const_i32(function, forward.operand(0), branch_upstreams[branch.index()]));
+        REQUIRE(find_const_i32(function, forward.operand(1), branch_policies[branch.index()]));
+        REQUIRE(find_const_i32(function, forward.operand(2), branch_bundles[branch.index()]));
     }
     CHECK_EQ(branch_upstreams[0], branch_upstreams[1]);
     CHECK_EQ(branch_bundles[0], branch_bundles[1]);
@@ -12009,7 +12089,11 @@ TEST(nginx_converter, lowers_static_query_proxy_uri_to_exact_guarded_ordinary_ru
              std::string::npos);
     expected.replace(replacement_offset, sizeof(kSlashReplacement) - 1u, kQueryReplacement);
     CHECK_EQ(expected, canonical);
-    CHECK_EQ(canonical_lowered.value().len, slash_lowered.value().len + sizeof("v1/?fixed=1") - 1u);
+    CHECK_EQ(canonical_lowered.value().len,
+             ::rut::test::checked_test_difference<unsigned long>(
+                 ::rut::test::checked_test_sum<unsigned long>(slash_lowered.value().len,
+                                                              sizeof("v1/?fixed=1")),
+                 1u));
 
     // Declaration order is semantically irrelevant. Normalize only the two
     // independently chosen ports before requiring the complete generated bytes.
@@ -12478,7 +12562,7 @@ TEST(nginx_converter, validates_generic_proxy_location_before_dynamic_reads_and_
     path[1] = '%';
     expect_rejected(accepted, lit_str("invalid bounded proxy location path model"));
     path[1] = 's';
-    path[accepted.location.path.len.value() - 1u] = 'x';
+    path[::rut::test::checked_test_difference<long>(accepted.location.path.len.value(), 1u)] = 'x';
     expect_rejected(accepted, lit_str("invalid bounded proxy location path model"));
 }
 
@@ -13507,7 +13591,8 @@ TEST(nginx_parser,
 
         forged = server;
         REQUIRE(forged.exact_local_return.response.body.try_set_len(
-            forged.exact_local_return.response.body.len.value() - 1));
+            ::rut::test::checked_test_difference(
+                forged.exact_local_return.response.body.len.value(), 1)));
         CHECK_NE(forged.exact_local_return.response.body.len.value(),
                  server.exact_local_return.response.body.len.value());
         expect_rejected(forged,
@@ -14053,7 +14138,8 @@ TEST(nginx_parser,
 
         forged = server;
         REQUIRE(forged.exact_absolute_redirect.response.target.try_set_len(
-            forged.exact_absolute_redirect.response.target.len.value() - 1));
+            ::rut::test::checked_test_difference(
+                forged.exact_absolute_redirect.response.target.len.value(), 1)));
         CHECK_NE(forged.exact_absolute_redirect.response.target.len.value(),
                  server.exact_absolute_redirect.response.target.len.value());
         expect_unsupported(forged,
@@ -15246,13 +15332,13 @@ TEST(nginx_parser,
                            forged.location.path_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            forged.location.proxy_pass.uri.len.value() - 1));
+            ::rut::test::checked_test_difference(forged.location.proxy_pass.uri.len.value(), 1)));
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         expect_unsupported(
             forged, lit_str("invalid proxy location spans"), forged.location.proxy_pass.uri_span);
         forged = server;
         REQUIRE(forged.location.proxy_pass.uri.try_set_len(
-            forged.location.proxy_pass.uri.len.value() - 1));
+            ::rut::test::checked_test_difference(forged.location.proxy_pass.uri.len.value(), 1)));
         change_fixture_field(forged.location.proxy_pass.uri_span.end, -1);
         CHECK_NE(forged.location.proxy_pass.uri.len.value(), proxy.uri.len.value());
         CHECK_NE(forged.location.proxy_pass.uri_span.end, proxy.uri_span.end);
@@ -16134,8 +16220,9 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
                                failure_policy_is_canonical(candidate),
                                unmatched_is_canonical(candidate),
                                timeout_is_canonical(candidate)};
-        for (u32 i = 0u; i < std::size(guards); i++)
-            CHECK_EQ(guards[i], i != static_cast<u32>(rejected));
+        for (::safecpp::range_int<0, __int128_t{std::size(guards)} + 1> i; i < std::size(guards);
+             ++i)
+            CHECK_EQ(guards[i.index()], i.to<unsigned>() != std::to_underlying(rejected));
         CHECK(has_no_hook(candidate));
         CHECK_FALSE(source_is_canonical(candidate));
     };
@@ -16229,10 +16316,10 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     CHECK_EQ(ast->items[0].listen.ipv4_host, 0x7f000001u);
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     const AstRouteDecl* ast_route = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++)
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.path.eq(lit_str("/api")))
-            ast_route = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq(lit_str("/api")))
+            ast_route = &ast->items[i.index()].route;
     REQUIRE(ast_route != nullptr);
     REQUIRE_EQ(ast_route->statements.len, 1u);
     const AstStatement& ast_if = *ast_route->statements[0];
@@ -16285,9 +16372,10 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     REQUIRE(mir_result);
     auto& mir = mir_result.value();
     const MirTerminator* mir_forward = nullptr;
-    for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
-        if (mir->functions[0].blocks[block].term.kind == MirTerminatorKind::ForwardUpstream)
-            mir_forward = &mir->functions[0].blocks[block].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir->functions[0].blocks.len;
+         ++block)
+        if (mir->functions[0].blocks[block.index()].term.kind == MirTerminatorKind::ForwardUpstream)
+            mir_forward = &mir->functions[0].blocks[block.index()].term;
     REQUIRE(mir_forward != nullptr);
     CHECK_FALSE(mir_forward->has_forward_target_transform);
     REQUIRE_NE(mir_forward->forward_request_policy_id, 0u);
@@ -16308,10 +16396,14 @@ TEST(nginx_converter, issue355_exact_loopback_api_no_uri_has_canonical_no_transf
     CHECK_EQ(rir.module.policy_bundles[0].failure_policy_id, 1u);
     bool saw_forward = false;
     bool saw_transform = false;
-    for (u32 block = 0u; block < rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             if (inst.op == rir::Opcode::ReqSetTargetTransform) saw_transform = true;
             if (inst.op != rir::Opcode::RetForwardBundle) continue;
             saw_forward = true;
@@ -16421,7 +16513,7 @@ TEST(nginx_converter,
     std::string p63_rut;
     lower_both(p63, 3387u, p63_rut);
     std::string nested = "/";
-    for (u32 i = 0u; i < 29u; i++) nested += "a/";
+    for (::safecpp::range_int<0, 30> i; i < 29u; ++i) nested += "a/";
     nested += "bbb/";
     REQUIRE_EQ(nested.size(), 63u);
     std::string nested_rut;
@@ -16702,10 +16794,10 @@ TEST(nginx_converter,
     CHECK(ast->items[0].listen.address == ListenerAddress::IPv4Exact);
     CHECK_EQ(ast->items[0].listen.ipv4_host, 0x7f000001u);
     const AstRouteDecl* ast_route = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++)
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.path.eq({p63.data(), 62u}))
-            ast_route = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq({p63.data(), 62u}))
+            ast_route = &ast->items[i.index()].route;
     REQUIRE(ast_route != nullptr);
     REQUIRE_EQ(ast_route->statements.len, 1u);
     REQUIRE(ast_route->statements[0]->kind == AstStmtKind::If);
@@ -16780,9 +16872,10 @@ TEST(nginx_converter,
     auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 1u);
     const MirTerminator* mir_forward = nullptr;
-    for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
-        if (mir->functions[0].blocks[block].term.kind == MirTerminatorKind::ForwardUpstream)
-            mir_forward = &mir->functions[0].blocks[block].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir->functions[0].blocks.len;
+         ++block)
+        if (mir->functions[0].blocks[block.index()].term.kind == MirTerminatorKind::ForwardUpstream)
+            mir_forward = &mir->functions[0].blocks[block.index()].term;
     REQUIRE(mir_forward != nullptr);
     CHECK_FALSE(mir_forward->has_forward_target_transform);
     CHECK_EQ(mir_forward->forward_request_policy_id, hir_forward.forward_request_policy_id);
@@ -16810,10 +16903,14 @@ TEST(nginx_converter,
     CHECK(rir.module.policy_bundles[0].response_buffering == ForwardResponseBufferingMode::None);
     bool saw_forward = false;
     u32 saw_redirect = 0u;
-    for (u32 block = 0u; block < rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) {
                 test::add_test_count(saw_redirect);
@@ -16847,7 +16944,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     };
     const std::string p63 = "/" + std::string(61u, 'p') + "/";
     std::string nested = "/";
-    for (u32 i = 0u; i < 29u; i++) nested += "a/";
+    for (::safecpp::range_int<0, 30> i; i < 29u; ++i) nested += "a/";
     nested += "bbb/";
     REQUIRE_EQ(p63.size(), nginx::kMaxProxyLocationPathLen);
     REQUIRE_EQ(nested.size(), nginx::kMaxProxyLocationPathLen);
@@ -17055,8 +17152,10 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
                        "  version: .http11, status: 401,"),
         p63_canonical + "// nginx_compat workaround\n",
     };
-    for (u32 mutation_index = 0u; mutation_index < std::size(mutations); mutation_index++) {
-        const std::string& mutation = mutations[mutation_index];
+    for (::safecpp::range_int<0, __int128_t{std::size(mutations)} + 1> mutation_index;
+         mutation_index < std::size(mutations);
+         ++mutation_index) {
+        const std::string& mutation = mutations[mutation_index.index()];
         REQUIRE_FALSE(mutation.empty());
         REQUIRE_NE(mutation, p63_canonical);
         CHECK_FALSE(validate_source(mutation, p63_boundary, {}));
@@ -17064,7 +17163,7 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
         // must be written as `listen :PORT`; the public parser rejects the
         // noncanonical 0.0.0.0 alias.  All semantic candidates below remain
         // valid ordinary RUT and are rejected by the structural inventory.
-        if (mutation_index == 0u || mutation_index == 4u) continue;
+        if (mutation_index.to<unsigned>() == 0u || mutation_index.to<unsigned>() == 4u) continue;
         const auto lexed = lex({mutation.data(), static_cast<u32>(mutation.size())});
         REQUIRE(lexed);
         auto parsed = parse_file(lexed.value());
@@ -17127,10 +17226,11 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     CHECK_EQ(ast->items[0].listen.ipv4_host, 0u);
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     const AstRouteDecl* ast_route = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++)
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.path.eq({p63_route.data(), static_cast<u32>(p63_route.size())}))
-            ast_route = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq(
+                {p63_route.data(), ::rut::test::checked_test_integer<unsigned>(p63_route.size())}))
+            ast_route = &ast->items[i.index()].route;
     REQUIRE(ast_route != nullptr);
     REQUIRE_EQ(ast_route->statements.len, 1u);
     REQUIRE(ast_route->statements[0]->kind == AstStmtKind::If);
@@ -17172,9 +17272,10 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
     auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 1u);
     const MirTerminator* mir_forward = nullptr;
-    for (u32 block = 0u; block < mir->functions[0].blocks.len; block++)
-        if (mir->functions[0].blocks[block].term.kind == MirTerminatorKind::ForwardUpstream)
-            mir_forward = &mir->functions[0].blocks[block].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir->functions[0].blocks.len;
+         ++block)
+        if (mir->functions[0].blocks[block.index()].term.kind == MirTerminatorKind::ForwardUpstream)
+            mir_forward = &mir->functions[0].blocks[block.index()].term;
     REQUIRE(mir_forward != nullptr);
     CHECK_FALSE(mir_forward->has_forward_target_transform);
 
@@ -17192,10 +17293,14 @@ TEST(nginx_converter, issue357_wildcard_complete_clean_no_uri_prefix_class_is_ca
         rir.module.redirect_policies[0].target_path.eq({p63.data(), static_cast<u32>(p63.size())}));
     u32 redirect_count = 0u;
     u32 forward_count = 0u;
-    for (u32 block = 0u; block < rir.module.functions[0].block_count; block++) {
-        const auto& rir_block = rir.module.functions[0].blocks[block];
-        for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-            const auto& inst = rir_block.insts[instruction];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+         block < rir.module.functions[0].block_count;
+         ++block) {
+        const auto& rir_block = rir.module.functions[0].blocks[block.index()];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+             instruction < rir_block.inst_count;
+             ++instruction) {
+            const auto& inst = rir_block.insts[instruction.index()];
             CHECK(inst.op != rir::Opcode::ReqSetTargetTransform);
             if (inst.op == rir::Opcode::RetRedirect) test::add_test_count(redirect_count);
             if (inst.op == rir::Opcode::RetForwardBundle) test::add_test_count(forward_count);
@@ -17440,10 +17545,10 @@ TEST(nginx_converter,
     CHECK_EQ(ast->items[0].listen.ipv4_host, 0x7f000001u);
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     const AstRouteDecl* ast_route = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++)
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.path.eq(lit_str("/service")))
-            ast_route = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq(lit_str("/service")))
+            ast_route = &ast->items[i.index()].route;
     REQUIRE(ast_route != nullptr);
     REQUIRE_EQ(ast_route->statements.len, 1u);
     REQUIRE(ast_route->statements[0] != nullptr);
@@ -17979,10 +18084,10 @@ TEST(nginx_converter, issue354_exact_loopback_fixed_replacement_has_canonical_or
     CHECK_EQ(ast->items[0].listen.ipv4_host, 0x7f000001u);
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     const AstRouteDecl* ast_route = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++)
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.path.eq(lit_str("/api")))
-            ast_route = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i)
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.path.eq(lit_str("/api")))
+            ast_route = &ast->items[i.index()].route;
     REQUIRE(ast_route != nullptr);
     REQUIRE_EQ(ast_route->statements.len, 1u);
     REQUIRE(ast_route->statements[0] != nullptr);
@@ -18767,19 +18872,22 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listen_has_port_only_golden) {
     nginx::Server port_model{};
     nginx::Server wildcard_model{};
     nginx::Server asterisk_model{};
-    for (u32 i = 0; i < 6u; i++) {
-        const auto parsed = nginx::parse({sources[i], static_cast<u32>(strlen(sources[i]))});
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>()) {
+        const auto parsed =
+            nginx::parse({sources[i.index()],
+                          ::rut::test::checked_test_integer<unsigned>(strlen(sources[i.index()]))});
         REQUIRE(parsed);
         CHECK_EQ(parsed.value().listen.port, 8080u);
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
-        generated[i].assign(lowered.value().data, lowered.value().len);
-        if (i == 0u) port_model = parsed.value();
-        if (i == 1u) wildcard_model = parsed.value();
-        if (i == 2u) asterisk_model = parsed.value();
+        generated[i.index()].assign(lowered.value().data, lowered.value().len);
+        if (i.to<unsigned>() == 0u) port_model = parsed.value();
+        if (i.to<unsigned>() == 1u) wildcard_model = parsed.value();
+        if (i.to<unsigned>() == 2u) asterisk_model = parsed.value();
     }
     const std::string& canonical = generated[0];
-    for (u32 i = 0; i < 6u; i++) CHECK_EQ(generated[i], canonical);
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+        CHECK_EQ(generated[i.index()], canonical);
 
     // Complete byte equality above is independent from this structural/profile
     // validator. Mutations below isolate each guard while retaining all others.
@@ -19042,13 +19150,15 @@ TEST(nginx_converter, exact_loopback_listen_has_bounded_ordinary_rut_golden_and_
     const char* const sources[] = {kExactFirst, kExactLast, kWildcardFirst, kWildcardLast};
     std::string generated[4];
     nginx::Server exact_model{};
-    for (u32 i = 0; i < 4u; i++) {
-        const auto parsed = nginx::parse({sources[i], static_cast<u32>(strlen(sources[i]))});
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+        const auto parsed =
+            nginx::parse({sources[i.index()],
+                          ::rut::test::checked_test_integer<unsigned>(strlen(sources[i.index()]))});
         REQUIRE(parsed);
         const auto lowered = nginx::lower_to_rut(parsed.value());
         REQUIRE(lowered);
-        generated[i].assign(lowered.value().data, lowered.value().len);
-        if (i == 0u) exact_model = parsed.value();
+        generated[i.index()].assign(lowered.value().data, lowered.value().len);
+        if (i.to<unsigned>() == 0u) exact_model = parsed.value();
     }
     REQUIRE_EQ(generated[0], generated[1]);
     REQUIRE_EQ(generated[2], generated[3]);
@@ -20301,11 +20411,11 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     REQUIRE_EQ(ast->redirect_policies.len, 1u);
     const AstRouteDecl* ast_get = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++) {
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.method == static_cast<u8>(TokenType::KwGet) &&
-            ast->items[i].route.path.eq(lit_str("/")))
-            ast_get = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i) {
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.method == std::to_underlying(TokenType::KwGet) &&
+            ast->items[i.index()].route.path.eq(lit_str("/")))
+            ast_get = &ast->items[i.index()].route;
     }
     REQUIRE(ast_get != nullptr);
     REQUIRE_EQ(ast_get->statements.len, 1u);
@@ -20338,9 +20448,10 @@ TEST(nginx_converter, issue350_exact_loopback_302_has_canonical_ordinary_rut_gol
     CHECK_EQ(hir->listener.port, 8080u);
     REQUIRE_EQ(hir->routes.len, 3u);
     const HirRoute* hir_get = nullptr;
-    for (u32 i = 0u; i < hir->routes.len; i++) {
-        if (hir->routes[i].method == kRouteMethodGet && hir->routes[i].path.eq(lit_str("/")))
-            hir_get = &hir->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->routes.len; ++i) {
+        if (hir->routes[i.index()].method == kRouteMethodGet &&
+            hir->routes[i.index()].path.eq(lit_str("/")))
+            hir_get = &hir->routes[i.index()];
     }
     REQUIRE(hir_get != nullptr);
     REQUIRE(hir_get->control.kind == HirControlKind::If);
@@ -20588,11 +20699,11 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     CHECK_EQ(ast->items[0].listen.port, 8080u);
     REQUIRE_EQ(ast->redirect_policies.len, 1u);
     const AstRouteDecl* ast_get = nullptr;
-    for (u32 i = 0u; i < ast->items.len; i++) {
-        if (ast->items[i].kind == AstItemKind::Route &&
-            ast->items[i].route.method == static_cast<u8>(TokenType::KwGet) &&
-            ast->items[i].route.path.eq(lit_str("/")))
-            ast_get = &ast->items[i].route;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ast->items.len; ++i) {
+        if (ast->items[i.index()].kind == AstItemKind::Route &&
+            ast->items[i.index()].route.method == std::to_underlying(TokenType::KwGet) &&
+            ast->items[i.index()].route.path.eq(lit_str("/")))
+            ast_get = &ast->items[i.index()].route;
     }
     REQUIRE(ast_get != nullptr);
     REQUIRE_EQ(ast_get->statements.len, 1u);
@@ -20625,9 +20736,10 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     CHECK_EQ(hir->listener.port, 8080u);
     REQUIRE_EQ(hir->routes.len, 3u);
     const HirRoute* hir_get = nullptr;
-    for (u32 i = 0u; i < hir->routes.len; i++)
-        if (hir->routes[i].method == kRouteMethodGet && hir->routes[i].path.eq(lit_str("/")))
-            hir_get = &hir->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < hir->routes.len; ++i)
+        if (hir->routes[i.index()].method == kRouteMethodGet &&
+            hir->routes[i.index()].path.eq(lit_str("/")))
+            hir_get = &hir->routes[i.index()];
     REQUIRE(hir_get != nullptr);
     REQUIRE(hir_get->control.kind == HirControlKind::If);
     REQUIRE(hir_get->control.then_term.kind == HirTerminatorKind::Redirect);
@@ -20644,14 +20756,15 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     auto& mir = mir_result.value();
     REQUIRE_EQ(mir->functions.len, 3u);
     const MirFunction* mir_get = nullptr;
-    for (u32 i = 0u; i < mir->functions.len; i++)
-        if (mir->functions[i].method == kRouteMethodGet && mir->functions[i].path.eq(lit_str("/")))
-            mir_get = &mir->functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir->functions.len; ++i)
+        if (mir->functions[i.index()].method == kRouteMethodGet &&
+            mir->functions[i.index()].path.eq(lit_str("/")))
+            mir_get = &mir->functions[i.index()];
     REQUIRE(mir_get != nullptr);
     bool mir_redirect = false;
     bool mir_forward = false;
-    for (u32 block = 0u; block < mir_get->blocks.len; block++) {
-        const auto& term = mir_get->blocks[block].term;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < mir_get->blocks.len; ++block) {
+        const auto& term = mir_get->blocks[block.index()].term;
         if (term.kind == MirTerminatorKind::Redirect) {
             mir_redirect = true;
             CHECK_EQ(term.redirect_policy_id, hir_get->control.then_term.redirect_policy_id);
@@ -20669,13 +20782,18 @@ TEST(nginx_converter, issue351_exact_loopback_301_has_canonical_ordinary_rut_gol
     REQUIRE_EQ(rir.module.upstream_count, 1u);
     u32 rir_redirects = 0u;
     u32 rir_forwards = 0u;
-    for (u32 function = 0u; function < rir.module.func_count; function++) {
-        for (u32 block = 0u; block < rir.module.functions[function].block_count; block++) {
-            const auto& rir_block = rir.module.functions[function].blocks[block];
-            for (u32 instruction = 0u; instruction < rir_block.inst_count; instruction++) {
-                if (rir_block.insts[instruction].op == rir::Opcode::RetRedirect)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> function; function < rir.module.func_count;
+         ++function) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block;
+             block < rir.module.functions[function.index()].block_count;
+             ++block) {
+            const auto& rir_block = rir.module.functions[function.index()].blocks[block.index()];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> instruction;
+                 instruction < rir_block.inst_count;
+                 ++instruction) {
+                if (rir_block.insts[instruction.index()].op == rir::Opcode::RetRedirect)
                     test::add_test_count(rir_redirects);
-                if (rir_block.insts[instruction].op == rir::Opcode::RetForwardBundle)
+                if (rir_block.insts[instruction.index()].op == rir::Opcode::RetForwardBundle)
                     test::add_test_count(rir_forwards);
             }
         }
@@ -20709,9 +20827,9 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
         CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
         REQUIRE(ast_owned->items[1].kind == AstItemKind::Upstream);
         REQUIRE(ast_owned->items[2].kind == AstItemKind::PreRoute);
-        for (u32 i = 6u; i < 9u; i++) {
-            REQUIRE(ast_owned->items[i].kind == AstItemKind::Route);
-            CHECK(ast_owned->items[i].route.path.eq(lit_str("/")));
+        for (::safecpp::range_int<6, 10> i; i < 9u; ++i) {
+            REQUIRE(ast_owned->items[i.index()].kind == AstItemKind::Route);
+            CHECK(ast_owned->items[i.index()].route.path.eq(lit_str("/")));
         }
 
         const auto hir = analyze_file(*ast_owned);
@@ -20726,8 +20844,8 @@ TEST(nginx_converter, explicit_ipv4_wildcard_listener_survives_frontend_lifetime
         REQUIRE(mir);
         auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -20778,9 +20896,9 @@ TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetime
         CHECK_EQ(ast_owned->items[0].listen.port, 8080u);
         REQUIRE(ast_owned->items[1].kind == AstItemKind::Upstream);
         REQUIRE(ast_owned->items[2].kind == AstItemKind::PreRoute);
-        for (u32 i = 6u; i < 9u; i++) {
-            REQUIRE(ast_owned->items[i].kind == AstItemKind::Route);
-            CHECK(ast_owned->items[i].route.path.eq(lit_str("/")));
+        for (::safecpp::range_int<6, 10> i; i < 9u; ++i) {
+            REQUIRE(ast_owned->items[i.index()].kind == AstItemKind::Route);
+            CHECK(ast_owned->items[i.index()].route.path.eq(lit_str("/")));
         }
 
         const auto hir = analyze_file(*ast_owned);
@@ -20795,8 +20913,8 @@ TEST(nginx_converter, asterisk_ipv4_wildcard_listener_survives_frontend_lifetime
         REQUIRE(mir);
         auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->functions.len, 3u);
-        for (u32 i = 0; i < mir_owned->functions.len; i++)
-            CHECK(mir_owned->functions[i].path.eq(lit_str("/")));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir_owned->functions.len; ++i)
+            CHECK(mir_owned->functions[i.index()].path.eq(lit_str("/")));
 
         FrontendRirModule rir{};
         RirGuard rir_guard{rir};
@@ -21026,9 +21144,9 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         auto& ast = parsed.value();
         REQUIRE_EQ(ast->response_policies.len, 2u);
         const AstRouteDecl* routes[3]{};
-        for (u32 item = 0u; item < ast->items.len; item++) {
-            if (ast->items[item].kind != AstItemKind::Route) continue;
-            const auto& route = ast->items[item].route;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> item; item < ast->items.len; ++item) {
+            if (ast->items[item.index()].kind != AstItemKind::Route) continue;
+            const auto& route = ast->items[item.index()].route;
             if (route.method_is_any)
                 routes[2] = &route;
             else if (route.method == static_cast<u8>(TokenType::KwHead))
@@ -21041,13 +21159,15 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
                  routes[1]->statements[0]->forward_response_policy_id);
         CHECK_EQ(routes[1]->statements[0]->forward_response_policy_id,
                  routes[2]->statements[0]->forward_response_policy_id);
-        for (u32 policy_id = 0u; policy_id < ast->response_policies.len; policy_id++) {
-            const auto& policy = ast->response_policies[policy_id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy_id;
+             policy_id < ast->response_policies.len;
+             ++policy_id) {
+            const auto& policy = ast->response_policies[policy_id.index()];
             REQUIRE_EQ(policy.hide_header_count, 4u);
             static constexpr Str kHeaders[] = {
                 lit_str("Date"), lit_str("Server"), lit_str("X-Pad"), lit_str("X-Compat-Hidden")};
-            for (u32 header = 0u; header < 4u; header++)
-                CHECK(policy.hide_headers[header].eq(kHeaders[header]));
+            for (::safecpp::range_int<0, 5> header; header < 4u; ++header)
+                CHECK(policy.hide_headers[header.index()].eq(kHeaders[header.index()]));
         }
         const auto hir = analyze_file(*ast);
         REQUIRE(hir);
@@ -21057,8 +21177,10 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         REQUIRE(mir);
         auto& mir_owned = mir.value();
         REQUIRE_EQ(mir_owned->response_policies.len, 2u);
-        for (u32 function = 0u; function < mir_owned->functions.len; function++) {
-            const auto& term = mir_owned->functions[function].blocks[0].term;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> function;
+             function < mir_owned->functions.len;
+             ++function) {
+            const auto& term = mir_owned->functions[function.index()].blocks[0].term;
             REQUIRE(term.kind == MirTerminatorKind::ForwardUpstream);
             CHECK_EQ(term.forward_response_policy_id, function == 0u ? 1u : 2u);
         }
@@ -21066,8 +21188,10 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         RirGuard rir_guard{rir};
         REQUIRE(lower_to_rir(*mir_owned, rir));
         REQUIRE_EQ(rir.module.response_policy_count, 2u);
-        for (u32 policy_id = 0u; policy_id < rir.module.response_policy_count; policy_id++) {
-            const auto& policy = rir.module.response_policies[policy_id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy_id;
+             policy_id < rir.module.response_policy_count;
+             ++policy_id) {
+            const auto& policy = rir.module.response_policies[policy_id.index()];
             REQUIRE_EQ(policy.hide_header_count, 4u);
             CHECK(response_policy_hides_header(policy, lit_str("x-compat-hidden")));
             CHECK(response_policy_hides_header(policy, lit_str("X-COMPAT-HIDDEN")));
@@ -21086,13 +21210,16 @@ TEST(nginx_converter_issue373, hide_header_policies_are_deduplicated_and_owned_e
         CHECK_EQ(populated.policy_bundles[1].response_policy_id, 2u);
         CHECK_EQ(populated.policy_bundles[2].response_policy_id, 2u);
     }
-    for (u32 policy_id = 0u; policy_id < populated.response_policy_count; policy_id++) {
-        const auto& policy = populated.response_policies[policy_id];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> policy_id;
+         policy_id < populated.response_policy_count;
+         ++policy_id) {
+        const auto& policy = populated.response_policies[policy_id.index()];
         REQUIRE_EQ(policy.hide_header_count, 4u);
         CHECK(response_policy_hides_header(policy, lit_str("x-compat-hidden")));
         CHECK(response_policy_hides_header(policy, lit_str("X-COMPAT-HIDDEN")));
-        for (u32 header = 0u; header < policy.hide_header_count; header++)
-            CHECK(str_is_in_owned_pool(policy.hide_headers[header],
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> header; header < policy.hide_header_count;
+             ++header)
+            CHECK(str_is_in_owned_pool(policy.hide_headers[header.index()],
                                        populated.response_policy_bytes,
                                        populated.response_policy_bytes_used));
     }
@@ -21289,9 +21416,10 @@ TEST(nginx_converter_issue600, bounded_custom_names_preserve_spelling_and_loweri
         return std::string("server { listen 127.0.0.1:8080; location / { proxy_hide_header ") +
                name + "; proxy_pass http://127.0.0.1:9000; } }";
     };
-    for (size_t index = 0u; index < std::size(names); index++) {
-        const std::string& name = names[index];
-        std::string source = make_source(name, index);
+    for (::safecpp::range_int<0, __int128_t{std::size(names)} + 1> index; index < std::size(names);
+         ++index) {
+        const std::string& name = names[index.index()];
+        std::string source = make_source(name, index.to_u64());
         const auto parsed = nginx::parse({source.data(), static_cast<u32>(source.size())});
         REQUIRE(parsed);
         const auto& header = parsed.value().location.proxy_hide_header;
@@ -21687,18 +21815,30 @@ TEST(nginx_converter_issue270, explicit_root_timeout_is_emitted_on_all_proxy_for
                             : ForwardPreflightMode::EagerDirect);
             const auto bundle_id = function.preflight_forward_policy_bundle_id;
             REQUIRE(config.policy_bundle_id_is_valid(bundle_id));
-            CHECK_EQ(config.policy_bundles[bundle_id - 1].response_buffering, buffering);
-            CHECK_EQ(config.policy_bundles[bundle_id - 1].response_read_timeout_seconds,
+            CHECK_EQ(config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                         .response_buffering,
+                     buffering);
+            CHECK_EQ(config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                         .response_read_timeout_seconds,
                      directive[19] == '1' ? 1u : 63u);
             REQUIRE(config.response_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].response_policy_id));
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .response_policy_id));
             REQUIRE(config.failure_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].failure_policy_id));
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .failure_policy_id));
             REQUIRE(config.timeout_failure_policy_id_is_valid(
-                config.policy_bundles[bundle_id - 1].timeout_failure_policy_id));
-            const auto response_id = config.policy_bundles[bundle_id - 1].response_policy_id;
-            const auto failure_id = config.policy_bundles[bundle_id - 1].failure_policy_id;
-            const auto timeout_id = config.policy_bundles[bundle_id - 1].timeout_failure_policy_id;
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .timeout_failure_policy_id));
+            const auto response_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .response_policy_id;
+            const auto failure_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .failure_policy_id;
+            const auto timeout_id =
+                config.policy_bundles[::rut::test::checked_test_difference(bundle_id, 1)]
+                    .timeout_failure_policy_id;
             const bool suppress = i == 0;
             CHECK_EQ(
                 config.response_policies[test::checked_test_difference(response_id, 1u)].head_mode,
@@ -21711,8 +21851,8 @@ TEST(nginx_converter_issue270, explicit_root_timeout_is_emitted_on_all_proxy_for
                 suppress ? FailurePolicyHeadMode::SuppressBody : FailurePolicyHeadMode::Reject);
             test::add_test_count(i);
         }
-        for (u32 i = 0; i < config.policy_bundle_count; ++i)
-            CHECK_EQ(config.policy_bundles[i].response_read_timeout_seconds,
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config.policy_bundle_count; ++i)
+            CHECK_EQ(config.policy_bundles[i.index()].response_read_timeout_seconds,
                      directive[19] == '1' ? 1u : 63u);
         CHECK_EQ(count_text(output, "response_read_timeout: 60s,"), 0u);
     }
@@ -21868,10 +22008,10 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
                                        i32* observed_bundle_id = nullptr) {
             u32 forwards = 0u;
             const rir::Instruction* forward = nullptr;
-            for (u32 inst = 0u; inst < block.inst_count; inst++) {
-                if (block.insts[inst].op != rir::Opcode::RetForwardBundle) continue;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> inst; inst < block.inst_count; ++inst) {
+                if (block.insts[inst.index()].op != rir::Opcode::RetForwardBundle) continue;
                 test::add_test_count(forwards);
-                forward = &block.insts[inst];
+                forward = &block.insts[inst.index()];
             }
             REQUIRE_EQ(forwards, 1u);
             REQUIRE(forward != nullptr);
@@ -21901,8 +22041,10 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
             CHECK_EQ(response.head_mode,
                      head ? ResponsePolicyHeadMode::SuppressBody : ResponsePolicyHeadMode::Reject);
             REQUIRE_EQ(response.hide_header_count, 4u);
-            for (u32 header = 0; header < response.hide_header_count; header++)
-                REQUIRE(str_is_in_owned_pool(response.hide_headers[header],
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> header;
+                 header < response.hide_header_count;
+                 ++header)
+                REQUIRE(str_is_in_owned_pool(response.hide_headers[header.index()],
                                              config.response_policy_bytes,
                                              config.response_policy_bytes_used));
             CHECK(response.hide_headers[0].eq(lit_str("Date")));
@@ -21930,10 +22072,10 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
         REQUIRE_EQ(head.block_count, 3u);
         const auto& entry = head.blocks[0];
         const rir::Instruction* has_content_length = nullptr;
-        for (u32 inst = 0; inst < entry.inst_count; inst++) {
-            if (entry.insts[inst].op != rir::Opcode::ReqHasContentLength) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> inst; inst < entry.inst_count; ++inst) {
+            if (entry.insts[inst.index()].op != rir::Opcode::ReqHasContentLength) continue;
             REQUIRE(has_content_length == nullptr);
-            has_content_length = &entry.insts[inst];
+            has_content_length = &entry.insts[inst.index()];
         }
         REQUIRE(has_content_length != nullptr);
         const rir::Instruction* branch = entry.terminator();
@@ -21946,11 +22088,13 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
         const auto& true_block = head.blocks[branch->imm.block_targets[0].id];
         const auto& false_block = head.blocks[branch->imm.block_targets[1].id];
         u32 head_forwards = 0u;
-        for (u32 block = 0; block < head.block_count; block++)
-            for (u32 inst = 0; inst < head.blocks[block].inst_count; inst++)
-                test::add_test_count(
-                    head_forwards,
-                    head.blocks[block].insts[inst].op == rir::Opcode::RetForwardBundle);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> block; block < head.block_count; ++block)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> inst;
+                 inst < head.blocks[block.index()].inst_count;
+                 ++inst)
+                test::add_test_count(head_forwards,
+                                     head.blocks[block.index()].insts[inst.index()].op ==
+                                         rir::Opcode::RetForwardBundle);
         CHECK_EQ(head_forwards, 2u);
         i32 true_bundle = -1;
         i32 false_bundle = -1;
@@ -21976,12 +22120,15 @@ TEST(nginx_converter_issue270, custom_hide_header_and_timeout_lower_together) {
         REQUIRE(config.policy_bundle_count > 0u);
         u32 complete_content_length = 0u;
         u32 no_buffering = 0u;
-        for (u32 bundle_id = 0u; bundle_id < config.policy_bundle_count; bundle_id++) {
-            CHECK_EQ(config.policy_bundles[bundle_id].response_read_timeout_seconds, seconds);
-            if (config.policy_bundles[bundle_id].response_buffering ==
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> bundle_id;
+             bundle_id < config.policy_bundle_count;
+             ++bundle_id) {
+            CHECK_EQ(config.policy_bundles[bundle_id.index()].response_read_timeout_seconds,
+                     seconds);
+            if (config.policy_bundles[bundle_id.index()].response_buffering ==
                 ForwardResponseBufferingMode::CompleteContentLength)
                 test::add_test_count(complete_content_length);
-            if (config.policy_bundles[bundle_id].response_buffering ==
+            if (config.policy_bundles[bundle_id.index()].response_buffering ==
                 ForwardResponseBufferingMode::None)
                 test::add_test_count(no_buffering);
         }
@@ -22551,8 +22698,10 @@ TEST(nginx_converter_issue398, broader_numeric_ipv4_compositions_remain_fail_clo
         "server { listen 192.0.2.10:8080; location / { proxy_pass "
         "http://127.0.0.1:9000; proxy_read_timeout 1s; } }",
     };
-    for (u32 i = 0u; i < sizeof(unsupported_sources) / sizeof(unsupported_sources[0]); i++) {
-        const char* source = unsupported_sources[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(unsupported_sources) / sizeof(unsupported_sources[0]);
+         ++i) {
+        const char* source = unsupported_sources[i.index()];
         const auto parsed = nginx::parse({source, static_cast<u32>(strlen(source))});
         REQUIRE(parsed);
         const auto lowered = nginx::lower_to_rut(parsed.value());

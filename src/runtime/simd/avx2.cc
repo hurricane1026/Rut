@@ -25,7 +25,7 @@ namespace rut::simd {
                 buf[(idx + range_constant<3>()).index()] == '\n') {
                 return (idx + range_constant<4>()).value();
             }
-            mask &= ~(decltype(mask){1} << bit.value());
+            mask &= ~bit_mask_at<decltype(mask)>(bit);
         }
         advance_scan<32>(pos);
     }

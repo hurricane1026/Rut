@@ -55,8 +55,8 @@ struct RoleManifest {
     pid_t ppid = -1;
     pid_t pgid = -1;
     pid_t sid = -1;
-    uid_t uid = static_cast<uid_t>(-1);
-    gid_t gid = static_cast<gid_t>(-1);
+    uid_t uid = ~uid_t{0};
+    gid_t gid = ~gid_t{0};
     u64 netns = 0;
     u64 exe_dev = 0;
     u64 exe_ino = 0;

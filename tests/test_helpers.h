@@ -12,6 +12,7 @@
 #include "rut/runtime/access_log.h"
 #include "rut/runtime/callbacks_impl.h"
 #include "rut/runtime/connection.h"
+#include "safecpp/checked_index_range.h"
 #ifdef __APPLE__
 #include "rut/runtime/kqueue_event_loop.h"
 #else
@@ -101,11 +102,11 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
     void bind_h2(Connection& c, Http2Conn* h2) {
         unbind_h2(c);
         if (h2 == nullptr) return;
-        for (i64 i = 0; i < kMaxExternalH2; ++i) {
-            if (external_h2[i] == nullptr) {
-                test::add_test_count(external_h2_gen[i]);
-                external_h2[i] = h2;
-                c.h2.slot_handle = H2Handle{i, external_h2_gen[i]};
+        for (::safecpp::range_int<0, __int128_t{kMaxExternalH2} + 1> i; i < kMaxExternalH2; ++i) {
+            if (external_h2[i.index()] == nullptr) {
+                test::add_test_count(external_h2_gen[i.index()]);
+                external_h2[i.index()] = h2;
+                c.h2.slot_handle = H2Handle{i.value(), external_h2_gen[i.index()]};
                 return;
             }
         }
@@ -132,8 +133,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         external_conns_count = count > 0 ? count : 0;
         conn_generations.destroy();
         if (external_conns_count > 0 && conn_generations.init(external_conns_count).has_value()) {
-            for (i64 i = 0; i < external_conns_count; ++i) {
-                if (!conn_generations.acquire(i))
+            for (::safecpp::range_int<0> i; i < external_conns_count; ++i) {
+                if (!conn_generations.acquire(i.value()))
                     RUT_TRAP("SmallLoop::setup_external_conns failed to acquire generation");
             }
         }
@@ -254,15 +255,16 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         free_top = kMaxConns;
         external_conns = nullptr;
         external_conns_count = 0;
-        for (i64 i = 0; i < kMaxExternalH2; ++i) external_h2[i] = nullptr;
+        for (::safecpp::range_int<0, __int128_t{kMaxExternalH2} + 1> i; i < kMaxExternalH2; ++i)
+            external_h2[i.index()] = nullptr;
         conn_generations.destroy();
         if (!conn_generations.init(kMaxConns).has_value())
             RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
-        for (u32 i = 0; i < kMaxConns; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            conns[i.index()].reset();
+            conns[i.index()].id = i.to<unsigned>();
+            free_stack[i.index()] = i.to<unsigned>();
         }
         backend.init(0, -1);
     }
@@ -425,7 +427,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         }
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                metrics->on_request_inactive();
             }
             metrics->on_close();
         }
@@ -451,7 +453,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
                 // Write deterministic mock bytes before commit so data()-based
                 // tests see meaningful content (repeating 0x00..0xFF pattern).
                 u8* dst = buf.write_ptr();
-                for (u32 j = 0; j < n; j++) dst[j] = static_cast<u8>(j & 0xFF);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < n; ++j)
+                    dst[j.index()] = ::rut::test::checked_test_integer<u8>(j.to<unsigned>() & 0xFF);
                 buf.commit(n);
                 ev.result = static_cast<i32>(n);
             }
@@ -459,7 +462,7 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
         backend.inject(ev);
         IoEvent events[8];
         u32 n = backend.wait(events, 8);
-        for (u32 i = 0; i < n; i++) dispatch(events[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) dispatch(events[i.index()]);
     }
 
     void dispatch(const IoEvent& ev) {
@@ -533,8 +536,8 @@ struct SmallLoop : EventLoopCRTP<SmallLoop> {
 
     // Find connection by fd
     Connection* find_fd(i32 fd) {
-        for (u32 i = 0; i < kMaxConns; i++)
-            if (conns[i].fd == fd) return &conns[i];
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i)
+            if (conns[i.index()].fd == fd) return &conns[i.index()];
         return nullptr;
     }
 };
@@ -705,12 +708,9 @@ struct AsyncMockBackend {
                bool /*upstream_recv_armed*/ = false,
                bool /*upstream_send_armed*/ = false,
                bool /*has_upstream*/ = false) {
-        u32 n = 0;
-        if (op_count < kMaxOps) {
-            append_mock_entry(ops, op_count) = {MockOp::Cancel, fd, conn_id, nullptr, 0};
-            n++;
-        }
-        return n;
+        if (op_count >= kMaxOps) return 0;
+        append_mock_entry(ops, op_count) = {MockOp::Cancel, fd, conn_id, nullptr, 0};
+        return 1;
     }
 
     void cancel_accept() {}
@@ -724,9 +724,9 @@ struct AsyncMockBackend {
 
     u32 wait(IoEvent* events, u32 max, Connection* /*conns*/ = nullptr, u32 /*max_conns*/ = 0) {
         u32 n = pending_count < max ? pending_count : max;
-        for (u32 i = 0; i < n; i++) {
-            events[i] = {};
-            events[i] = pending[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+            events[i.index()] = {};
+            events[i.index()] = pending[i.index()];
         }
         if (pending_count > kMaxEvents) test::test_arithmetic_failure();
         IoEvent* destination = pending;
@@ -745,8 +745,8 @@ struct AsyncMockBackend {
 
     u32 count_ops(MockOp::Type type) const {
         u32 n = 0;
-        for (u32 i = 0; i < op_count; i++) {
-            if (ops[i].type == type) test::add_test_count(n);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < op_count; ++i) {
+            if (ops[i.index()].type == type) test::add_test_count(n);
         }
         return n;
     }
@@ -876,10 +876,10 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         if (!conn_generations.init(kMaxConns).has_value())
             RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
-        for (u32 i = 0; i < kMaxConns; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            conns[i.index()].reset();
+            conns[i.index()].id = i.to<unsigned>();
+            free_stack[i.index()] = i.to<unsigned>();
         }
         backend.init(0, -1);
     }
@@ -1000,7 +1000,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         c.upstream_fd = -1;
         if (metrics) {
             if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
+                metrics->on_request_inactive();
             }
             metrics->on_close();
         }
@@ -1010,9 +1010,9 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
     void reclaim_slot(u32 cid) {
         // Inline reclaim from dispatch: push to free_stack, remove from pending_free.
         append_mock_entry(free_stack, free_top) = cid;
-        for (u32 i = 0; i < pending_free_count; i++) {
-            if (pending_free[i] == cid) {
-                pending_free[i] = remove_mock_entry(pending_free, pending_free_count);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pending_free_count; ++i) {
+            if (pending_free[i.index()] == cid) {
+                pending_free[i.index()] = remove_mock_entry(pending_free, pending_free_count);
                 break;
             }
         }
@@ -1020,8 +1020,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
 
     void reclaim_pending() {
         u32 remaining = 0;
-        for (u32 i = 0; i < pending_free_count; i++) {
-            u32 cid = pending_free[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < pending_free_count; ++i) {
+            auto cid = pending_free[i.index()];
             if (conns[cid].pending_ops == 0) {
                 append_mock_entry(free_stack, free_top) = cid;
             } else {
@@ -1047,7 +1047,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             case IoEventType::HandlerTimer:
                 if (ev.conn_id < kMaxConns) {
                     auto& conn = conns[ev.conn_id];
-                    if (conn.pending_ops > 0) conn.pending_ops--;
+                    if (conn.pending_ops > 0) test::subtract_test_count(conn.pending_ops);
                     const bool matching_generation =
                         ev.result == static_cast<i32>(conn.yield_timer_gen);
                     const bool was_yield_armed = conn.yield_armed;
@@ -1097,7 +1097,7 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
                     auto& conn = conns[ev.conn_id];
                     // Async CQE accounting: decrement pending_ops on final CQE.
                     if (!ev.more) {
-                        if (conn.pending_ops > 0) conn.pending_ops--;
+                        if (conn.pending_ops > 0) test::subtract_test_count(conn.pending_ops);
                         if (ev.type == IoEventType::Recv) conn.recv_armed = false;
                         if (ev.type == IoEventType::Send) conn.send_armed = false;
                         if (ev.type == IoEventType::UpstreamSend) conn.upstream_send_armed = false;
@@ -1147,7 +1147,8 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
             } else {
                 if (n > avail) n = avail;
                 u8* dst = buf.write_ptr();
-                for (u32 j = 0; j < n; j++) dst[j] = static_cast<u8>(j & 0xFF);
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < n; ++j)
+                    dst[j.index()] = ::rut::test::checked_test_integer<u8>(j.to<unsigned>() & 0xFF);
                 buf.commit(n);
                 ev.result = static_cast<i32>(n);
             }
@@ -1155,12 +1156,12 @@ struct AsyncSmallLoop : EventLoopCRTP<AsyncSmallLoop> {
         backend.inject(ev);
         IoEvent events[8];
         u32 n = backend.wait(events, 8);
-        for (u32 i = 0; i < n; i++) dispatch(events[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) dispatch(events[i.index()]);
     }
 
     Connection* find_fd(i32 fd) {
-        for (u32 i = 0; i < kMaxConns; i++)
-            if (conns[i].fd == fd) return &conns[i];
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i)
+            if (conns[i.index()].fd == fd) return &conns[i.index()];
         return nullptr;
     }
 };
@@ -1252,10 +1253,10 @@ struct FailRecvAsyncSmallLoop : EventLoopCRTP<FailRecvAsyncSmallLoop> {
         if (!conn_generations.init(kMaxConns).has_value())
             RUT_TRAP("SmallLoop::setup failed to initialize conn_generations");
         timer.init();
-        for (u32 i = 0; i < kMaxConns; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            free_stack[i] = i;
+        for (::safecpp::range_int<0, __int128_t{kMaxConns} + 1> i; i < kMaxConns; ++i) {
+            conns[i.index()].reset();
+            conns[i.index()].id = i.to<unsigned>();
+            free_stack[i.index()] = i.to<unsigned>();
         }
         backend.init(0, -1);
     }
@@ -1396,7 +1397,7 @@ inline bool init_iouring_loop_with_retry(Loop& loop,
                                          u32 connection_capacity = kDefaultConnectionCapacity) {
     Error failure{};
     bool failed = false;
-    for (u32 attempt = 0; attempt < 40; attempt++) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<40>::constant<40>()) {
         auto result = [&] {
             if constexpr (requires { loop.init(0, -1, 0, connection_capacity); })
                 return loop.init(0, -1, 0, connection_capacity);
@@ -1640,7 +1641,8 @@ struct LoopThread {
                                      lp->conns,
                                      RealLoop::kMaxConns,
                                      lp->has_ready_jit_handlers() ? 0u : ~u32{0});
-            for (u32 i = 0; i < n; i++) lp->dispatch(events[i]);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
+                lp->dispatch(events[i.index()]);
             if (deadline != 0) {
                 if (mono_ms() >= deadline) break;
             } else {
@@ -1707,7 +1709,9 @@ template <typename Loop>
 static void inject_upstream_response(Loop& loop, Connection& conn) {
     conn.upstream_recv_buf.reset();
     u8* dst = conn.upstream_recv_buf.write_ptr();
-    for (u32 j = 0; j < kMockHttpResponseLen; j++) dst[j] = static_cast<u8>(kMockHttpResponse[j]);
+    for (::safecpp::range_int<0, __int128_t{kMockHttpResponseLen} + 1> j; j < kMockHttpResponseLen;
+         ++j)
+        dst[j.index()] = ::rut::byte_value(kMockHttpResponse[j.index()]);
     conn.upstream_recv_buf.commit(kMockHttpResponseLen);
     IoEvent ev =
         make_ev(conn.id, IoEventType::UpstreamRecv, static_cast<i32>(kMockHttpResponseLen));
@@ -1716,7 +1720,7 @@ static void inject_upstream_response(Loop& loop, Connection& conn) {
     loop.backend.inject(ev);
     IoEvent events[8];
     u32 n = loop.backend.wait(events, 8);
-    for (u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
 }
 
 #define HTTP_REQ "GET / HTTP/1.1\r\nHost: x\r\n\r\n"

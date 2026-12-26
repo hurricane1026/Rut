@@ -12,6 +12,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/hpack.h"
 #include "rut/runtime/http2_frame.h"
+#include "safecpp/checked_index_range.h"
 
 extern "C" {
 #include <nghttp2/nghttp2.h>  // NGHTTP2_STATICLIB comes from the nghttp2_ref target
@@ -53,8 +54,9 @@ constexpr i64 kRespHeaderCount = sizeof(kRespHeaders) / sizeof(kRespHeaders[0]);
 
 constexpr i64 header_bytes(const hpack::Header* hs, i64 n) {
     i64 t = 0;
-    for (i64 i = 0; i < n; i++) {
-        if (!try_add_to(&t, hs[i].name.len.value()) || !try_add_to(&t, hs[i].value.len.value()))
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!try_add_to(&t, hs[i.index()].name.len.value()) ||
+            !try_add_to(&t, hs[i.index()].value.len.value()))
             RUT_TRAP("HPACK fixture exceeds header byte count");
     }
     return t;
@@ -82,9 +84,9 @@ int main() {
     // Encode the request header block once (this is what a peer sends us).
     static u8 req_block[kReqCapacity];
     i64 req_block_len = 0;
-    for (i64 i = 0; i < kReqHeaderCount; i++) {
+    for (::safecpp::range_int<0, __int128_t{kReqHeaderCount} + 1> i; i < kReqHeaderCount; ++i) {
         const i64 n = hpack::encode_header(
-            req_block + req_block_len, kReqHeaders[i].name, kReqHeaders[i].value);
+            req_block + req_block_len, kReqHeaders[i.index()].name, kReqHeaders[i.index()].value);
         if (n < 0 || !try_add_to(&req_block_len, n) || req_block_len > kReqCapacity) return 1;
     }
 
@@ -216,19 +218,23 @@ int main() {
         hpack::Encoder preflight;
         preflight.init(4096);
         u8 preflight_out[kRespCapacity];
-        for (i64 i = 0; i < kRespHeaderCount; i++) {
-            if (hpack::encode_header(preflight_out, kRespHeaders[i].name, kRespHeaders[i].value) <
-                    0 ||
-                preflight.encode(preflight_out, kRespHeaders[i].name, kRespHeaders[i].value) < 0)
+        for (::safecpp::range_int<0, __int128_t{kRespHeaderCount} + 1> i; i < kRespHeaderCount;
+             ++i) {
+            if (hpack::encode_header(preflight_out,
+                                     kRespHeaders[i.index()].name,
+                                     kRespHeaders[i.index()].value) < 0 ||
+                preflight.encode(
+                    preflight_out, kRespHeaders[i.index()].name, kRespHeaders[i.index()].value) < 0)
                 return 1;
         }
         // Stateless encoder (re-encodes every literal each call).
         b.run("rut encode_header (stateless)", [&] {
             u8 out[kRespCapacity];
             i64 o = 0;
-            for (i64 i = 0; i < kRespHeaderCount; i++) {
-                const i64 wrote =
-                    hpack::encode_header(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+            for (::safecpp::range_int<0, __int128_t{kRespHeaderCount} + 1> i; i < kRespHeaderCount;
+                 ++i) {
+                const i64 wrote = hpack::encode_header(
+                    out + o, kRespHeaders[i.index()].name, kRespHeaders[i.index()].value);
                 if (wrote < 0 || !try_add_to(&o, wrote) || o > kRespCapacity)
                     RUT_TRAP("HPACK benchmark response exceeds output capacity");
             }
@@ -244,8 +250,10 @@ int main() {
         b.run("rut Encoder (indexing)", [&] {
             u8 out[kRespCapacity];
             i64 o = 0;
-            for (i64 i = 0; i < kRespHeaderCount; i++) {
-                const i64 wrote = renc.encode(out + o, kRespHeaders[i].name, kRespHeaders[i].value);
+            for (::safecpp::range_int<0, __int128_t{kRespHeaderCount} + 1> i; i < kRespHeaderCount;
+                 ++i) {
+                const i64 wrote = renc.encode(
+                    out + o, kRespHeaders[i.index()].name, kRespHeaders[i.index()].value);
                 if (wrote < 0 || !try_add_to(&o, wrote) || o > kRespCapacity)
                     RUT_TRAP("HPACK benchmark response exceeds output capacity");
             }
@@ -255,12 +263,15 @@ int main() {
 
         // nghttp2 deflate baseline (reused deflater → indexes in steady state).
         nghttp2_nv nva[kRespHeaderCount];
-        for (i64 i = 0; i < kRespHeaderCount; i++) {
-            nva[i].name = const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i].name.ptr));
-            nva[i].value = const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i].value.ptr));
-            nva[i].namelen = kRespHeaders[i].name.len.value();
-            nva[i].valuelen = kRespHeaders[i].value.len.value();
-            nva[i].flags = NGHTTP2_NV_FLAG_NONE;
+        for (::safecpp::range_int<0, __int128_t{kRespHeaderCount} + 1> i; i < kRespHeaderCount;
+             ++i) {
+            nva[i.index()].name =
+                const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i.index()].name.ptr));
+            nva[i.index()].value =
+                const_cast<u8*>(reinterpret_cast<const u8*>(kRespHeaders[i.index()].value.ptr));
+            nva[i.index()].namelen = kRespHeaders[i.index()].name.len.value();
+            nva[i.index()].valuelen = kRespHeaders[i.index()].value.len.value();
+            nva[i.index()].flags = NGHTTP2_NV_FLAG_NONE;
         }
         nghttp2_hd_deflater* def = nullptr;
         nghttp2_hd_deflate_new(&def, 4096);

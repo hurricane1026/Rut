@@ -509,9 +509,11 @@ public:
     [[nodiscard]] static bool try_add_response_read_positive_bytes(i64 current,
                                                                    i32 positive,
                                                                    i64* next) {
-        if (next == nullptr || current < 0 || positive <= 0 || positive > INT64_MAX - current)
+        i64 total;
+        if (next == nullptr || current < 0 || positive <= 0 ||
+            add_overflow(current, positive, &total))
             return false;
-        *next = current + positive;
+        *next = total;
         return true;
     }
 
@@ -673,10 +675,10 @@ private:
         // conns[] is mapped but neither constructed nor reset (lazy pages);
         // alloc_conn_impl constructs and resets a slot on first hand-out. Seed
         // the stack so pops ascend.
-        for (u32 i = 0; i < capacity; i++) {
-            free_stack[i] = checked_connection_slot(
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+            free_stack.data()[i.index()] = checked_connection_slot(
                 (range_int{capacity} - range_int{i} - range_constant<1>()).value(), capacity);
-            pending_free[i] = range_constant<0>();
+            pending_free.data()[i.index()] = range_constant<0>();
         }
         free_top = capacity;
         handler_retired_count = {};
@@ -890,7 +892,7 @@ public:
                 const i64 delay_ms = this->background_timer_wait_ms(10);
                 range_int<0, __int128_t{UINT32_MAX} + 1> bounded_delay;
                 if (bounded_delay.try_set(delay_ms)) {
-                    struct timespec pause = {0, bounded_delay.template to<long>() * 1'000'000};
+                    struct timespec pause = {0, bounded_delay.scaled_by<1'000'000>().to<long>()};
                     while (clock_nanosleep(CLOCK_MONOTONIC, 0, &pause, &pause) == EINTR) {
                     }
                 }
@@ -944,8 +946,8 @@ public:
     // infer that an armed poll is gone merely because submission was refused.
     void retry_response_splice_cancels() {
         if (relay_cancel_retry_count == 0) return;
-        for (u32 i = 0; i < slots_initialized; ++i) {
-            Connection& c = conns[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
+            Connection& c = conns.data()[i.index()];
             RelayOwner& r = c.relay_owner;
             if (!r.close_pending || !r.active()) continue;
             if (r.read_cancel_retry && r.read_armed && !r.read_cancel_owned) {
@@ -1038,8 +1040,9 @@ public:
         backend.require_no_reader();
         this->dynamic_timers.clear();
         this->discard_ready_jit_handlers();
-        for (u32 i = 0; i < slots_initialized; ++i) {
-            if (conns[i].is_health_probe && conns[i].upstream_fd >= 0) free_health_probe(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
+            if (conns.data()[i.index()].is_health_probe && conns.data()[i.index()].upstream_fd >= 0)
+                free_health_probe(conns.data()[i.index()]);
         }
         close_deferred_idle_return_fds();
         reclaim_pending();
@@ -1048,18 +1051,20 @@ public:
             idle_trim_pidfd = -1;
         }
         backend.shutdown();
-        for (u32 i = 0; i < slots_initialized; ++i) release_health_probe_guard(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i)
+            release_health_probe_guard(conns.data()[i.index()]);
         // No further CQE can retire relay polls after the backend has stopped.
         // Close every connection-owned pipe explicitly before destroying the
         // mmap-backed slots; integer pipe descriptors are not owned by reset().
-        for (u32 i = 0; i < slots_initialized; ++i) close_response_splice_pipe(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i)
+            close_response_splice_pipe(conns.data()[i.index()]);
         relay_cancel_retry_count = 0;
         // No CQE can arrive after the backend is stopped.  Release any
         // deferred config epochs now so shutdown does not leave a shard pinned
         // forever when the kernel never returned a cancelled Send.
-        for (i64 i = 0; i < range_int{pending_free_count}.value(); i++) {
+        for (::safecpp::range_int<0> i; i < range_int{pending_free_count}.value(); ++i) {
             ConnectionSlotIndex index;
-            if (!index.try_set(i)) RUT_TRAP("pending connection index outside capacity");
+            if (!index.try_set(i.value())) RUT_TRAP("pending connection index outside capacity");
             release_deferred_epoch(
                 conns[pending_free[index.template to<decltype(pending_free_count)>()]
                           .template to<decltype(Connection::id)>()]);
@@ -1286,12 +1291,10 @@ private:
                 if (c.http1_prebuilt_deadline_config.pinned() &&
                     c.http1_prebuilt_deadline_config.config_ptr()->policy_bundle_id_is_valid(
                         c.http1_prebuilt_deadline_bundle_id)) {
-                    copied_buffering =
-                        c.http1_prebuilt_deadline_config.config_ptr()
-                            ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                 .template to<i64>() -
-                                             1]
-                            .response_buffering;
+                    copied_buffering = c.http1_prebuilt_deadline_config.config_ptr()
+                                           ->policy_bundles[::rut::one_based_index(
+                                               c.http1_prebuilt_deadline_bundle_id)]
+                                           .response_buffering;
                 }
                 if (!http1_pipeline_request_generation_prebuilt_is_stable(
                         c,
@@ -1346,8 +1349,7 @@ private:
             return false;
         const auto& bundle =
             c.request_config.config_ptr()
-                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
-                                 1];
+                ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)];
         const bool bodyless_get_retained_policy =
             c.http1_prebuilt_deadline_profile ==
                 ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1386,13 +1388,12 @@ private:
             return false;
         const auto& response =
             c.request_config.config_ptr()
-                ->response_policies[range_int{c.response_policy_id}.template to<i64>() - 1];
-        const auto& failure =
-            c.request_config.config_ptr()
-                ->failure_policies[range_int{c.failure_policy_id}.template to<i64>() - 1];
+                ->response_policies[::rut::one_based_index(c.response_policy_id)];
+        const auto& failure = c.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(c.failure_policy_id)];
         const auto& timeout =
             c.request_config.config_ptr()
-                ->failure_policies[range_int{c.timeout_failure_policy_id}.template to<i64>() - 1];
+                ->failure_policies[::rut::one_based_index(c.timeout_failure_policy_id)];
         if (c.http1_prebuilt_response_layout == Http1PrebuiltResponseLayout::HeaderOnlyHead) {
             if (!response_read_deadline_profile_suppresses_head(
                     c.http1_prebuilt_deadline_profile) ||
@@ -1795,8 +1796,8 @@ private:
                 // boundary, while any retry snapshot/pipeline stash remains in
                 // send_buf until both rendezvous owners drain. A live Send has
                 // not reached that callback and belongs to RetrySendBuf instead.
-                const i64 stored = range_int{c.retry_req_send_len}.template to<i64>() +
-                                   range_int{c.pipeline_stash_len}.template to<i64>();
+                const i64 stored =
+                    (range_int{c.retry_req_send_len} + range_int{c.pipeline_stash_len}).value();
                 const bool materialized_get =
                     c.http1_prebuilt_deadline_profile ==
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
@@ -1815,9 +1816,8 @@ private:
                                 c.http1_prebuilt_deadline_config.config_ptr()
                                     ->policy_bundle_id_is_valid(c.http1_prebuilt_deadline_bundle_id)
                             ? c.http1_prebuilt_deadline_config.config_ptr()
-                                  ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                       .template to<i64>() -
-                                                   1]
+                                  ->policy_bundles[::rut::one_based_index(
+                                      c.http1_prebuilt_deadline_bundle_id)]
                                   .response_buffering
                             : ForwardResponseBufferingMode::None,
                         c.http1_prebuilt_deadline_bundle_id,
@@ -1838,10 +1838,8 @@ private:
                                          ->policy_bundle_id_is_valid(
                                              c.http1_prebuilt_deadline_bundle_id)
                                  ? c.http1_prebuilt_deadline_config.config_ptr()
-                                       ->policy_bundles[range_int{
-                                                            c.http1_prebuilt_deadline_bundle_id}
-                                                            .template to<i64>() -
-                                                        1]
+                                       ->policy_bundles[::rut::one_based_index(
+                                           c.http1_prebuilt_deadline_bundle_id)]
                                        .response_buffering
                                  : ForwardResponseBufferingMode::None,
                              c.http1_prebuilt_deadline_bundle_id,
@@ -2177,8 +2175,7 @@ public:
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner =
-            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == deadline_generation && owner.profile == profile &&
                owner.method == method && owner.upstream_episode == upstream_episode &&
@@ -2200,8 +2197,7 @@ public:
             return false;
         const u16 owner_index = response_read_batch_event_owner[response_read_batch_event_index];
         if (owner_index == 0 || owner_index > response_read_batch_owner_count) return false;
-        const auto& owner =
-            response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
         return owner.valid && owner.conn_id == c.id &&
                owner.deadline_generation == c.response_read_deadline_generation &&
                owner.profile == c.response_read_deadline_profile &&
@@ -2230,8 +2226,7 @@ public:
             return false;
         const auto& bundle =
             c.request_config.config_ptr()
-                ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() -
-                                 1];
+                ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)];
         const u8 expected_wait =
             kHttp1WaitHeaderSend |
             (c.upstream_retirement_active ? kHttp1WaitUpstreamRetirement : u8{});
@@ -2344,8 +2339,7 @@ public:
                  c,
                  c.http1_prebuilt_deadline_upload,
                  c.http1_prebuilt_deadline_config.config_ptr()
-                     ->policy_bundles
-                         [range_int{c.http1_prebuilt_deadline_bundle_id}.template to<i64>() - 1]
+                     ->policy_bundles[::rut::one_based_index(c.http1_prebuilt_deadline_bundle_id)]
                      .response_buffering,
                  c.http1_prebuilt_deadline_profile));
         const bool tls_read_timeout = c.tls_active && prebuilt_http11_tls_read_timeout_is_stable(c);
@@ -2921,8 +2915,10 @@ public:
     // the shard through the existing explicit fatal path.
     void retry_strict_upstream_retirement_cancels() {
         if (upstream_retirement_retry_count == 0) return;
-        for (u32 id = 0; id < slots_initialized && upstream_retirement_retry_count != 0; id++) {
-            Connection& c = conns[id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> id;
+             id < slots_initialized && upstream_retirement_retry_count != 0;
+             ++id) {
+            Connection& c = conns.data()[id.index()];
             if (!c.upstream_retirement_cancel_retry) continue;
             if (!c.upstream_retirement_active ||
                 (c.upstream_retirement_cancel_owned & c.upstream_retirement_cancel_retry) != 0 ||
@@ -3101,8 +3097,8 @@ public:
     void resume_deferred_http1_boundaries() {
         if (!http1_boundary_ready_pending) return;
         http1_boundary_ready_pending = false;
-        for (u32 id = 0; id < slots_initialized; id++) {
-            Connection& c = conns[id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> id; id < slots_initialized; ++id) {
+            Connection& c = conns.data()[id.index()];
             if (!c.http1_boundary_ready) continue;
 
             c.http1_boundary_ready = false;
@@ -3148,9 +3144,8 @@ public:
                          c,
                          c.http1_prebuilt_deadline_upload,
                          c.http1_prebuilt_deadline_config.config_ptr()
-                             ->policy_bundles[range_int{c.http1_prebuilt_deadline_bundle_id}
-                                                  .template to<i64>() -
-                                              1]
+                             ->policy_bundles[::rut::one_based_index(
+                                 c.http1_prebuilt_deadline_bundle_id)]
                              .response_buffering,
                          c.http1_prebuilt_deadline_profile));
                 if (!valid || (!explicit_close && !normalize_prebuilt_http1_request_buffer(c))) {
@@ -3427,8 +3422,8 @@ public:
     }
 
     bool response_read_batch_reuse_pinned(u32 cid) const {
-        for (u32 i = 0; i < response_read_batch_pin_count; ++i) {
-            if (response_read_batch_pins[i] == cid) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_read_batch_pin_count; ++i) {
+            if (response_read_batch_pins[i.index()] == cid) return true;
         }
         return false;
     }
@@ -3594,10 +3589,10 @@ public:
         if (n > connection_capacity) n = connection_capacity;
         if (n <= slots_initialized) return;
         conns.construct_to(n);
-        for (u32 i = slots_initialized; i < n; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            conns[i].shard_id = bounded_remainder<256>(shard_id).to<u8>();
+        for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(slots_initialized); i < n; ++i) {
+            conns.data()[i.index()].reset();
+            conns.data()[i.index()].id = i.to<unsigned>();
+            conns.data()[i.index()].shard_id = bounded_remainder<256>(shard_id).to<u8>();
         }
         slots_initialized = n;
     }
@@ -3809,7 +3804,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         if ((word & bit) != 0) return;
         const auto capacity = checked_connection_count(connection_capacity, connection_capacity);
         const auto next = advance_connection_count(
@@ -3823,7 +3818,7 @@ public:
         const auto slot = range_int{cid};
         const auto word_index = slot.template divided_by<64>();
         u64& word = recv_rearm_words[word_index.template to<decltype(recv_rearm_words.size())>()];
-        const u64 bit = u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+        const u64 bit = bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         if ((word & bit) == 0) return;
         range_int<1, __int128_t{kMaxConnectionCapacity} + 1> count;
         if (!count.try_set(recv_rearm_count)) RUT_TRAP("invalid deferred receive count");
@@ -3858,8 +3853,8 @@ public:
         for (const auto n : scan) {
             if (recv_rearm_count == 0 || budget == 0) break;
             u32 w = 0;
-            const i64 word_index = (range_int{start} + n).value() % divisor.value();
-            if (!range_int{word_index}.to(&w)) return;
+            const auto word_index = bounded_remainder((range_int{start} + n).to_u64(), divisor);
+            if (!word_index.to(&w)) return;
             u64 bits = recv_rearm_words[w];
             u64 retained = 0;
             while (bits != 0) {
@@ -3872,7 +3867,7 @@ public:
                 if (!lane.try_set(__builtin_ctzll(bits)) ||
                     !(range_int{w}.template scaled_by<64>() + lane).to(&cid))
                     return;
-                const u64 bit = u64{1} << (cid & 63u);
+                const u64 bit = bit_mask_at<u64>(lane);
                 bits &= ~bit;
                 if (cid >= slots_initialized) {
                     clear_deferred_recv(cid);
@@ -3898,8 +3893,9 @@ public:
                 clear_deferred_recv(cid);
             }
             recv_rearm_words[w] |= retained;
-            const i64 next_word = (range_int{w} + range_constant<1>()).value() % divisor.value();
-            if (!range_int{next_word}.to(&recv_rearm_cursor)) return;
+            const auto next_word =
+                bounded_remainder((range_int{w} + range_constant<1>()).to_u64(), divisor);
+            if (!next_word.to(&recv_rearm_cursor)) return;
         }
     }
 
@@ -3966,8 +3962,7 @@ public:
     bool tls_ciphertext_send_is_current(const Connection& c) const {
         if (!tls_ciphertext_send_raw_state_matches(c)) return false;
         const auto& send = backend.send_state.progress(c.id);
-        return range_int{send.offset}.template to<i64>() +
-                   range_int{send.remaining}.template to<i64>() ==
+        return (range_int{send.offset} + range_int{send.remaining}).value() ==
                range_int{c.tls_out_inflight_len}.template to<i64>();
     }
 
@@ -4519,9 +4514,9 @@ public:
     void defer_response_splice_read(Connection& c) {
         RelayOwner& r = c.relay_owner;
         r.phase = RelayPhase::Reading;
-        for (u32 i = 0; i < deferred_relay_read_count; i++) {
-            if (deferred_relay_read_ids[i] == c.id &&
-                deferred_relay_read_episodes[i] == r.upstream_episode)
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < deferred_relay_read_count; ++i) {
+            if (deferred_relay_read_ids[i.index()] == c.id &&
+                deferred_relay_read_episodes[i.index()] == r.upstream_episode)
                 return;
         }
         if (deferred_relay_read_count < kDeferredRelayReadLimit) {
@@ -4576,7 +4571,9 @@ public:
         // work has been observed pending during this relay flush, not its
         // true kernel age. Reset the observation whenever the CQ is quiet.
         u64 ordinary_since_ns = has_ordinary_cq_work() ? monotonic_ns() : 0;
-        for (u32 i = 0; i < kCount && deferred_relay_read_count != 0; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+             i < kCount && deferred_relay_read_count != 0;
+             ++i) {
             // Reserve a read and write. Unprocessed entries retain FIFO order
             // into the next turn; a completed segment rejoins at the tail.
             if (relay_budget_calls < 2 || range_int{relay_budget_bytes}.template to<i64>() <
@@ -4606,11 +4603,13 @@ public:
                 RUT_TRAP("invalid deferred relay count");
             deferred_relay_read_count =
                 (queued - range_constant<1>()).to<decltype(deferred_relay_read_count)>();
-            for (u32 j = 0; j < deferred_relay_read_count; ++j) {
-                deferred_relay_read_ids[j] =
-                    deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
-                deferred_relay_read_episodes[j] =
-                    deferred_relay_read_episodes[range_int{j}.template to<i64>() + 1];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < deferred_relay_read_count; ++j) {
+                deferred_relay_read_ids[j.index()] =
+                    deferred_relay_read_ids[(range_int{j.to<unsigned>()} + range_constant<1>())
+                                                .index()];
+                deferred_relay_read_episodes[j.index()] =
+                    deferred_relay_read_episodes[(range_int{j.to<unsigned>()} + range_constant<1>())
+                                                     .index()];
             }
             if (kId >= slots_initialized) continue;
             Connection& c = conns[kId];
@@ -4665,8 +4664,8 @@ public:
     }
 
     void clear_deferred_relay_read(u32 id) {
-        for (u32 i = 0; i < deferred_relay_read_count;) {
-            if (deferred_relay_read_ids[i] != id) {
+        for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < deferred_relay_read_count;) {
+            if (deferred_relay_read_ids[i.index()] != id) {
                 ++i;
                 continue;
             }
@@ -4675,11 +4674,13 @@ public:
                 RUT_TRAP("invalid deferred relay count");
             deferred_relay_read_count =
                 (queued - range_constant<1>()).to<decltype(deferred_relay_read_count)>();
-            for (u32 j = i; j < deferred_relay_read_count; ++j) {
-                deferred_relay_read_ids[j] =
-                    deferred_relay_read_ids[range_int{j}.template to<i64>() + 1];
-                deferred_relay_read_episodes[j] =
-                    deferred_relay_read_episodes[range_int{j}.template to<i64>() + 1];
+            for (auto j = ::rut::checked_loop_start<UINT32_MAX + 1LL>(i.to<unsigned>());
+                 j < deferred_relay_read_count;
+                 ++j) {
+                deferred_relay_read_ids[j.index()] =
+                    deferred_relay_read_ids[(range_int{j} + range_constant<1>()).index()];
+                deferred_relay_read_episodes[j.index()] =
+                    deferred_relay_read_episodes[(range_int{j} + range_constant<1>()).index()];
             }
         }
     }
@@ -5213,7 +5214,7 @@ public:
             c.response_read_deadline_progress_bytes != 0 || cfg == nullptr ||
             !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = cfg->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5576,7 +5577,7 @@ public:
             !valid_upstream_episode(c.upstream_episode) || c.upstream_episode_quarantined ||
             cfg == nullptr || !cfg->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = cfg->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = cfg->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != c.response_read_deadline_seconds ||
             bundle.response_policy_id != c.response_policy_id ||
@@ -5647,19 +5648,22 @@ public:
 
     u16 find_response_read_batch_owner(u32 cid) const {
         if (!response_read_batch_owner_index_active) {
-            for (u32 i = 0; i < response_read_batch_owner_count; ++i)
-                if (response_read_batch_owners[i].conn_id == cid) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_read_batch_owner_count;
+                 ++i)
+                if (response_read_batch_owners[i.index()].conn_id == cid) {
                     u16 index = 0;
-                    return (range_int{i} + range_int<1, 2>{}).to(&index) ? index : 0;
+                    return (range_int{i.to<unsigned>()} + range_int<1, 2>{}).to(&index) ? index : 0;
                 }
             return 0;
         }
         const auto hash = (ModularBits{cid} * ModularBits{2654435761u}).bits();
         u32 slot = hash & kResponseReadOwnerIndexMask;
-        for (u32 probes = 0; probes < kResponseReadOwnerIndexSize; ++probes) {
+        for (::safecpp::range_int<0, __int128_t{kResponseReadOwnerIndexSize} + 1> probes;
+             probes < kResponseReadOwnerIndexSize;
+             ++probes) {
             const u16 index = response_read_batch_owner_index[slot];
             if (index == 0) return 0;
-            if (response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id == cid)
+            if (response_read_batch_owners[::rut::one_based_index(index)].conn_id == cid)
                 return index;
             slot = wrap_seq<RingSeqTag>(slot).next().raw() & kResponseReadOwnerIndexMask;
         }
@@ -5674,8 +5678,7 @@ public:
         response_read_batch_owner_count = next.to<decltype(response_read_batch_owner_count)>();
         const u16 index = next.to<u16>();
         if (response_read_batch_owner_index_active) {
-            const u32 cid =
-                response_read_batch_owners[range_int{index}.template to<i64>() - 1].conn_id;
+            const auto cid = position.at(response_read_batch_owners).conn_id;
             const auto hash = (ModularBits{cid} * ModularBits{2654435761u}).bits();
             u32 slot = hash & kResponseReadOwnerIndexMask;
             while (response_read_batch_owner_index[slot] != 0)
@@ -5711,7 +5714,7 @@ public:
 
     u16 find_or_add_precise_timer_batch_owner(u32 cid) {
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
             const Connection& c = conns[cid];
             if (!c.response_read_timer_owner_is_valid()) {
                 owner.valid = false;
@@ -5767,7 +5770,7 @@ public:
     u16 find_or_add_bounded_terminal_custody_owner(u32 cid) {
         if (cid >= slots_initialized) return 0;
         if (const u16 index = find_response_read_batch_owner(cid)) {
-            auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
             if (!owner.bounded_terminal_custody) {
                 const Connection& c = conns[cid];
                 owner.bounded_terminal_custody = true;
@@ -5854,14 +5857,15 @@ public:
             return false;
         const auto index = response_read_batch_event_owner[response_read_batch_event_index];
         if (!index || index > response_read_batch_owner_count) return false;
-        const auto& owner = response_read_batch_owners[range_int{index}.template to<i64>() - 1];
+        const auto& owner = response_read_batch_owners[::rut::one_based_index(index)];
         return owner.valid && owner.clean_eof && owner.conn_id == conn.id &&
                owner.upstream_episode == ev.upstream_episode;
     }
 
     void prepare_bounded_terminal_timer_eof_pairs(const IoEvent* events, u32 count) {
-        for (u32 recv_index = 0; recv_index < count; ++recv_index) {
-            const IoEvent& recv = events[recv_index];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> recv_index; recv_index < count;
+             ++recv_index) {
+            const IoEvent& recv = events[recv_index.index()];
             if (recv.type != IoEventType::UpstreamRecv || recv.result != 0 || recv.more ||
                 recv.aux != 0 || recv.copy_witness != IoEventCopyWitness::None ||
                 recv.conn_id >= slots_initialized)
@@ -5893,15 +5897,18 @@ public:
 
             u32 timer_index = count;
             bool duplicate = false;
-            for (u32 i = 0; i < count; ++i) {
-                if (events[i].conn_id != recv.conn_id || !matches_recv_flight(c, events[i]))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+                if (events[i.index()].conn_id != recv.conn_id ||
+                    !matches_recv_flight(c, events[i.index()]))
                     continue;
-                if (i != recv_index && events[i].type == IoEventType::UpstreamRecv &&
-                    events[i].upstream_episode == recv.upstream_episode && events[i].result <= 0)
+                if (i != recv_index.to<unsigned>() &&
+                    events[i.index()].type == IoEventType::UpstreamRecv &&
+                    events[i.index()].upstream_episode == recv.upstream_episode &&
+                    events[i.index()].result <= 0)
                     duplicate = true;
-                if (events[i].type == IoEventType::ResponseReadTimer) {
+                if (events[i.index()].type == IoEventType::ResponseReadTimer) {
                     if (timer_index != count) duplicate = true;
-                    timer_index = i;
+                    timer_index = i.to<unsigned>();
                 }
             }
             if (duplicate || timer_index == count) continue;
@@ -5940,7 +5947,7 @@ public:
                 valid_upstream_episode(c.upstream_episode) &&
                 owner.bounded_terminal_buffer_begin == c.buffered_response_len();
             const u16 owner_index = publish_response_read_batch_owner();
-            response_read_batch_event_owner[recv_index] = owner_index;
+            response_read_batch_event_owner[recv_index.index()] = owner_index;
             response_read_batch_event_owner[timer_index] = owner_index;
         }
     }
@@ -5955,19 +5962,20 @@ public:
         response_read_batch_event_count = count;
         response_read_batch_event_index = 0;
         response_read_batch_pin_count = 0;
-        for (u32 i = 0; i < count; ++i) response_read_batch_event_owner[i] = 0;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            response_read_batch_event_owner[i.index()] = 0;
         prepare_bounded_terminal_timer_eof_pairs(events, count);
 
         // Discover only owners touched by this bounded wait batch.  A timer-only
         // owner remains on the ordinary expiry path; a response or downstream
         // terminal creates an entry without retaining a Connection pointer.
-        for (u32 i = 0; i < count; ++i) {
-            if (response_read_batch_event_owner[i] != 0) continue;
-            const IoEvent& ev = events[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (response_read_batch_event_owner[i.index()] != 0) continue;
+            const IoEvent& ev = events[i.index()];
             if (ev.conn_id >= slots_initialized) continue;
             const Connection& c = conns[ev.conn_id];
             if (!matches_recv_flight(c, ev)) {
-                response_read_batch_event_owner[i] = 0xffffu;
+                response_read_batch_event_owner[i.index()] = 0xffffu;
                 continue;
             }
             const bool current_upstream =
@@ -5980,7 +5988,7 @@ public:
                 bounded_terminal_pending &&
                 (ev.type == IoEventType::UpstreamRecv || ev.aux == kPauseCancelAux);
             if (bounded_terminal_custody) {
-                response_read_batch_event_owner[i] =
+                response_read_batch_event_owner[i.index()] =
                     find_or_add_bounded_terminal_custody_owner(ev.conn_id);
                 continue;
             }
@@ -5990,16 +5998,16 @@ public:
                 find_or_add_precise_timer_batch_owner(ev.conn_id);
         }
 
-        for (u32 i = 0; i < count; ++i) {
-            const IoEvent& ev = events[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            const IoEvent& ev = events[i.index()];
             if (ev.conn_id >= slots_initialized) continue;
-            if (response_read_batch_event_owner[i] == 0xffffu) continue;
+            if (response_read_batch_event_owner[i.index()] == 0xffffu) continue;
             const u16 owner_index = find_response_read_batch_owner(ev.conn_id);
             if (owner_index == 0) continue;
-            auto& owner = response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+            auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
             if (owner.bounded_terminal_prospective) continue;
             if (owner.bounded_terminal_custody && ev.type != IoEventType::ResponseReadTimer) {
-                response_read_batch_event_owner[i] = owner_index;
+                response_read_batch_event_owner[i.index()] = owner_index;
                 const Connection& c = conns[ev.conn_id];
                 if (!owner.valid || !c.response_read_deadline_post_commit_terminal_pending ||
                     ev.upstream_episode != owner.upstream_episode ||
@@ -6074,15 +6082,15 @@ public:
                 ev.upstream_episode != owner.upstream_episode)
                 continue;
 
-            response_read_batch_event_owner[i] = owner_index;
-            owner.last_relevant = i;
+            response_read_batch_event_owner[i.index()] = owner_index;
+            owner.last_relevant = i.to<unsigned>();
             owner.saw_relevant = true;
             if (ev.aux != 0 || ev.result == -ENOBUFS || ev.result == -ECANCELED ||
                 ev.copy_witness == IoEventCopyWitness::Invalid)
                 owner.valid = false;
 
             if (ev.result > 0) {
-                owner.last_positive = i;
+                owner.last_positive = i.to<unsigned>();
                 if (owner.saw_terminal && !owner.terminal_fault) owner.valid = false;
                 const i64 kExpectedBegin =
                     owner.saw_positive ? owner.expected_copy_end : ev.copy_begin;
@@ -6125,8 +6133,9 @@ public:
         // terminal disposition, not the parser event. Parse the cumulative
         // bytes at the final positive CQE and retain EOF in the owner ledger
         // for settlement, independent of timeout placement.
-        for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
-            auto& owner = response_read_batch_owners[oi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < response_read_batch_owner_count;
+             ++oi) {
+            auto& owner = response_read_batch_owners[oi.index()];
             const Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_custody) {
                 if (owner.bounded_terminal_prospective) {
@@ -6166,8 +6175,9 @@ public:
         // closing a connection.  The backend has already appended all Full
         // copies, so the exact final length proves the first range begins at
         // the pre-batch cumulative length and that no hidden copy occurred.
-        for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
-            auto& owner = response_read_batch_owners[oi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < response_read_batch_owner_count;
+             ++oi) {
+            auto& owner = response_read_batch_owners[oi.index()];
             const Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_custody) continue;
             if (!owner.saw_relevant && !owner.saw_precise_timer) owner.valid = false;
@@ -6190,9 +6200,11 @@ public:
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
+                i64 pending;
                 if (completed < 0 || received < completed || header_prefix < 0 ||
                     pre_batch_bytes < header_prefix ||
-                    pre_batch_bytes - header_prefix != received - completed ||
+                    !try_difference(received, completed, &pending) ||
+                    !nonnegative_interval_has_size(header_prefix, pre_batch_bytes, pending) ||
                     c.response_read_deadline_progress_generation != owner.deadline_generation ||
                     c.response_read_deadline_progress_episode != owner.upstream_episode ||
                     c.response_read_deadline_progress_bytes !=
@@ -6212,8 +6224,9 @@ public:
             }
         }
 
-        for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
-            auto& owner = response_read_batch_owners[oi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < response_read_batch_owner_count;
+             ++oi) {
+            auto& owner = response_read_batch_owners[oi.index()];
             pin_response_read_batch_slot(owner.conn_id);
             Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_custody) {
@@ -6313,8 +6326,8 @@ public:
     [[nodiscard]] bool commit_response_read_deadline_streaming_progress(
         Connection& c, const ResponseReadBatchOwner& owner) {
         bool member = false;
-        for (u32 i = 0; i < response_read_batch_owner_count; ++i)
-            member = member || &owner == &response_read_batch_owners[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_read_batch_owner_count; ++i)
+            member = member || &owner == &response_read_batch_owners[i.index()];
         const bool bounded_clean_eof =
             c.response_read_deadline_buffering == ForwardResponseBufferingMode::Bounded &&
             owner.clean_eof;
@@ -6501,8 +6514,7 @@ public:
             const u16 owner_index =
                 response_read_batch_event_owner[response_read_batch_event_index];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count)
-                batch_owner =
-                    &response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+                batch_owner = &response_read_batch_owners[::rut::one_based_index(owner_index)];
         }
         const bool same_batch_clean_eof =
             batch_owner != nullptr && batch_owner->valid && batch_owner->conn_id == c.id &&
@@ -6535,9 +6547,10 @@ public:
             response_read_batch_event_count <= kMaxEventsPerWait &&
             response_read_batch_owner_count != 0 &&
             response_read_batch_owner_count <= kMaxEventsPerWait) {
-            for (u32 i = 0; i < response_read_batch_owner_count; ++i)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_read_batch_owner_count;
+                 ++i)
                 current_batch_member =
-                    current_batch_member || &response_read_batch_owners[i] == &owner;
+                    current_batch_member || &response_read_batch_owners[i.index()] == &owner;
         }
         if (!current_batch_member || !owner.valid || owner.conn_id != c.id ||
             owner.deadline_generation == 0 ||
@@ -6553,7 +6566,7 @@ public:
         const i64 received = c.response_read_deadline_post_commit_origin_received;
         const i64 buffered_len = c.buffered_response_len();
         if (header <= 0 || received < 0 || header > buffered_len ||
-            received != buffered_len - header)
+            !nonnegative_interval_has_size(header, buffered_len, received))
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6576,7 +6589,8 @@ public:
         const i64 end = owner.expected_copy_end;
         if (!owner.post_commit_at_start)
             return owner.saw_positive && first >= 0 && positive >= 0 && end >= first &&
-                   first <= header && positive == end - first && end == buffered_len;
+                   first <= header && nonnegative_interval_has_size(first, end, positive) &&
+                   end == buffered_len;
 
         if (c.response_read_deadline_progress_generation != owner.deadline_generation ||
             c.response_read_deadline_progress_episode != owner.upstream_episode ||
@@ -6586,8 +6600,8 @@ public:
             return owner.positive_bytes == 0 && owner.first_copy_begin == 0 &&
                    owner.expected_copy_end == 0;
         return first >= 0 && positive >= 0 && end >= first && positive <= received &&
-               positive <= buffered_len && positive == end - first && end == buffered_len &&
-               first == buffered_len - positive;
+               positive <= buffered_len && nonnegative_interval_has_size(first, end, positive) &&
+               end == buffered_len && nonnegative_interval_has_size(positive, buffered_len, first);
     }
 
     [[nodiscard]] bool complete_content_length_expiry_owner_is_valid(
@@ -6597,9 +6611,10 @@ public:
             response_read_batch_event_count <= kMaxEventsPerWait &&
             response_read_batch_owner_count != 0 &&
             response_read_batch_owner_count <= kMaxEventsPerWait) {
-            for (u32 i = 0; i < response_read_batch_owner_count; ++i)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_read_batch_owner_count;
+                 ++i)
                 current_batch_member =
-                    current_batch_member || &response_read_batch_owners[i] == &owner;
+                    current_batch_member || &response_read_batch_owners[i.index()] == &owner;
         }
         if (!current_batch_member || !owner.valid || !owner.saw_precise_timer ||
             !owner.precise_timer_valid || !owner.precise_timer_semantic ||
@@ -6618,7 +6633,7 @@ public:
         const i64 received = c.response_read_deadline_post_commit_origin_received;
         const i64 buffered_len = c.buffered_response_len();
         if (header <= 0 || received < 0 || header > buffered_len ||
-            received != buffered_len - header)
+            !nonnegative_interval_has_size(header, buffered_len, received))
             return false;
         CompleteContentLengthResponseClassification raw_classification{};
         if (!complete_content_length_raw_origin_matches_pinned(
@@ -6643,12 +6658,13 @@ public:
                                      owner.expected_copy_end != 0) ||
              owner.saw_positive &&
                  (first < 0 || positive < 0 || end < first || positive > received ||
-                  positive > buffered_len || positive != end - first || end != buffered_len ||
-                  first != buffered_len - positive)))
+                  positive > buffered_len || !nonnegative_interval_has_size(first, end, positive) ||
+                  end != buffered_len ||
+                  !nonnegative_interval_has_size(positive, buffered_len, first))))
             return false;
         if (!owner.post_commit_at_start &&
             (!owner.saw_positive || first < 0 || positive < 0 || end < first || first > header ||
-             positive != end - first || end != buffered_len))
+             !nonnegative_interval_has_size(first, end, positive) || end != buffered_len))
             return false;
         if (c.response_read_timer_last_progress_ns == 0 ||
             response_read_timer_remaining_ms(
@@ -6658,8 +6674,9 @@ public:
             return false;
 
         bool saw_due_target = false;
-        for (u32 ei = 0; ei < response_read_batch_event_count; ++ei) {
-            const IoEvent& timer_ev = response_read_batch_events[ei];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei; ei < response_read_batch_event_count;
+             ++ei) {
+            const IoEvent& timer_ev = response_read_batch_events[ei.index()];
             if (timer_ev.type != IoEventType::ResponseReadTimer ||
                 timer_ev.conn_id != owner.conn_id)
                 continue;
@@ -7048,7 +7065,7 @@ public:
         const auto slot = range_int{c.id};
         const auto word_index = slot.template divided_by<64>();
         body_pump_ready_words[word_index.template to<decltype(body_pump_ready_words.size())>()] |=
-            u64{1} << bounded_remainder<64>(slot.to_u64()).to_u64();
+            bit_mask_at<u64>(bounded_remainder<64>(slot.to_u64()));
         response_read_deadline_body_pump_pending = true;
     }
 
@@ -7101,8 +7118,9 @@ public:
         bool saw_timer_target = false;
         if (owner.saw_precise_timer) {
             if (!owner.precise_timer_valid || response_read_batch_events == nullptr) return false;
-            for (u32 ei = 0; ei < response_read_batch_event_count; ++ei) {
-                const IoEvent& timer_ev = response_read_batch_events[ei];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei; ei < response_read_batch_event_count;
+                 ++ei) {
+                const IoEvent& timer_ev = response_read_batch_events[ei.index()];
                 if (timer_ev.type != IoEventType::ResponseReadTimer ||
                     timer_ev.conn_id != owner.conn_id)
                     continue;
@@ -7200,8 +7218,9 @@ public:
     }
 
     void settle_response_read_deadline_batch() {
-        for (u32 oi = 0; oi < response_read_batch_owner_count; ++oi) {
-            auto& owner = response_read_batch_owners[oi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> oi; oi < response_read_batch_owner_count;
+             ++oi) {
+            auto& owner = response_read_batch_owners[oi.index()];
             if (owner.conn_id >= slots_initialized) continue;
             Connection& c = conns[owner.conn_id];
             if (owner.bounded_terminal_prospective) {
@@ -7243,8 +7262,10 @@ public:
                 bool saw_semantic_target = false;
                 bool saw_canceled_target = false;
                 if (response_read_batch_events != nullptr) {
-                    for (u32 ei = 0; ei < response_read_batch_event_count; ++ei) {
-                        const IoEvent& timer_ev = response_read_batch_events[ei];
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei;
+                         ei < response_read_batch_event_count;
+                         ++ei) {
+                        const IoEvent& timer_ev = response_read_batch_events[ei.index()];
                         if (timer_ev.type != IoEventType::ResponseReadTimer ||
                             timer_ev.conn_id != owner.conn_id)
                             continue;
@@ -7773,8 +7794,8 @@ public:
             close_conn(c);
             return true;
         };
-        for (u32 id = 0; id < slots_initialized; id++) {
-            Connection& c = conns[id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> id; id < slots_initialized; ++id) {
+            Connection& c = conns.data()[id.index()];
             if (c.response_read_deadline_state != ResponseReadDeadlineState::ExpiryPending)
                 continue;
             if (c.response_read_deadline_post_commit_phase ==
@@ -7834,7 +7855,7 @@ private:
                 range_int<0, 64> bit;
                 if (!bit.try_set(__builtin_ctzll(ready))) RUT_TRAP("invalid ready bitmap lane");
                 const auto id = (word_index.scaled_by<64>() + bit).to<decltype(Connection::id)>();
-                const u64 bit_mask = u64{1} << bit.to_u64();
+                const u64 bit_mask = bit_mask_at<u64>(bit);
                 body_pump_ready_words.data()[word_index.index()] &= ~bit_mask;
                 // Exclude this lane and all earlier lanes without shifting by 64.
                 remaining_mask = ~(bit_mask | (ModularBits{bit_mask} - ModularBits{u64{1}}).bits());
@@ -7868,8 +7889,8 @@ public:
     void resolve_response_body_idle_expiries() {
         if (!this->response_body_idle_expiries_pending) return;
         this->response_body_idle_expiries_pending = false;
-        for (u32 i = 0; i < slots_initialized; ++i) {
-            Connection& c = conns[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
+            Connection& c = conns.data()[i.index()];
             if (!c.response_body_idle_expiry_pending) continue;
             if (c.fd >= 0 && c.upstream_fd >= 0 && c.upstream_recv_armed &&
                 c.response_body_idle_episode == c.upstream_episode &&
@@ -7890,16 +7911,15 @@ private:
         study_inside_cq = true;
         if (count > kMaxEventsPerWait) count = kMaxEventsPerWait;
         prepare_response_read_deadline_batch(events, count);
-        for (u32 i = 0; i < count; i++) {
-            response_read_batch_event_index = i;
-            const u16 owner_index = response_read_batch_event_owner[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            response_read_batch_event_index = i.to<unsigned>();
+            const u16 owner_index = response_read_batch_event_owner[i.index()];
             if (owner_index != 0 && owner_index <= response_read_batch_owner_count &&
-                response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1]
+                response_read_batch_owners[::rut::one_based_index(owner_index)]
                     .bounded_terminal_prospective) {
-                auto& owner =
-                    response_read_batch_owners[range_int{owner_index}.template to<i64>() - 1];
+                auto& owner = response_read_batch_owners[::rut::one_based_index(owner_index)];
                 Connection& c = conns[owner.conn_id];
-                const IoEvent& ev = events[i];
+                const IoEvent& ev = events[i.index()];
                 if (ev.type == IoEventType::ResponseReadTimer) {
                     if (!owner.valid || !valid_response_read_timer_transport_event(ev) ||
                         ev.result != -ETIME ||
@@ -7924,7 +7944,7 @@ private:
                 }
                 continue;
             }
-            dispatch(events[i]);
+            dispatch(events[i.index()]);
         }
         study_inside_cq = false;
         u64 cq_phase_ns = 0;
@@ -7934,8 +7954,8 @@ private:
         this->resolve_upstream_write_idle_expiries(slots_initialized);
         settle_response_read_deadline_batch();
         resolve_response_read_deadline_expiries();
-        for (u32 id = 0; id < slots_initialized; ++id) {
-            Connection& c = conns[id];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> id; id < slots_initialized; ++id) {
+            Connection& c = conns.data()[id.index()];
             if (c.response_read_deadline_post_commit_terminal_pending && !c.send_armed &&
                 c.response_read_deadline_post_commit_phase ==
                     ResponseReadDeadlinePostCommitPhase::WaitingBody &&
@@ -8916,7 +8936,8 @@ public:
                     return false;
             }
             // The time budget is checked after the node, so every tick makes progress.
-            const u64 flush_cost = range_int{idle_trim_nranges}.to_u64() * kIdleTrimFlushNsPerRange;
+            const u64 flush_cost =
+                range_int{idle_trim_nranges}.scaled_by<kIdleTrimFlushNsPerRange>().to_u64();
             u64 projected_deadline = 0;
             if (add_overflow(monotonic_ns(), flush_cost, &projected_deadline) ||
                 projected_deadline >= deadline_ns)
@@ -8946,9 +8967,9 @@ public:
             deadline_ns = UINT64_MAX;
         u32 examined = 0;
         u32 queued = 0;
-        for (auto expiry = kWindow.begin; expiry != kWindow.end;
-             expiry = wrap_seq<RingSeqTag>(expiry).next().raw()) {
-            if (!idle_trim_walk_list(expiry, deadline_ns, &examined, &queued)) break;
+        for (auto expiry = wrap_seq<RingSeqTag>(kWindow.begin); expiry.raw() != kWindow.end;
+             expiry = expiry.next()) {
+            if (!idle_trim_walk_list(expiry.raw(), deadline_ns, &examined, &queued)) break;
         }
         idle_trim_flush();
     }
@@ -9048,7 +9069,7 @@ private:
                 const decltype(ticks) max_ticks =
                     range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;
-                for (i32 t = 0; t < ticks; t++) {
+                for (::safecpp::range_int<0, INT32_MAX + 1LL> t; t < ticks; ++t) {
                     timer.advance([this](Connection* c) {
                         if (c->response_body_idle_armed) {
                             c->response_body_idle_armed = false;
@@ -9135,16 +9156,21 @@ private:
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
-                    for (u32 i = 0; i < slots_initialized; i++) {
-                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
-                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader && h2 &&
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
+                        if (const Http2Conn* h2 = conns.data()[i.index()].h2.resolve(h2_pool);
+                            conns.data()[i.index()].fd >= 0 &&
+                            conns.data()[i.index()].state == ConnState::ReadingHeader && h2 &&
                             h2->grpc.active && !h2->goaway_sent)
                             on_h2_data<IoUringEventLoop>(
-                                this, conns[i], {i, 1, 0, 0, IoEventType::Recv, 0});
-                        if (const Http2Conn* h2 = conns[i].h2.resolve(h2_pool);
-                            conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            !(h2 && h2->grpc.active) && should_drain_close(i, start, now, period)) {
-                            this->close_conn(conns[i]);
+                                this,
+                                conns.data()[i.index()],
+                                {i.to<unsigned>(), 1, 0, 0, IoEventType::Recv, 0});
+                        if (const Http2Conn* h2 = conns.data()[i.index()].h2.resolve(h2_pool);
+                            conns.data()[i.index()].fd >= 0 &&
+                            conns.data()[i.index()].state == ConnState::ReadingHeader &&
+                            !(h2 && h2->grpc.active) &&
+                            should_drain_close(i.to<unsigned>(), start, now, period)) {
+                            this->close_conn(conns.data()[i.index()]);
                         }
                     }
                 } else {
@@ -9496,12 +9522,10 @@ private:
                         const bool valid_bounded_terminal_custody =
                             custody_owner_index != 0 &&
                             custody_owner_index <= response_read_batch_owner_count &&
-                            response_read_batch_owners
-                                [range_int{custody_owner_index}.template to<i64>() - 1]
-                                    .bounded_terminal_custody &&
-                            response_read_batch_owners
-                                [range_int{custody_owner_index}.template to<i64>() - 1]
-                                    .valid &&
+                            response_read_batch_owners[::rut::one_based_index(custody_owner_index)]
+                                .bounded_terminal_custody &&
+                            response_read_batch_owners[::rut::one_based_index(custody_owner_index)]
+                                .valid &&
                             ev.result > 0 && ev.copy_witness == IoEventCopyWitness::Full;
                         const bool deadline_surplus =
                             ev.result > 0 &&
@@ -9662,8 +9686,8 @@ private:
                         const u16 owner_index =
                             response_read_batch_event_owner[response_read_batch_event_index];
                         if (owner_index != 0 && owner_index <= response_read_batch_owner_count) {
-                            const auto& owner = response_read_batch_owners
-                                [range_int{owner_index}.template to<i64>() - 1];
+                            const auto& owner =
+                                response_read_batch_owners[::rut::one_based_index(owner_index)];
                             if (owner.bounded_terminal_custody) break;
                             if (!owner.valid) break;
                             const bool retained_initial_clean_eof =
@@ -9957,30 +9981,31 @@ private:
     using Self = IoUringEventLoop;
 
     void close_live_clients() {
-        for (u32 i = 0; i < slots_initialized; i++) {
-            if (conns[i].fd >= 0 || (conns[i].is_health_probe && conns[i].upstream_fd >= 0)) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
+            if (conns.data()[i.index()].fd >= 0 || (conns.data()[i.index()].is_health_probe &&
+                                                    conns.data()[i.index()].upstream_fd >= 0)) {
                 // A LIVE keep-alive client can also hold a parked idle_return_fd while
                 // its upstream recv cancel drains. close_conn takes the deferred path
                 // here (keeps the conn allocated, leaves idle_return_fd for a future
                 // CQE) — so the fd survives below and is closed there.
-                this->close_conn(conns[i]);
+                this->close_conn(conns.data()[i.index()]);
             }
         }
     }
 
     void close_deferred_idle_return_fds() {
-        for (u32 i = 0; i < slots_initialized; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < slots_initialized; ++i) {
             // A reusable upstream fd is parked in idle_return_fd awaiting a recv-cancel
             // drain that this forced shutdown will never deliver — close it directly so
             // it can't leak. Covers both a slot whose client fd was already closed
             // (deferred-close) and a live client just torn down above whose close_conn
             // took the deferred path. close_conn's synchronous path already pooled/closed
             // and set idle_return_fd = -1, so the guard prevents a double-close.
-            if (conns[i].idle_return_fd >= 0) {
-                ::close(conns[i].idle_return_fd);
-                conns[i].idle_return_fd = -1;
-                conns[i].idle_return_completed_requests = 0;
-                conns[i].idle_return_config = {};
+            if (conns.data()[i.index()].idle_return_fd >= 0) {
+                ::close(conns.data()[i.index()].idle_return_fd);
+                conns.data()[i.index()].idle_return_fd = -1;
+                conns.data()[i.index()].idle_return_completed_requests = 0;
+                conns.data()[i.index()].idle_return_config = {};
             }
         }
     }
@@ -10089,8 +10114,8 @@ private:
     }
 
     void retry_deferred_accepts() {
-        for (u32 i = 0; i < deferred_accept_count; i++) {
-            i32 fd = deferred_accepts[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < deferred_accept_count; ++i) {
+            auto fd = deferred_accepts[i.index()];
             Connection* c = this->alloc_conn();
             if (!c) {
                 ::close(fd);

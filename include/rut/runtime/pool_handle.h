@@ -8,6 +8,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -96,13 +97,13 @@ static_assert(!has_handle_arithmetic<PoolHandle<void>>,
     constexpr i64 kOne = 1;
     constexpr i64 kTwo = 2;
     i64 power = kOne;
-    for (i64 bit = 0; bit < 63; ++bit) {
+    for (const auto bit : ::safecpp::checked_index_range<63>::constant<63>()) {
         i64 pivot = 0;
         if (sub_overflow(power, kOne, &pivot)) return false;
         i64 c = pivot;
         i64 out = 0;
         if (!advance_pool_generation(&c, &out) || c != power || out != power) return false;
-        if (bit == 62) break;
+        if (bit.value() == 62) break;
         if (mul_overflow(power, kTwo, &power)) return false;
     }
     return true;

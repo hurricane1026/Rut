@@ -9,6 +9,7 @@
 #include "rut/jit/handler_abi.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -99,9 +100,12 @@ struct Builder {
         cur_block_id = kNoBlock;
         cur_block = nullptr;
         opt_i64_cache = nullptr;
-        for (i64 i = 0; i < kTypeKindCount; i++) type_cache[i] = nullptr;
+        for (::safecpp::range_int<0, __int128_t{kTypeKindCount} + 1> i; i < kTypeKindCount; ++i)
+            type_cache[i.index()] = nullptr;
         range_type_cache_count = 0;
-        for (i64 i = 0; i < kMaxRangeTypeCache; i++) range_type_cache[i] = nullptr;
+        for (::safecpp::range_int<0, __int128_t{kMaxRangeTypeCache} + 1> i; i < kMaxRangeTypeCache;
+             ++i)
+            range_type_cache[i.index()] = nullptr;
     }
 
     // ── Module-level ────────────────────────────────────────────────
@@ -170,8 +174,8 @@ struct Builder {
         if (is_canonical_power_of_two(range)) {
             return make_type(kind);
         }
-        for (i64 i = 0; i < range_type_cache_count; ++i) {
-            const Type* cached = range_type_cache[i];
+        for (::safecpp::range_int<0> i; i < range_type_cache_count; ++i) {
+            const Type* cached = range_type_cache[i.index()];
             if (cached && cached->has_int_range && ranges_equal(cached->range, range)) {
                 return cached;
             }
@@ -221,7 +225,10 @@ struct Builder {
         fn->resume_terminal_block = 0;
         fn->has_explicit_resume_blocks = false;
         fn->uses_event_frame = false;
-        for (u32 i = 0; i < Function::kMaxResumeBlocks; i++) fn->resume_blocks[i] = 0;
+        for (::safecpp::range_int<0, __int128_t{Function::kMaxResumeBlocks} + 1> i;
+             i < Function::kMaxResumeBlocks;
+             ++i)
+            fn->resume_blocks[i.index()] = 0;
         fn->yield_payload = nullptr;
         fn->yield_kinds = nullptr;
         fn->yield_arm_masks = nullptr;
@@ -257,11 +264,12 @@ struct Builder {
         auto* arm_masks = mod->arena->alloc_array<u8>(count);
         if (!buf || !kinds || !arm_masks) return err(RirError::OutOfMemory);
         const i64 yield_count = range_int{count}.value();
-        for (i64 i = 0; i < yield_count; i++) {
-            buf[i] = ms_list[i];
-            kinds[i] = kind_list ? kind_list[i] : kDefaultYieldKind;
-            arm_masks[i] =
-                arm_mask_list ? arm_mask_list[i] : default_yield_arm_mask(kinds[i], buf[i]);
+        for (::safecpp::range_int<0> i; i < yield_count; ++i) {
+            buf[i.index()] = ms_list[i.index()];
+            kinds[i.index()] = kind_list ? kind_list[i.index()] : kDefaultYieldKind;
+            arm_masks[i.index()] = arm_mask_list
+                                       ? arm_mask_list[i.index()]
+                                       : default_yield_arm_mask(kinds[i.index()], buf[i.index()]);
         }
         fn->yield_payload = buf;
         fn->yield_kinds = kinds;
@@ -491,8 +499,8 @@ struct Builder {
         inst->operand_count = 0;
         inst->extra_operands = nullptr;
         constexpr i64 kImmBytes = sizeof(inst->imm);
-        for (i64 i = 0; i < kImmBytes; i++) {
-            reinterpret_cast<u8*>(&inst->imm)[i] = 0;
+        for (::safecpp::range_int<0, __int128_t{kImmBytes} + 1> i; i < kImmBytes; ++i) {
+            reinterpret_cast<u8*>(&inst->imm)[i.index()] = 0;
         }
         return EmitResult{inst, vid};
     }
@@ -514,11 +522,12 @@ struct Builder {
     VoidResult set_operands(Instruction* inst, const ValueId* ops, u32 count) {
         if (count > 0 && !ops) return err(RirError::InvalidState);
         const i64 operand_count = range_int{count}.value();
-        for (i64 i = 0; i < operand_count; i++) {
-            if (!valid_val(ops[i])) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < operand_count; ++i) {
+            if (!valid_val(ops[i.index()])) return err(RirError::InvalidState);
         }
         if (count <= kMaxInlineOperands) {
-            for (u32 i = 0; i < count; i++) inst->operands[i] = ops[i];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+                inst->operands[i.index()] = ops[i.index()];
             inst->operand_count = count;
             return {};
         }
@@ -527,8 +536,9 @@ struct Builder {
         const auto extra = out_of_line - range_constant<kMaxInlineOperands>();
         auto* extra_ops = mod->arena->alloc_array<ValueId>(extra);
         if (!extra_ops) return err(RirError::OutOfMemory);
-        for (u32 i = 0; i < kMaxInlineOperands; i++) {
-            inst->operands[i] = ops[i];
+        for (::safecpp::range_int<0, __int128_t{kMaxInlineOperands} + 1> i; i < kMaxInlineOperands;
+             ++i) {
+            inst->operands[i.index()] = ops[i.index()];
         }
         for (Index i; i < extra.value();) {
             Index source;
@@ -688,8 +698,8 @@ struct Builder {
 
     Result<ValueId> emit_req_header_all(Str name, SourceLoc loc = {}) {
         if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
-        for (i64 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i.index()]))) return err(RirError::InvalidState);
         auto* element = TRY(make_type(TypeKind::Str));
         auto* array = TRY(make_type(TypeKind::Array, element));
         auto* ty = TRY(make_type(TypeKind::Optional, array));
@@ -723,8 +733,8 @@ struct Builder {
 
     Result<ValueId> emit_req_header_count(Str name, SourceLoc loc = {}) {
         if (!name.ptr || name.len.value() == 0) return err(RirError::InvalidState);
-        for (i64 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i.index()]))) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::I32));
         auto [inst, vid] = TRY(emit(Opcode::ReqHeaderCount, ty, loc));
         inst->imm.str_val = name;
@@ -733,8 +743,8 @@ struct Builder {
 
     [[nodiscard]] Result<ValueId> emit_req_header_at(Str name, ValueId index, SourceLoc loc = {}) {
         if (!name.ptr || name.len == 0) return err(RirError::InvalidState);
-        for (i64 i = 0; i < name.len.value(); ++i)
-            if (!is_http_tchar(byte_value(name.ptr[i]))) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < name.len.value(); ++i)
+            if (!is_http_tchar(byte_value(name.ptr[i.index()]))) return err(RirError::InvalidState);
         if (!val_has_type(index, TypeKind::I32) && !val_has_type(index, TypeKind::I64) &&
             !val_has_type(index, TypeKind::Int))
             return err(RirError::InvalidState);
@@ -1434,8 +1444,8 @@ struct Builder {
 
     Result<ValueId> emit_str_interpolate(const ValueId* parts, u32 count, SourceLoc loc = {}) {
         if (!parts || count == 0 || count > 64) return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; ++i)
-            if (!val_has_type(parts[i], TypeKind::Str)) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (!val_has_type(parts[i.index()], TypeKind::Str)) return err(RirError::InvalidState);
         auto* ty = TRY(make_type(TypeKind::Str));
         auto r = TRY(emit(Opcode::StrInterpolate, ty, loc));
         auto ops = set_operands(r.inst, parts, count);
@@ -1661,12 +1671,13 @@ struct Builder {
             (!kJwtIssue && !kJwtIssueWithId && !kJwtIssueWithIdAndScope && count > 3) ||
             (count != 0 && args == nullptr))
             return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; ++i)
-            if (!valid_val(args[i])) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (!valid_val(args[i.index()])) return err(RirError::InvalidState);
         if (kJwtIssue || kJwtIssueWithId || kJwtIssueWithIdAndScope) {
             const u32 kStringCount = kJwtIssueWithIdAndScope ? 6u : (kJwtIssueWithId ? 5u : 4u);
-            for (u32 i = 0; i < kStringCount; ++i)
-                if (!val_has_type(args[i], TypeKind::Str)) return err(RirError::InvalidState);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kStringCount; ++i)
+                if (!val_has_type(args[i.index()], TypeKind::Str))
+                    return err(RirError::InvalidState);
             if (!val_has_type(args[kStringCount], TypeKind::I32) || result != TypeKind::Str ||
                 !optional)
                 return err(RirError::InvalidState);
@@ -1695,8 +1706,8 @@ struct Builder {
         if ((operation & ~kHashHmacFlag) > std::to_underlying(HashAlgorithm::Sha512) ||
             !checked_operation.try_set(operation) || count != (kKeyed ? 2u : 1u) || args == nullptr)
             return err(RirError::InvalidState);
-        for (u32 i = 0; i < count; ++i)
-            if (!val_has_type(args[i], TypeKind::Str)) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (!val_has_type(args[i.index()], TypeKind::Str)) return err(RirError::InvalidState);
         auto* str = TRY(make_type(TypeKind::Str));
         auto* optional = TRY(make_type(TypeKind::Optional, str));
         auto [inst, vid] = TRY(emit(Opcode::HashDigest, optional, loc));
@@ -1864,8 +1875,8 @@ struct Builder {
         const Type* type = cur_func->values[first.id].type;
         if (!type || !types_equal(type, cur_func->values[second.id].type))
             return err(RirError::InvalidState);
-        for (u32 i = 0; i < cur_block->inst_count; ++i)
-            if (cur_block->insts[i].op != Opcode::Phi) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cur_block->inst_count; ++i)
+            if (cur_block->insts[i.index()].op != Opcode::Phi) return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(Opcode::Phi, type, loc));
         inst->operands[0] = first;
         inst->operands[1] = second;
@@ -1900,9 +1911,9 @@ struct Builder {
         if (s_ty->struct_def) {
             auto* sd = s_ty->struct_def;
             bool found = false;
-            for (u32 i = 0; i < sd->field_count; i++) {
-                if (sd->fields()[i].name.eq(field_name)) {
-                    if (!types_equal(sd->fields()[i].type, field_type))
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sd->field_count; ++i) {
+                if (sd->fields()[i.index()].name.eq(field_name)) {
+                    if (!types_equal(sd->fields()[i.index()].type, field_type))
                         return err(RirError::InvalidState);
                     found = true;
                     break;
@@ -1925,10 +1936,10 @@ struct Builder {
         if (!sd || (!values && count != 0)) return err(RirError::InvalidState);
         if (count != sd->field_count) return err(RirError::InvalidState);
         const i64 arg_count = range_int{count}.value();
-        for (i64 i = 0; i < arg_count; i++) {
-            if (!valid_val(values[i])) return err(RirError::InvalidState);
-            auto* got = cur_func->values[values[i].id].type;
-            if (!types_equal(got, sd->fields()[i].type)) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < arg_count; ++i) {
+            if (!valid_val(values[i.index()])) return err(RirError::InvalidState);
+            auto* got = cur_func->values[values[i.index()].id].type;
+            if (!types_equal(got, sd->fields()[i.index()].type)) return err(RirError::InvalidState);
         }
         auto* ty = TRY(make_type(TypeKind::Struct, nullptr, sd));
         auto [inst, vid] = TRY(emit(Opcode::StructCreate, ty, loc));
@@ -2501,8 +2512,8 @@ struct Builder {
             (operand_count == 6 ? (timer_arm != 0xff || timer_ms != 0)
                                 : (timer_arm > 1 || timer_ms == 0 || timer_ms > 60000)))
             return err(RirError::InvalidState);
-        for (i64 i = 0; i < operand_count; ++i)
-            if (!valid_val(operands[i])) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < operand_count; ++i)
+            if (!valid_val(operands[i.index()])) return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(Opcode::YieldHttpRace, result_type, loc));
         auto set = set_operands(inst, operands, operand_count == 6 ? 6u : 3u);
         if (!set) {
@@ -2523,8 +2534,8 @@ struct Builder {
         if (!cur_func || !result_type || !operands || !arms.try_set(arm_count))
             return err(RirError::InvalidState);
         const auto operand_count = arms.scaled_by<3>();
-        for (i64 i = 0; i < operand_count.value(); ++i)
-            if (!valid_val(operands[i])) return err(RirError::InvalidState);
+        for (::safecpp::range_int<0> i; i < operand_count.value(); ++i)
+            if (!valid_val(operands[i.index()])) return err(RirError::InvalidState);
         auto [inst, vid] = TRY(emit(Opcode::HttpFanout, result_type, loc));
         auto set = set_operands(inst, operands, operand_count.to<decltype(inst->operand_count)>());
         if (!set) {

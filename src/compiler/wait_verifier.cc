@@ -40,10 +40,10 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
     if (!first_mask || !second_mask || ((first_mask | second_mask) & ~u64{63})) return false;
     range_int<0, 7> counts[2];
     for (range_int<0, 6> bit;;) {
-        if ((first_mask & (1u << bit.to_u64())) &&
+        if ((first_mask & bit_mask_at<unsigned>(bit)) &&
             !counts[0].try_set((counts[0] + range_constant<1>()).value()))
             return false;
-        if ((second_mask & (1u << bit.to_u64())) &&
+        if ((second_mask & bit_mask_at<unsigned>(bit)) &&
             !counts[1].try_set((counts[1] + range_constant<1>()).value()))
             return false;
         if (!bit.try_set((bit + range_constant<1>()).value())) break;
@@ -85,11 +85,12 @@ bool build_wait_protocol_model(u8 first_arms, u8 second_arms, WaitProtocolModel&
         const auto op_base = generation == 0 ? range_int<0, 3>{} : range_int<0, 3>{first_count};
         const auto base = generation == 0 ? range_int<0, 5>{}
                                           : range_int<0, 5>{first_count + range_constant<2>()};
-        const u64 kWaitingBit = u64{1} << (range_constant<8>() + generation).to_u64();
-        const u64 kResumedBit = u64{1} << (range_constant<10>() + generation).to_u64();
-        const u64 kSeenBit = u64{1} << (range_constant<14>() + generation).to_u64();
-        const u64 kGenerationSlots = arm_count.at(kLowBits).to_u64()
-                                     << (range_constant<4>() + op_base).to_u64();
+        const u64 kWaitingBit = bit_mask_at<u64>(range_constant<8>() + generation);
+        const u64 kResumedBit = bit_mask_at<u64>(range_constant<10>() + generation);
+        const u64 kSeenBit = bit_mask_at<u64>(range_constant<14>() + generation);
+        const u64 kGenerationSlots = ModularBits<u64>{arm_count.at(kLowBits).to_u64()}
+                                         .shift_left(range_constant<4>() + op_base)
+                                         .bits();
         for (range_int<0, 2> arm; arm < arm_count.value();) {
             const auto operation = op_base + arm;
             const auto pending_bit = operation.at(kOperationBits);

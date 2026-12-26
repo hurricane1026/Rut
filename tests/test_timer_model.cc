@@ -7,6 +7,7 @@
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/timer_wheel.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -24,10 +25,10 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     bool armed[2]{};
     u64 due[2]{};
     u64 now = start;
-    for (u32 i = 0; i < 2; ++i) {
-        owners[i].reset();
-        owners[i].id = i;
-        owners[i].timer_node.init();
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        owners[i.index()].reset();
+        owners[i.index()].id = i.to<unsigned>();
+        owners[i.index()].timer_node.init();
     }
     auto tick = [&]() {
         u32 seen[2]{};
@@ -37,14 +38,14 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
             test::add_test_count(owner.at(seen));
         });
         u32 expected_count = 0;
-        for (u32 i = 0; i < 2; ++i) {
-            bool expected = armed[i] && due[i] == now;
-            CHECK_EQ(seen[i], expected ? 1u : 0u);
+        for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+            bool expected = armed[i.index()] && due[i.index()] == now;
+            CHECK_EQ(seen[i.index()], expected ? 1u : 0u);
             if (expected) {
-                armed[i] = false;
+                armed[i.index()] = false;
                 test::add_test_count(expected_count);
             }
-            CHECK_EQ(owners[i].timer_node.empty(), !armed[i]);
+            CHECK_EQ(owners[i.index()].timer_node.empty(), !armed[i.index()]);
         }
         CHECK_EQ(count, expected_count);
         test::add_test_count(now);
@@ -54,19 +55,19 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     };
     // 9 actions: tick; remove either owner; arm/refresh either owner at
     // offsets 0, 1, 63. Repeated remove and re-arm exercise intrusive links.
-    for (u32 step = 0; step < depth; ++step) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> step; step < depth; ++step) {
         u32 action = sequence % 9;
         sequence /= 9;
         if (action == 0) {
             tick();
         } else if (action <= 2) {
-            u32 i = action - 1;
+            auto i = ::rut::test::checked_test_difference(action, 1);
             wheel.remove(&owners[i]);
             armed[i] = false;
             CHECK(owners[i].timer_node.empty());
         } else {
-            u32 i = (action - 3) / 3;
-            u32 delay_index = (action - 3) % 3;
+            auto i = (::rut::test::checked_test_difference(action, 3)) / 3;
+            auto delay_index = (::rut::test::checked_test_difference(action, 3)) % 3;
             u32 delay = delay_index == 2 ? 63 : delay_index;
             owners[i].idle_trim_examined = true;
             if (armed[i])
@@ -78,7 +79,9 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
             CHECK_FALSE(owners[i].idle_trim_examined);
         }
     }
-    for (u32 i = 0; i <= TimerWheel::kSlots; ++i) tick();
+    for (::safecpp::range_int<0, __int128_t{TimerWheel::kSlots} + 2> i; i <= TimerWheel::kSlots;
+         ++i)
+        tick();
     CHECK_FALSE(armed[0]);
     CHECK_FALSE(armed[1]);
 }
@@ -94,7 +97,8 @@ TEST(timer_model, bounded_wheel_sequences) {
     // ordinary, slot-wrap and u32 cursor-wrap origins.
     const u32 origins[] = {0u, 63u, 0xFFFFFFFEu};
     for (u32 start : origins)
-        for (u32 trace = 0; trace < 9u * 9u * 9u * 9u; ++trace) replay(_tc, trace, 4, start);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> trace; trace < 9u * 9u * 9u * 9u; ++trace)
+            replay(_tc, trace.to<unsigned>(), 4, start);
 }
 
 TEST(timer_model, empty_heap_filter_accepts_null_storage) {
@@ -118,12 +122,12 @@ TEST(timer_model, heap_matches_deadline_oracle) {
     epoll_yield::YieldHeap heap;
     REQUIRE(heap.init(64).has_value());
     // Equal deadlines, duplicate owner entries and removal of swapped tails.
-    for (u32 pattern = 0; pattern < 256; ++pattern) {
+    for (::safecpp::range_int<0, 257> pattern; pattern < 256; ++pattern) {
         heap.clear();
         u64 due[8]{};
         bool present[8]{};
         for (auto i : checked_index_range<8>::constant<8>()) {
-            i.at(due) = (pattern >> i.index()) & 1u;
+            i.at(due) = (bounded_shift_right(pattern.to<unsigned>(), i)) & 1u;
             i.at(present) = true;
             const auto generation = i + range_constant<1>();
             REQUIRE(heap.push(i.at(due),
@@ -131,11 +135,11 @@ TEST(timer_model, heap_matches_deadline_oracle) {
                               bounded_remainder<3>(i.to_u64())
                                   .to<decltype(epoll_yield::YieldHeap::Entry::conn_id)>()));
         }
-        u32 removed_owner = pattern % 3;
+        unsigned removed_owner = pattern.to<unsigned>() % 3;
         u32 expected_removed = 0;
-        for (u32 i = 0; i < 8; ++i)
-            if (i % 3 == removed_owner) {
-                present[i] = false;
+        for (::safecpp::range_int<0, 9> i; i < 8; ++i)
+            if (i.to<unsigned>() % 3 == removed_owner) {
+                present[i.index()] = false;
                 test::add_test_count(expected_removed);
             }
         CHECK_EQ(heap.remove_by_conn(removed_owner), expected_removed);
@@ -147,8 +151,8 @@ TEST(timer_model, heap_matches_deadline_oracle) {
             CHECK(present[i]);
             CHECK_EQ(entry.conn_id, i % 3);
             CHECK_EQ(entry.deadline_ns, due[i]);
-            for (u32 j = 0; j < 8; ++j)
-                if (present[j]) CHECK(entry.deadline_ns <= due[j]);
+            for (const auto j : ::safecpp::checked_index_range<8>::constant<8>())
+                if (present[j.index()]) CHECK(entry.deadline_ns <= due[j.index()]);
             present[i] = false;
             heap.pop();
         }
@@ -256,12 +260,12 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     }));
     ShardWakeChannel channels[3];
     i64 signals[3]{};
-    for (u32 shard = 0; shard < 3; ++shard) {
-        channels[shard].context = ShardWakeChannel::encode(&signals[shard]);
-        channels[shard].signal = [](ShardWakeContext* count) {
+    for (const auto shard : ::safecpp::checked_index_range<3>::constant<3>()) {
+        channels[shard.index()].context = ShardWakeChannel::encode(&signals[shard.index()]);
+        channels[shard.index()].signal = [](ShardWakeContext* count) {
             test::add_test_count(ShardWakeChannel::target<i64>(count));
         };
-        dispatch.attach(shard, channels[shard]);
+        dispatch.attach(shard.to<unsigned>(), channels[shard.index()]);
     }
 
     REQUIRE(channels[0].prepare_wait([&] { return dispatch.has_incoming(0); }));
@@ -275,8 +279,8 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_EQ(received[1], 8);
     CHECK_FALSE(dispatch.has_incoming(0));
 
-    i32 staged = 0;
-    while (staged < 128 && dispatch.send(1, 2, {5, staged, 2, 0})) ++staged;
+    ::safecpp::range_int<0, 129> staged;
+    while (staged < 128 && dispatch.send(1, 2, {5, staged.to<int>(), 2, 0})) ++staged;
     REQUIRE(staged > 0);
     REQUIRE(staged < 128);
     CHECK_FALSE(dispatch.send(1, 2, {5, -1, 2, 0}));
@@ -285,10 +289,14 @@ TEST(cross_shard, cache_notify_fifo_wake_full_invalid_and_closed) {
     CHECK_FALSE(dispatch.send(1, i64{1} << 32, {5, -1, 2, 0}));
     CHECK_FALSE(dispatch.has_incoming(0));
     CHECK_FALSE(dispatch.has_incoming(1));
-    for (i32 turn = 0; turn < staged && dispatch.has_incoming(2); ++turn) dispatch.drain(2);
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> turn;
+         turn < staged.value() && dispatch.has_incoming(2);
+         ++turn)
+        dispatch.drain(2);
     CHECK_FALSE(dispatch.has_incoming(2));
-    REQUIRE_EQ(received_count, test::checked_test_sum(staged, 2));
-    for (auto i = 0; i < staged; ++i) CHECK_EQ(received[test::checked_test_sum<size_t>(i, 2)], i);
+    REQUIRE_EQ(received_count, test::checked_test_sum(staged.to<int>(), 2));
+    for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < staged.value(); ++i)
+        CHECK_EQ(received[test::checked_test_sum<size_t>(i.to<int>(), 2)], i.to<int>());
 
     REQUIRE(dispatch.send(1, 0, {5, 10, 2, 0}));
     CHECK(dispatch.has_incoming(0));
@@ -363,7 +371,8 @@ TEST(cross_shard, cache_notify_max_shards_bounded_flatten_and_budget) {
         65, [](const CacheNotifyMessage&) { return CacheNotifyApplyResult::Applied; }));
 
     ShardWakeChannel channels[64];
-    for (i64 shard = 0; shard < 64; ++shard) dispatch.attach(shard, channels[shard]);
+    for (const auto shard : ::safecpp::checked_index_range<64>::constant<64>())
+        dispatch.attach(shard.value(), channels[shard.index()]);
     dispatch.drain(64);
     CHECK_FALSE(dispatch.has_incoming(64));
     checked_index_range<64> sources;
@@ -394,7 +403,7 @@ TEST(cross_shard, ordering_and_deadline_policies) {
     REQUIRE(heap.push({{20, ShardWorkPriority::Normal}, 5}));
     CHECK_FALSE(heap.push({{}, 7}));
     Message message{};
-    for (i32 expected = 1; expected <= 6; ++expected) {
+    for (::safecpp::range_int<1, 8> expected; expected <= 6; ++expected) {
         REQUIRE(heap.pop(message));
         CHECK_EQ(message.id, expected);
     }
@@ -413,16 +422,16 @@ TEST(cross_shard, single_slot_member_range_survives_full_empty_and_reuse) {
     };
     ShardReadyHeap<Message, 1> heap;
     Message output{{}, -1};
-    for (i64 cycle = 0; cycle < 128; ++cycle) {
+    for (const auto cycle : ::safecpp::checked_index_range<128>::constant<128>()) {
         CHECK_EQ(heap.available(), 1);
-        REQUIRE(heap.push({{10, ShardWorkPriority::Normal}, cycle}));
+        REQUIRE(heap.push({{10, ShardWorkPriority::Normal}, cycle.value()}));
         CHECK_FALSE(heap.push({{1, ShardWorkPriority::High}, -2}));
         CHECK_EQ(heap.available(), 0);
         REQUIRE(heap.pop(output));
-        CHECK_EQ(output.id, cycle);
+        CHECK_EQ(output.id, cycle.value());
         CHECK(heap.empty());
         CHECK_FALSE(heap.pop(output));
-        CHECK_EQ(output.id, cycle);
+        CHECK_EQ(output.id, cycle.value());
     }
 }
 
@@ -576,7 +585,10 @@ TEST(timer, counts_remote_queue_admission_failure) {
     scheduler.fire_due_timers();
 
     auto& ring = dispatch.targets[1].ring;
-    for (i32 i = 0; i < BackgroundTimerDispatch::kCapacity; ++i) REQUIRE(ring.stage({}));
+    for (::safecpp::range_int<0, __int128_t{BackgroundTimerDispatch::kCapacity} + 1> i;
+         i < BackgroundTimerDispatch::kCapacity;
+         ++i)
+        REQUIRE(ring.stage({}));
     scheduler.timer_deadline_ns[0] = 1;
     scheduler.background_timer_deadline_ns = 1;
     scheduler.fire_due_timers();
@@ -604,7 +616,9 @@ TEST(timer, dynamic_handles_reject_reuse_cross_shard_and_preserve_reset_order) {
     CHECK(due.handle == second);
     CHECK_EQ(due.timer, 1u);
     CHECK_FALSE(timers.cancel(second, 1));
-    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
+    for (::safecpp::range_int<0, __int128_t{DynamicTimers::kCapacity} + 1> i;
+         i < DynamicTimers::kCapacity;
+         ++i)
         REQUIRE(timers.schedule(1, 0, 7, 50).sequence != 0);
     CHECK_EQ(timers.schedule(1, 0, 7, 50).sequence, 0);
     timers.clear();
@@ -631,7 +645,8 @@ TEST(timer, dynamic_timer_bounds_keep_last_slot_and_token_failures_safe) {
         REQUIRE((slot.at(handles) =
                      timers.schedule(63, slot.to<decltype(DynamicTimers::Due::timer)>(), 7, 1))
                     .sequence != 0);
-    for (i64 i = 0; i < DynamicTimers::kCapacity - 1; ++i) CHECK(timers.cancel(handles[i], 63));
+    for (::safecpp::range_int<0> i; i < DynamicTimers::kCapacity - 1; ++i)
+        CHECK(timers.cancel(handles[i.index()], 63));
 
     DynamicTimers::Due due{};
     REQUIRE(timers.pop_due(63, 1, due));
@@ -683,7 +698,9 @@ TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
     REQUIRE(successor > token);
     REQUIRE(cfg.refresh_timer_generation());
     CHECK_FALSE(control.change(control.context, successor, 1000, false));
-    for (i32 i = 0; i < DynamicTimers::kCapacity; ++i)
+    for (::safecpp::range_int<0, __int128_t{DynamicTimers::kCapacity} + 1> i;
+         i < DynamicTimers::kCapacity;
+         ++i)
         REQUIRE(control.schedule(control.context, "callback", 8, 1000) > 0);
     CHECK_EQ(control.schedule(control.context, "callback", 8, 1000),
              static_cast<i64>(TimerScheduleFailure::Capacity));
@@ -819,10 +836,10 @@ TEST(timer, dynamic_timer_firing_budget_leaves_later_due_entries_queued) {
     PinnedConfigSlot active = PinnedConfigSlot::borrowed(&cfg);
     loop.config_ptr = &active;
     DynamicTimerHandle handles[9]{};
-    for (i64 i = 0; i < 9; ++i) {
-        handles[i] = loop.schedule_dynamic_timer(0, 1000);
-        REQUIRE(handles[i].sequence != 0);
-        REQUIRE(loop.dynamic_timers.reschedule(handles[i], 0, 1));
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>()) {
+        handles[i.index()] = loop.schedule_dynamic_timer(0, 1000);
+        REQUIRE(handles[i.index()].sequence != 0);
+        REQUIRE(loop.dynamic_timers.reschedule(handles[i.index()], 0, 1));
     }
     dynamic_timer_callback_count = 0;
     loop.fire_dynamic_timers();

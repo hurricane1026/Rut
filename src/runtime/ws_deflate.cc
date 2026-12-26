@@ -43,7 +43,8 @@ namespace {
     if (!used.try_set(codec.used)) return nullptr;
     const auto aligned = align_up<kAlignment>(used);
     const i64 start = aligned.value();
-    if (start > kCapacity || bytes > kCapacity - start) return nullptr;
+    if (start > kCapacity || bytes > (range_constant<kCapacity>() - aligned).value())
+        return nullptr;
     range_int<0, kCapacity + 1> admitted_bytes;
     if (!admitted_bytes.try_set(bytes)) return nullptr;
     u8* const kResult = reinterpret_cast<u8*>(&codec) + start;
@@ -113,17 +114,19 @@ WsDeflateStatus inflate_bytes(
     codec->encoder.zfree = codec_free;
     codec->encoder.opaque = codec;
     // zlib takes an int; negating the validated 8..15 window selects raw DEFLATE.
-    const int kReceiveWindow = options.receive_window;
-    const int kDecode = inflateInit2(&codec->decoder, -kReceiveWindow);
+    const int kReceiveWindow = (range_constant<0>() - range_int{options.receive_window}).to<int>();
+    const int kDecode = inflateInit2(&codec->decoder, kReceiveWindow);
     if (kDecode != Z_OK) {
         storage.release(pool);
         return false;
     }
     // zlib's encoder needs at least a 9-bit window. At negotiated 8 bits,
     // Huffman-only coding emits no backward distances and respects that bound.
-    const int kWindow = options.send_window == 8 ? 9 : options.send_window;
+    const int kWindow = options.send_window == 8
+                            ? -9
+                            : (range_constant<0>() - range_int{options.send_window}).to<int>();
     const int kStrategy = options.send_window == 8 ? Z_HUFFMAN_ONLY : Z_DEFAULT_STRATEGY;
-    if (deflateInit2(&codec->encoder, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -kWindow, 5, kStrategy) !=
+    if (deflateInit2(&codec->encoder, Z_DEFAULT_COMPRESSION, Z_DEFLATED, kWindow, 5, kStrategy) !=
         Z_OK) {
         inflateEnd(&codec->decoder);
         storage.release(pool);

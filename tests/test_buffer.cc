@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "safecpp/checked_index_range.h"
 // Buffer/View typestate tests
 #include "rut/common/buffer.h"
 #include "test.h"
@@ -163,7 +164,7 @@ TEST(buffer, named_transfer_preserves_ownership_and_self_transfer) {
 }
 
 TEST(buffer, named_transfer_with_live_views_traps) {
-    for (int scenario = 0; scenario < 3; ++scenario) {
+    for (const auto scenario : ::safecpp::checked_index_range<3>::constant<3>()) {
         int diagnostics[2];
         REQUIRE_EQ(pipe(diagnostics), 0);
         const pid_t child = fork();
@@ -175,10 +176,10 @@ TEST(buffer, named_transfer_with_live_views_traps) {
             close(diagnostics[1]);
             u8 first[16]{}, second[16]{};
             Buffer source(first, sizeof(first)), destination(second, sizeof(second));
-            if (scenario == 0) {
+            if (scenario.to<int>() == 0) {
                 View view = source.release();
                 Buffer moved = source.take();
-            } else if (scenario == 1) {
+            } else if (scenario.to<int>() == 1) {
                 View view = source.release();
                 destination.take_from(source);
             } else {
@@ -200,10 +201,10 @@ TEST(buffer, named_transfer_with_live_views_traps) {
         CHECK(rut::test::is_signaled_wait_status(status));
         CHECK(!rut::test::is_signaled_wait_status(status) || WTERMSIG(status) == SIGILL ||
               WTERMSIG(status) == SIGTRAP);
-        const char* expected = scenario == 0 ? "Buffer move construction while a view is alive"
-                               : scenario == 1
-                                   ? "Buffer move assignment from a buffer with a live view"
-                                   : "Buffer move assignment to a buffer with a live view";
+        const char* expected =
+            scenario.to<int>() == 0   ? "Buffer move construction while a view is alive"
+            : scenario.to<int>() == 1 ? "Buffer move assignment from a buffer with a live view"
+                                      : "Buffer move assignment to a buffer with a live view";
         CHECK(strstr(message, expected) != nullptr);
     }
 }
@@ -388,8 +389,8 @@ TEST(buffer, stress_release_restore_10_cycles) {
     u8 storage[32];
     Buffer buf(storage, sizeof(storage));
 
-    for (int i = 0; i < 10; i++) {
-        const u8 byte = static_cast<u8>(i);
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
+        const u8 byte = ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
         buf.append_up_to_capacity(&byte, 1);
         {
             View view = buf.release();

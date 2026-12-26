@@ -6,6 +6,7 @@
 #include "rut/common/upstream_tls.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/error.h"
+#include "safecpp/checked_index_range.h"
 #include "tls_internal.h"
 
 #include <arpa/inet.h>
@@ -44,8 +45,9 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     // A certificate-only CA bundle keeps this explicit CRL authoritative.
     // Do not let another CRL imported by the CA loader compete with it.
     const STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(store);
-    for (size_t i = 0; i < sk_X509_OBJECT_num(objects); ++i)
-        if (X509_OBJECT_get_type(sk_X509_OBJECT_value(objects, i)) == X509_LU_CRL) return false;
+    for (::safecpp::range_int<0> i; i < sk_X509_OBJECT_num(objects); ++i)
+        if (X509_OBJECT_get_type(sk_X509_OBJECT_value(objects, i.to_u64())) == X509_LU_CRL)
+            return false;
     const int kFd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (kFd < 0) return false;
     struct stat info{};
@@ -97,8 +99,10 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
     char tail[256];
     int count;
     while ((count = BIO_read(input, tail, sizeof(tail))) > 0) {
-        for (int i = 0; i < count; ++i)
-            if (tail[i] != ' ' && tail[i] != '\t' && tail[i] != '\r' && tail[i] != '\n') ok = false;
+        for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < count; ++i)
+            if (tail[i.index()] != ' ' && tail[i.index()] != '\t' && tail[i.index()] != '\r' &&
+                tail[i.index()] != '\n')
+                ok = false;
     }
     BIO_free(input);
     ok = ok && count == 0;
@@ -113,8 +117,8 @@ bool load_client_crl(SSL_CTX* ctx, const char* path, bool verify_issuer) {
         X509* issuer = nullptr;
         range_int<0, __int128_t{INT_MAX} + 1> matches;
         const X509_NAME* name = X509_CRL_get_issuer(crl);
-        for (size_t i = 0; i < sk_X509_OBJECT_num(objects); ++i) {
-            X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
+        for (::safecpp::range_int<0> i; i < sk_X509_OBJECT_num(objects); ++i) {
+            X509_OBJECT* object = sk_X509_OBJECT_value(objects, i.to_u64());
             if (X509_OBJECT_get_type(object) != X509_LU_X509) continue;
             X509* certificate = X509_OBJECT_get0_X509(object);
             if (X509_NAME_cmp(X509_get_subject_name(certificate), name) != 0) continue;

@@ -2,6 +2,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/http_header_validation.h"
 #include "rut/runtime/chunked_parser.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 using namespace rut;
@@ -52,8 +53,8 @@ static ChunkStatus feed_all(
 }
 
 static bool mem_eq(const u8* a, const char* b, u32 len) {
-    for (u32 i = 0; i < len; i++) {
-        if (a[i] != static_cast<u8>(b[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i) {
+        if (a[i.index()] != ::rut::byte_value(b[i.index()])) return false;
     }
     return true;
 }
@@ -235,8 +236,8 @@ TEST(chunked, large) {
     constexpr char kHeader[] = "3e8\r\n";
     constexpr char kTrailer[] = "\r\n0\r\n\r\n";
     test::append_test_bytes(buf, pos, kHeader, sizeof(kHeader) - 1);
-    for (size_t i = 0; i < 1000; ++i) {
-        const auto letter = range_constant<'A'>() + bounded_remainder<26>(i);
+    for (const auto i : ::safecpp::checked_index_range<1000>::constant<1000>()) {
+        const auto letter = range_constant<'A'>() + bounded_remainder<26>(i.to_u64());
         test::append_test_byte(buf, pos) = letter.to<u8>();
     }
     test::append_test_bytes(buf, pos, kTrailer, sizeof(kTrailer) - 1);
@@ -261,7 +262,7 @@ TEST(chunked, split_across_calls) {
     const auto* input = reinterpret_cast<const u8*>(raw);
 
     // Split at every possible byte boundary and verify correctness.
-    for (size_t split = 1; split < len; test::add_test_count(split)) {
+    for (::safecpp::range_int<1> split; split < len; ++split) {
         ChunkedParser p;
         p.reset();
 
@@ -273,7 +274,7 @@ TEST(chunked, split_across_calls) {
         size_t offset = 0;
         while (offset < split) {
             const auto before = offset;
-            const auto status = feed_with_body(p, input, split, offset, body, body_len);
+            const auto status = feed_with_body(p, input, split.to_u64(), offset, body, body_len);
             if (status == ChunkStatus::Done || status == ChunkStatus::Error) {
                 final_status = status;
                 break;
@@ -291,7 +292,7 @@ TEST(chunked, split_across_calls) {
         }
 
         // Feed second part.
-        offset = split;
+        offset = split.to_u64();
         while (offset < len) {
             const auto before = offset;
             const auto status = feed_with_body(p, input, len, offset, body, body_len);

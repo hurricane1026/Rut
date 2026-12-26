@@ -3,6 +3,7 @@
 #include "rut/common/ebpf_plan.h"
 #include "rut/common/request_policy.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 
 #include <string.h>
 
@@ -12,10 +13,10 @@ inline bool validate_ebpf_plan(const ebpf::Plan& plan, const RouteConfig& config
         plan.route_count > ebpf::kMaxRoutes)
         return false;
     range_int<0, ebpf::kMaxRoutes + 1> candidates;
-    for (u32 i = 0; i < plan.route_count; ++i) {
-        const auto& route = plan.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < plan.route_count; ++i) {
+        const auto& route = plan.routes[i.index()];
         if (route.decision == ebpf::Decision::BodyCandidate) {
-            const auto& entry = config.routes[i];
+            const auto& entry = config.routes[i.index()];
             if (route.reason != ebpf::Reason::None || route.upstream_id >= config.upstream_count ||
                 config.upstreams[route.upstream_id].http2 ||
                 entry.action != RouteAction::JitHandler || entry.needs_req_body ||

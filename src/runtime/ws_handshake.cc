@@ -8,6 +8,7 @@
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_extensions.h"
+#include "safecpp/checked_index_range.h"
 
 #include <openssl/rand.h>
 
@@ -41,9 +42,11 @@ Str trim_ows(Str value) {
 }
 
 int base64_value(char value) {
-    if (value >= 'A' && value <= 'Z') return value - 'A';
-    if (value >= 'a' && value <= 'z') return value - 'a' + 26;
-    if (value >= '0' && value <= '9') return value - '0' + 52;
+    if (value >= 'A' && value <= 'Z') return (range_int{value} - range_constant<'A'>()).to<int>();
+    if (value >= 'a' && value <= 'z')
+        return (range_int{value} - range_constant<'a'>() + range_constant<26>()).to<int>();
+    if (value >= '0' && value <= '9')
+        return (range_int{value} - range_constant<'0'>() + range_constant<52>()).to<int>();
     if (value == '+') return 62;
     if (value == '/') return 63;
     return -1;
@@ -52,8 +55,8 @@ int base64_value(char value) {
 bool key_is_canonical(Str key) {
     if (key.ptr == nullptr || key.len.value() != 24 || key.ptr[22] != '=' || key.ptr[23] != '=')
         return false;
-    for (i32 i = 0; i < 22; i++)
-        if (base64_value(key.ptr[i]) < 0) return false;
+    for (const auto i : ::safecpp::checked_index_range<22>::constant<22>())
+        if (base64_value(key.ptr[i.index()]) < 0) return false;
     range_int<0, 64> last_digit;
     return last_digit.try_set(base64_value(key.ptr[21])) && (last_digit.to_u64() & 0x0fu) == 0;
 }
@@ -84,8 +87,8 @@ bool tchar(u8 c) {
 
 bool protocol_token_valid(Str token) {
     if (token.ptr == nullptr || token.len.value() == 0) return false;
-    for (i64 i = 0; i < token.len.value(); i++)
-        if (!tchar(byte_value(token.ptr[i]))) return false;
+    for (::safecpp::range_int<0> i; i < token.len.value(); ++i)
+        if (!tchar(byte_value(token.ptr[i.index()]))) return false;
     return true;
 }
 
@@ -137,14 +140,14 @@ struct CommaItems {
 
 [[nodiscard]] bool request_protocols_valid(const ParsedRequest& request, i64* out_canonical_len) {
     i64 canonical_len = 0;
-    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const Header& header = request.headers[i.index()];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
         CommaItems items{header.value};
         do {
             const Str kToken = items.item();
             if (!protocol_token_valid(kToken) ||
-                token_was_offered_before(request, i, items.start.value(), kToken))
+                token_was_offered_before(request, i.value(), items.start.value(), kToken))
                 return false;
             const i64 separator = canonical_len == 0 ? 0 : 1;
             i64 with_separator = 0;
@@ -183,11 +186,12 @@ struct CommaItems {
                                             i64 storage_capacity,
                                             i64* out_offers_len) {
     if (storage_capacity < kAcceptLength.value()) return false;
-    const i64 capacity = storage_capacity - kAcceptLength.value();
+    i64 capacity;
+    if (sub_overflow(storage_capacity, kAcceptLength.value(), &capacity)) return false;
     u8* const offers = storage + kAcceptLength.index();
     i64 cursor = 0;
-    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const Header& header = request.headers[i.index()];
         if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
         const Str kValue = header.value;
         CommaItems items{kValue};
@@ -243,10 +247,10 @@ bool connection_value_is_valid(Str value, bool* has_upgrade) {
 
 bool upgrade_protocol_valid(Str protocol, bool* is_websocket) {
     i64 slash = protocol.len.value();
-    for (i64 i = 0; i < protocol.len.value(); i++) {
-        if (protocol.ptr[i] != '/') continue;
+    for (::safecpp::range_int<0> i; i < protocol.len.value(); ++i) {
+        if (protocol.ptr[i.index()] != '/') continue;
         if (slash != protocol.len.value()) return false;
-        slash = i;
+        slash = i.value();
     }
     const Str kName = protocol.slice(0, slash);
     if (!protocol_token_valid(kName)) return false;
@@ -305,8 +309,8 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool version_seen = false;
     bool host_seen = false;
     Str version{};
-    for (i64 i = 0; i < range_int{request.header_count}.value(); ++i) {
-        const auto& h = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const auto& h = request.headers[i.index()];
         if (name_is(h.name, "sec-websocket-version", 21)) {
             if (version_seen) return WsHandshakeRequestResult::BadRequest;
             version_seen = true;
@@ -323,12 +327,13 @@ bool ws_connection_list_contains(Str value, Str name) {
         (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
     range_int<0, 1000> number;
-    for (i64 i = 0; i < version.len.value(); ++i) {
-        if (version.ptr[i] < '0' || version.ptr[i] > '9')
+    for (::safecpp::range_int<0> i; i < version.len.value(); ++i) {
+        if (version.ptr[i.index()] < '0' || version.ptr[i.index()] > '9')
             return WsHandshakeRequestResult::BadRequest;
         range_int<0, 10> digit;
         if (!digit.try_set(
-                (range_int{byte_value(version.ptr[i])} - range_int<'0', '0' + 1>{}).value()) ||
+                (range_int{byte_value(version.ptr[i.index()])} - range_int<'0', '0' + 1>{})
+                    .value()) ||
             !number.try_set((number.scaled_by<10>() + digit).value()))
             return WsHandshakeRequestResult::BadRequest;
     }
@@ -348,8 +353,8 @@ bool ws_connection_list_contains(Str value, Str name) {
         (count != 0 && !headers))
         return false;
     bool selected = false;
-    for (i64 i = 0; i < count; ++i) {
-        const auto& h = headers[i];
+    for (::safecpp::range_int<0> i; i < count; ++i) {
+        const auto& h = headers[i.index()];
         if (name_is(h.name, "sec-websocket-accept", 20) ||
             name_is(h.name, "sec-websocket-key", 17) || name_is(h.name, "content-length", 14))
             return false;
@@ -398,8 +403,8 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool version_seen = false;
     Str key{};
     Str version{};
-    for (i64 i = 0; i < range_int{parsed.header_count}.value(); i++) {
-        const Header& header = parsed.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{parsed.header_count}.value(); ++i) {
+        const Header& header = parsed.headers[i.index()];
         if (name_is(header.name, "host", 4)) {
             if (host_seen || trim_ows(header.value).len.value() == 0)
                 return WsHandshakeRequestResult::BadRequest;
@@ -430,12 +435,13 @@ bool ws_connection_list_contains(Str value, Str name) {
         (version.len.value() > 1 && version.ptr[0] == '0'))
         return WsHandshakeRequestResult::BadRequest;
     range_int<0, 1000> version_number;
-    for (i64 i = 0; i < version.len.value(); i++) {
-        if (version.ptr[i] < '0' || version.ptr[i] > '9')
+    for (::safecpp::range_int<0> i; i < version.len.value(); ++i) {
+        if (version.ptr[i.index()] < '0' || version.ptr[i.index()] > '9')
             return WsHandshakeRequestResult::BadRequest;
         range_int<0, 10> digit;
         if (!digit.try_set(
-                (range_int{byte_value(version.ptr[i])} - range_int<'0', '0' + 1>{}).value()) ||
+                (range_int{byte_value(version.ptr[i.index()])} - range_int<'0', '0' + 1>{})
+                    .value()) ||
             !version_number.try_set((version_number.scaled_by<10>() + digit).value()))
             return WsHandshakeRequestResult::BadRequest;
     }
@@ -445,8 +451,8 @@ bool ws_connection_list_contains(Str value, Str name) {
         if (!ws_valid_subprotocol(required_subprotocol))
             return WsHandshakeRequestResult::BadRequest;
         bool offered = false;
-        for (i64 i = 0; i < range_int{parsed.header_count}.value(); i++) {
-            const Header& header = parsed.headers[i];
+        for (::safecpp::range_int<0> i; i < range_int{parsed.header_count}.value(); ++i) {
+            const Header& header = parsed.headers[i.index()];
             if (!name_is(header.name, "sec-websocket-protocol", 22)) continue;
             CommaItems items{header.value};
             do {
@@ -493,8 +499,8 @@ bool ws_connection_list_contains(Str value, Str name) {
     bool upgrade_ok = false;
     bool connection_upgrade = false;
     bool protocol_ok = required_subprotocol.len.value() == 0;
-    for (i64 i = 0; i < range_int{response.header_count}.value(); i++) {
-        const Header& header = response.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{response.header_count}.value(); ++i) {
+        const Header& header = response.headers[i.index()];
         if (name_is(header.name, "upgrade", 7)) {
             if (upgrade_seen) return false;
             upgrade_seen = true;
@@ -561,8 +567,8 @@ bool ws_connection_list_contains(Str value, Str name) {
             " HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: ")) ||
         !put({reinterpret_cast<const char*>(key), key_len}) || !put(lit_str("\r\n")))
         return 0;
-    for (i64 i = 0; i < range_int{request.header_count}.value(); ++i) {
-        const auto& h = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const auto& h = request.headers[i.index()];
         if (name_is(h.name, "connection", 10) || name_is(h.name, "upgrade", 7) ||
             name_is(h.name, "sec-websocket-key", 17) || name_is(h.name, "sec-websocket-accept", 20))
             continue;

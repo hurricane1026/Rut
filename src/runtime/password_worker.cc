@@ -7,6 +7,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/password.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <errno.h>
@@ -113,17 +114,19 @@ PasswordTask PasswordWorker::submit(Str password, Str record) {
         return {};
     range_int<1, __int128_t{kPasswordMaxBytes} + 1> password_length;
     if (!password_length.try_set(password.len.value())) return {};
-    for (u32 i = 0; i < kCapacity; ++i) {
-        auto& slot = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+        auto& slot = slots[i.index()];
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
         // Only this producer publishes Empty slots; the worker cannot touch them.
-        for (i64 j = 0; j < password.len.value(); ++j) slot.password[j] = password.ptr[j];
-        for (i64 j = 0; j < record.len.value(); ++j) slot.record[j] = record.ptr[j];
+        for (::safecpp::range_int<0> j; j < password.len.value(); ++j)
+            slot.password[j.index()] = password.ptr[j.index()];
+        for (::safecpp::range_int<0> j; j < record.len.value(); ++j)
+            slot.record[j.index()] = record.ptr[j.index()];
         slot.password_len = password_length.to<u32>();
         slot.generation = next_generation;
         next_generation = wrap_seq<GenerationSeqTag>(next_generation).next().raw();
         __atomic_store_n(&slot.state, std::to_underlying(Queued), __ATOMIC_RELEASE);
-        return {this, slot.generation, i};
+        return {this, slot.generation, i.to<unsigned>()};
     }
     return {};
 }

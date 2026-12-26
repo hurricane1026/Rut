@@ -1,5 +1,6 @@
 #include "fixture_exact_tcp_reservation_lease.h"
 
+#include "safecpp/range_int.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -324,9 +325,9 @@ bool ExactTcpReservationLease::validate_socket(Diagnostic& diagnostic) const {
     const ssize_t link_size = count > 0 && static_cast<std::size_t>(count) < path.size()
                                   ? readlink(path.data(), link.data(), link.size())
                                   : -1;
-    if (link_size < 0 || static_cast<std::size_t>(link_size) == link.size() ||
-        std::string(link.data(), static_cast<std::size_t>(link_size)) !=
-            socket_identity_.proc_link) {
+    safecpp::range_int<0, link.size()> admitted_link_size;
+    if (!admitted_link_size.try_set(link_size) ||
+        std::string(link.data(), admitted_link_size.index()) != socket_identity_.proc_link) {
         fail(diagnostic, FailurePhase::Identity, errno == 0 ? ESTALE : errno);
         return false;
     }

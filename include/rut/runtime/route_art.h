@@ -71,6 +71,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/route_trie.h"  // for kMethodSlots, method_slot, TrieNode::kInvalidRoute
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -174,7 +175,8 @@ struct ArtNode256 {
     u16 child_count = 0;
 
     ArtNode256() {
-        for (u32 i = 0; i < 256; i++) children[i] = kArtInvalidChildRef;
+        for (const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+            children[i.index()] = kArtInvalidChildRef;
     }
 };
 

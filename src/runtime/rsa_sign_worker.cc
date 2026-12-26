@@ -4,6 +4,7 @@
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -149,15 +150,15 @@ RsaSignTask RsaSignWorker::submit(Str message) {
         return {};
     range_int<1, kMaxMessageBytes + 1> size;
     if (!size.try_set(message.len.value())) return {};
-    for (i64 i = 0; i < kCapacity; ++i) {
-        auto& slot = slots[i];
+    for (::safecpp::range_int<0, __int128_t{kCapacity} + 1> i; i < kCapacity; ++i) {
+        auto& slot = slots[i.index()];
         if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
         __builtin_memcpy(slot.message, message.ptr, size.to_u64());
         slot.message_len = size.value();
         slot.generation = next_generation;
         next_generation = wrap_seq<GenerationSeqTag>(next_generation).next().raw();
         __atomic_store_n(&slot.state, Queued, __ATOMIC_RELEASE);
-        return {this, slot.generation, i};
+        return {this, slot.generation, i.value()};
     }
     return {};
 }

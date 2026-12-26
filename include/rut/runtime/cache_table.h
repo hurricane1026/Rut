@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 #include <sys/mman.h>
@@ -127,9 +128,9 @@ struct CacheTable {
         if (slots == nullptr) return false;
         const KeyHash hash = hash_key(key);
         Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
-        for (i64 w = 0; w < kWays; w++) {
-            if (set[w].key_hash == hash) {
-                *out = set[w].value;
+        for (::safecpp::range_int<0, __int128_t{kWays} + 1> w; w < kWays; ++w) {
+            if (set[w.index()].key_hash == hash) {
+                *out = set[w.index()].value;
                 return true;
             }
         }
@@ -141,17 +142,17 @@ struct CacheTable {
         const KeyHash hash = hash_key(key);
         Slot* set = slots + set_index(hash).scaled_by<kWays>().index();
         i64 victim = 0;
-        for (i64 w = 0; w < kWays; w++) {
-            if (set[w].key_hash == hash) {  // match → update in place
-                set[w].value = value;
+        for (::safecpp::range_int<0, __int128_t{kWays} + 1> w; w < kWays; ++w) {
+            if (set[w.index()].key_hash == hash) {  // match → update in place
+                set[w.index()].value = value;
                 return;
             }
-            if (set[w].key_hash == kEmptyHash) {  // empty → insert
-                set[w].key_hash = hash;
-                set[w].value = value;
+            if (set[w.index()].key_hash == kEmptyHash) {  // empty → insert
+                set[w.index()].key_hash = hash;
+                set[w.index()].value = value;
                 return;
             }
-            if (set[w].value < set[victim].value) victim = w;
+            if (set[w.index()].value < set[victim].value) victim = w.value();
         }
         // Full set → evict the min-value slot (most-idle under GCRA tats,
         // oldest window under packed sliding windows).
@@ -209,8 +210,8 @@ inline CacheRegistry& cache_registry() {
 // Never returns 0 (0 marks an empty thread-local identity slot).
 [[nodiscard]] inline u64 cache_instance_identity(const char* name, i64 name_len) {
     ModularBits<u64> h{0xCBF29CE484222325ull};
-    for (i64 i = 0; i < name_len; i++) {
-        h ^= ModularBits<u64>{byte_value(name[i])};
+    for (::safecpp::range_int<0> i; i < name_len; ++i) {
+        h ^= ModularBits<u64>{byte_value(name[i.index()])};
         h *= ModularBits<u64>{0x100000001B3ull};
     }
     return h.bits() == 0 ? 1 : h.bits();
@@ -245,7 +246,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
         // constant (a fixed seed would let colliding key sets be
         // precomputed against Cache-backed rate limits).
         u64 s = 0;
-        for (int tries = 0; tries < 16 && s == 0; tries++) {
+        for (::safecpp::range_int<0, 17> tries; tries < 16 && s == 0; ++tries) {
 #ifdef __APPLE__
             arc4random_buf(&s, sizeof(s));
 #else
@@ -277,18 +278,19 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
     // later ones, and could expose a mixed snapshot under reordering.
     const u32 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);  // odd
     const i64 old_count = reg.count.load(std::memory_order_relaxed);
-    for (i64 i = 0; i < count; i++) {
+    for (::safecpp::range_int<0> i; i < count; ++i) {
         // Same (identity, capacity) as the currently-published slot keeps
         // its birth generation (state persistence); anything else is born
         // at this publish.
-        const bool same = i < old_count &&
-                          reg.identities[i].load(std::memory_order_relaxed) == identities[i] &&
-                          reg.capacities[i].load(std::memory_order_relaxed) == capacities[i];
+        const bool same =
+            i.value() < old_count &&
+            reg.identities[i.index()].load(std::memory_order_relaxed) == identities[i.index()] &&
+            reg.capacities[i.index()].load(std::memory_order_relaxed) == capacities[i.index()];
         if (!same)
-            reg.birth_generations[i].store(wrap_seq<GenerationSeqTag>(prev_gen).next(2).raw(),
-                                           std::memory_order_relaxed);
-        reg.capacities[i].store(capacities[i], std::memory_order_relaxed);
-        reg.identities[i].store(identities[i], std::memory_order_relaxed);
+            reg.birth_generations[i.index()].store(
+                wrap_seq<GenerationSeqTag>(prev_gen).next(2).raw(), std::memory_order_relaxed);
+        reg.capacities[i.index()].store(capacities[i.index()], std::memory_order_relaxed);
+        reg.identities[i.index()].store(identities[i.index()], std::memory_order_relaxed);
     }
     reg.count.store(count, std::memory_order_relaxed);
     reg.owner.store(reinterpret_cast<uintptr_t>(owner), std::memory_order_relaxed);

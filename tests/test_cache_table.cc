@@ -2,6 +2,7 @@
 // (docs/language-card.md, Cache section) — 4-way set-associative, min-value victim,
 // seeded mix, mmap'd fixed capacity.
 #include "rut/runtime/cache_table.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <atomic>
 #include <thread>
@@ -100,9 +101,9 @@ TEST(cache_table, seed_changes_slot_assignment) {
     REQUIRE(a.init(1024, 0x1111u));
     REQUIRE(b.init(1024, 0x2222u));
     bool any_differs = false;
-    for (u32 key = 1; key <= 64 && !any_differs; key++) {
-        const i64 ha = a.set_index(a.hash_key(key)).index();
-        const i64 hb = b.set_index(b.hash_key(key)).index();
+    for (::safecpp::range_int<1, 66> key; key <= 64 && !any_differs; ++key) {
+        const i64 ha = a.set_index(a.hash_key(key.to<unsigned>())).index();
+        const i64 hb = b.set_index(b.hash_key(key.to<unsigned>())).index();
         any_differs = ha != hb;
     }
     CHECK(any_differs);

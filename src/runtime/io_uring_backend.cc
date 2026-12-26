@@ -16,6 +16,7 @@
 #include "rut/runtime/io_uring_memlock.h"
 #include "rut/runtime/response_read_deadline.h"
 #include "rut/runtime/send_progress.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <errno.h>
@@ -317,9 +318,9 @@ void IoUringBackend::publish_sqe() {
         send_state.entries.destroy();
         return core::make_unexpected(upstream.error());
     }
-    for (u32 i = 0; i < capacity; i++) {
-        send_state.initialize(i, IoEventType::Send);
-        upstream_send_state.initialize(i, IoEventType::UpstreamSend);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+        send_state.initialize(i.to<unsigned>(), IoEventType::Send);
+        upstream_send_state.initialize(i.to<unsigned>(), IoEventType::UpstreamSend);
     }
     connection_capacity = capacity;
     return {};
@@ -610,8 +611,8 @@ core::Expected<void, Error> IoUringBackend::setup_buf_ring() {
         range_int<1, 0x7fffffffffffffffLL> page_bytes;
         bool registration_is_valid =
             page_bytes.try_set(page_size) && reg.ring_addr != 0 &&
-            (reg.ring_addr % page_bytes.to_u64()) == 0 && reg.ring_entries == kProvidedBufCount &&
-            reg.ring_entries != 0 &&
+            bounded_remainder(reg.ring_addr, page_bytes) == 0 &&
+            reg.ring_entries == kProvidedBufCount && reg.ring_entries != 0 &&
             (reg.ring_entries & (range_constant<kProvidedBufCount>() - range_constant<1>())
                                     .to<decltype(reg.ring_entries)>()) == 0 &&
             reg.ring_entries < 65536u && reg.bgid == kBufGroupId && reg.flags == 0;
@@ -738,10 +739,13 @@ public:
     }
 
     [[nodiscard]] bool append_overflow(Connection& conn, i64 prefix, i64 total) const {
-        if (!contains(total) || prefix < 0 || prefix > total) return false;
+        i64 remaining;
+        if (!contains(total) || prefix < 0 || prefix > total ||
+            sub_overflow(total, prefix, &remaining))
+            return false;
         return conn.response_body_tail.append(*ring.response_pool,
                                               ring.provided_buffer_data(id) + prefix,
-                                              total - prefix,
+                                              remaining,
                                               conn.buffered_response_bulk_after());
     }
 };
@@ -2466,11 +2470,11 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 // A retry must not invalidate earlier fragments in this batch.
                 if (cqe->res == -ENOBUFS && !(cqe->flags & IORING_CQE_F_BUFFER)) {
                     bool prior_fragment = false;
-                    for (i64 i = 0; i < range_int{count}.value(); ++i)
+                    for (::safecpp::range_int<0> i; i < range_int{count}.value(); ++i)
                         prior_fragment |=
-                            events[i].conn_id == conn_id && events[i].upstream_recv_ticket &&
-                            events[i].more &&
-                            events[i].upstream_generation == event.upstream_generation;
+                            events[i.index()].conn_id == conn_id &&
+                            events[i.index()].upstream_recv_ticket && events[i.index()].more &&
+                            events[i.index()].upstream_generation == event.upstream_generation;
                     if (prior_fragment) break;
                 }
                 conn.recv_terminal_harvested = true;

@@ -1,6 +1,7 @@
 #include "fault_injection.h"
 #include "posix.h"
 #include "rut/runtime/access_log_live_writer.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <atomic>
 #include <string>
@@ -86,8 +87,8 @@ bool read_exact(i32 fd, u64 length) {
         const size_t wanted = remaining < sizeof(bytes) ? size_t{remaining} : sizeof(bytes);
         const ssize_t result = read(fd, bytes, wanted);
         if (result > 0) {
-            for (ssize_t i = 0; i < result; i++) {
-                if (bytes[i] != 'x') return false;
+            for (::safecpp::range_int<0> i; i < result; ++i) {
+                if (bytes[i.index()] != 'x') return false;
             }
             test::add_test_count(read_count, test::checked_test_integer<size_t>(result));
             continue;
@@ -157,8 +158,8 @@ std::vector<u32> parse_lines(const std::string& bytes) {
 }
 
 u32 index_of(const std::vector<u32>& values, u32 needle) {
-    for (size_t i = 0; i < values.size(); test::add_test_count(i)) {
-        if (values[i] == needle) return i;
+    for (::safecpp::range_int<0> i; i < values.size(); ++i) {
+        if (values[i.index()] == needle) return i.to_u64();
     }
     return static_cast<u32>(values.size());
 }
@@ -172,7 +173,7 @@ u32 count_of(const std::vector<u32>& values, u32 needle) {
 }
 
 bool wait_for_committed(const LiveAccessLogRing& ring, u64 position) {
-    for (u32 attempt = 0u; attempt < 1'000'000u; attempt++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> attempt; attempt < 1'000'000u; ++attempt) {
         if (ring.committed_pos.load(std::memory_order_acquire) == position) return true;
         sched_yield();
     }
@@ -241,10 +242,10 @@ TEST(access_log_live_writer, notified_records_are_exact_and_acknowledged_only_by
 
     const u32 sizes[] = {0u, 102u, 4294967295u};
     LiveAccessLogTicket tickets[3];
-    for (u32 i = 0; i < 3u; i++) {
-        const auto published = ring.try_publish(request_size_entry(sizes[i]));
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        const auto published = ring.try_publish(request_size_entry(sizes[i.index()]));
         REQUIRE(published.status == LiveAccessLogPublishStatus::Published);
-        tickets[i] = published.ticket;
+        tickets[i.index()] = published.ticket;
         const auto notified = session.notify(0u);
         CHECK(notified == SourceLiveAccessLogNotifyStatus::Notified ||
               notified == SourceLiveAccessLogNotifyStatus::Coalesced);

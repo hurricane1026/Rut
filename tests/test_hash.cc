@@ -4,6 +4,7 @@
 #include "rut/runtime/password.h"
 #include "rut/runtime/password_request.h"
 #include "rut/runtime/password_worker.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <errno.h>
@@ -396,16 +397,16 @@ TEST(password, independent_pbkdf2_vectors) {
         lit_str("3bc37118e625093e9b79ed08930ea7af7389591233fdd92dddf369371e60dbc0"),
         lit_str("ca6e6d4f7568ea657b09ce12636e811a2567b66d62f4a38c9a0752e3977d3e5d"),
         lit_str("41ff739e02993513386b70b4c6781e18f8be16f03ad67d744de353d9117fbba9")};
-    for (u32 i = 0; i < 3; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         char output[kPasswordRecordBytes + 1]{};
         output[kPasswordRecordBytes] = '!';
         u32 length = 999;
-        REQUIRE(
-            password_hash(passwords[i], {kPasswordSalt, 16}, output, kPasswordRecordBytes, length));
+        REQUIRE(password_hash(
+            passwords[i.index()], {kPasswordSalt, 16}, output, kPasswordRecordBytes, length));
         CHECK(length == kPasswordRecordBytes);
         CHECK(output[kPasswordRecordBytes] == '!');
-        CHECK((Str{output + length - 64, 64}.eq(keys[i])));
-        CHECK(password_verify(passwords[i], {output, length}));
+        CHECK((Str{output + length - 64, 64}.eq(keys[i.index()])));
+        CHECK(password_verify(passwords[i.index()], {output, length}));
     }
     CHECK(!password_verify(lit_str("Password"), kPasswordRecord));
     CHECK(!password_verify(lit_str("password!"), kPasswordRecord));
@@ -422,14 +423,17 @@ TEST(password, maximum_length_and_overlapping_buffers) {
         lit_str("e7ca86fcdbb39bab2f02b6f9ef1225d6009bf5e88f5c1520d8d142bb2b331454"))));
     CHECK(password_verify({password, sizeof(password)}, {output, length}));
     // The native API stages output, so an overlapping salt is consumed first.
-    for (u32 j = 0; j < 16; ++j) output[j] = kPasswordSalt[j];
+    for (const auto j : ::safecpp::checked_index_range<16>::constant<16>())
+        output[j.index()] = kPasswordSalt[j.index()];
     REQUIRE(password_hash(lit_str("password"), {output, 16}, output, sizeof(output), length));
     CHECK((Str{output, length}.eq(kPasswordRecord)));
 }
 
 TEST(password, malformed_records_and_invalid_inputs) {
     char record[kPasswordRecordBytes + 1];
-    for (u32 i = 0; i < kPasswordRecordBytes; ++i) record[i] = kPasswordRecord.ptr[i];
+    for (::safecpp::range_int<0, __int128_t{kPasswordRecordBytes} + 1> i; i < kPasswordRecordBytes;
+         ++i)
+        record[i.index()] = kPasswordRecord.ptr[i.index()];
     record[kPasswordRecordBytes] = 0;
     CHECK(!password_verify(lit_str("password"), {nullptr, kPasswordRecordBytes}));
     CHECK(!password_verify(lit_str("password"), {record, kPasswordRecordBytes - 1}));
@@ -474,7 +478,7 @@ TEST(password, random_salt_failure_and_preflight) {
     u32 calls = 0;
     auto entropy = [&](u8* bytes, u32 count) -> i32 {
         test::add_test_count(calls);
-        for (u32 i = 0; i < count; ++i) bytes[i] = 42;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) bytes[i.index()] = 42;
         return -1;
     };
     CHECK(!detail::password_hash_random({}, output, sizeof(output), length, entropy));
@@ -494,14 +498,16 @@ TEST(password, random_salt_failure_and_preflight) {
     // Partial writes followed by failure never produce a stored credential.
     const i32 results[] = {-1, 0, 1, 15, 17};
     for (i32 result : results) {
-        CHECK(!detail::password_hash_random(lit_str("password"),
-                                            output,
-                                            sizeof(output),
-                                            length,
-                                            [result](u8* bytes, u32 count) -> i32 {
-                                                for (u32 i = 0; i < count; ++i) bytes[i] = 9;
-                                                return result;
-                                            }));
+        CHECK(!detail::password_hash_random(
+            lit_str("password"),
+            output,
+            sizeof(output),
+            length,
+            [result](u8* bytes, unsigned count) -> int {
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < count; ++i)
+                    bytes[i.index()] = 9;
+                return result;
+            }));
         CHECK(length == 0);
         for (char c : output) CHECK(c == '!');
     }
@@ -512,16 +518,17 @@ TEST(password, random_salt_success_and_system_entropy) {
     output[kPasswordRecordBytes] = '!';
     u32 length = 0;
     u32 calls = 0;
-    REQUIRE(detail::password_hash_random(lit_str("password"),
-                                         output,
-                                         kPasswordRecordBytes,
-                                         length,
-                                         [&](u8* bytes, u32 count) -> i32 {
-                                             test::add_test_count(calls);
-                                             for (u32 i = 0; i < count; ++i)
-                                                 bytes[i] = static_cast<u8>(i);
-                                             return static_cast<i32>(count);
-                                         }));
+    REQUIRE(detail::password_hash_random(
+        lit_str("password"),
+        output,
+        kPasswordRecordBytes,
+        length,
+        [&](u8* bytes, unsigned count) -> int {
+            test::add_test_count(calls);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i.to<unsigned>() < count; ++i)
+                bytes[i.index()] = ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
+            return ::rut::test::checked_test_integer<int>(count);
+        }));
     CHECK(calls == 1);
     CHECK((Str{output, length}.eq(kPasswordRecord)));
     CHECK(output[kPasswordRecordBytes] == '!');
@@ -536,7 +543,7 @@ TEST(password, random_salt_success_and_system_entropy) {
 namespace {
 PasswordTaskStatus wait_password(PasswordWorker& worker, PasswordTask task, bool running = false) {
     const timespec pause = {0, 1000000};
-    for (u32 i = 0; i < 30000; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<30000>::constant<30000>()) {
         auto status = worker.poll(task);
         if (running && status == PasswordTaskStatus::Running) return status;
         if (status != PasswordTaskStatus::Queued && status != PasswordTaskStatus::Running)
@@ -574,7 +581,8 @@ TEST(password_worker, copied_inputs_and_consumed_generation) {
     REQUIRE(worker.start().has_value());
     char password[] = "password";
     char record[kPasswordRecordBytes];
-    for (u32 i = 0; i < sizeof(record); ++i) record[i] = kPasswordRecord.ptr[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(record)} + 1> i; i < sizeof(record); ++i)
+        record[i.index()] = kPasswordRecord.ptr[i.index()];
     const auto first = worker.submit({password, 8}, {record, sizeof(record)});
     REQUIRE(first.owner != nullptr);
     for (char& c : password) c = 'x';
@@ -608,9 +616,11 @@ TEST(password_worker, saturation_cancel_running_and_queued) {
     if (observed == PasswordTaskStatus::Running) CHECK(worker.cancel(tasks[0]));
     CHECK(!worker.cancel(tasks[0]));
     CHECK(worker.poll(tasks[0]) == PasswordTaskStatus::Invalid);
-    for (u32 i = 1; i < PasswordWorker::kCapacity; ++i) {
-        CHECK(worker.cancel(tasks[i]));
-        CHECK(worker.poll(tasks[i]) == PasswordTaskStatus::Invalid);
+    for (::safecpp::range_int<1, __int128_t{PasswordWorker::kCapacity} + 1> i;
+         i < PasswordWorker::kCapacity;
+         ++i) {
+        CHECK(worker.cancel(tasks[i.index()]));
+        CHECK(worker.poll(tasks[i.index()]) == PasswordTaskStatus::Invalid);
     }
     // stop waits only for in-flight work and wipes queued cancelled jobs.
     worker.stop();
@@ -766,7 +776,7 @@ TEST(password_request, queue_pressure_and_pending_timeout) {
 
 TEST(password_worker, completion_fd_restart_and_cancel_cleanup) {
     PasswordWorker worker;
-    for (u32 attempt = 0; attempt < 3; ++attempt) {
+    for ([[maybe_unused]] const auto attempt : ::safecpp::checked_index_range<3>::constant<3>()) {
         REQUIRE(worker.start().has_value());
         const auto task = worker.submit(lit_str("password"), kPasswordRecord);
         REQUIRE(task.owner != nullptr);
@@ -826,20 +836,20 @@ TEST(hash, consistent_hash_seed_visits_first_and_last_nibbles) {
 TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
     sockaddr_in addresses[8]{};
     u16 weights[8] = {1, 3, 1, 1, 1, 1, 1, 1};
-    for (u32 i = 0; i < 8; ++i) {
-        addresses[i].sin_family = AF_INET;
-        addresses[i].sin_addr.s_addr = htonl(0x7f000001);
-        addresses[i].sin_port = htons(test::checked_test_sum<u16>(9000, i));
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        addresses[i.index()].sin_family = AF_INET;
+        addresses[i.index()].sin_addr.s_addr = htonl(0x7f000001);
+        addresses[i.index()].sin_port = htons(test::checked_test_sum<u16>(9000, i.to<unsigned>()));
     }
     u32 hits[2]{};
     ForwardLoadBalance spec{};
     spec.hash_status = 1;
     constexpr Str seed = lit_str("0123456789abcdef0123456789abcdef");
-    for (u32 k = 0; k < 100000; ++k) {
-        const u8 key[] = {static_cast<u8>(k >> 24),
-                          static_cast<u8>(k >> 16),
-                          static_cast<u8>(k >> 8),
-                          static_cast<u8>(k)};
+    for (::safecpp::range_int<0, 100001> k; k < 100000; ++k) {
+        const u8 key[] = {::safecpp::bounded_remainder<256>(k.to_u64() >> 24).to<u8>(),
+                          ::safecpp::bounded_remainder<256>(k.to_u64() >> 16).to<u8>(),
+                          ::safecpp::bounded_remainder<256>(k.to_u64() >> 8).to<u8>(),
+                          ::safecpp::bounded_remainder<256>(k.to_u64()).to<u8>()};
         REQUIRE(consistent_hash_digest(
             {reinterpret_cast<const char*>(key), 4}, 1, seed, spec.hash_digest));
         const u32 old = select_consistent_hash(spec, addresses, weights, 2, 3);
@@ -877,10 +887,10 @@ TEST(hash, consistent_hash_bounded_cost_and_max_u16_weight) {
 
     sockaddr_in addresses[2]{};
     constexpr u16 kPorts[]{9100, 9101};
-    for (i64 i = 0; i < 2; ++i) {
-        addresses[i].sin_family = AF_INET;
-        addresses[i].sin_addr.s_addr = htonl(0x7f000001);
-        addresses[i].sin_port = htons(kPorts[i]);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        addresses[i.index()].sin_family = AF_INET;
+        addresses[i.index()].sin_addr.s_addr = htonl(0x7f000001);
+        addresses[i.index()].sin_port = htons(kPorts[i.index()]);
     }
     ConsistentHashCost cost;
     REQUIRE(consistent_hash_score(spec.hash_digest, addresses[0], cost));

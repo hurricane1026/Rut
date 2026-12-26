@@ -1,3 +1,4 @@
+#include "rut/common/checked_step_c.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <stddef.h>
@@ -21,7 +22,7 @@ int main(void) {
             RUT_CRYPTO_SHA256_V1, input, sizeof(input), NULL, 0, 0, out, sizeof(out), &len) ||
         len != sizeof(expected))
         return 1;
-    for (uint32_t i = 0; i < sizeof(expected); ++i)
+    for (size_t i = 0; i < sizeof(expected); rut_advance_index(&i))
         if (out[i] != expected[i]) return 2;
     out[0] = 0xa5;
     len = 999;
@@ -67,7 +68,7 @@ int main(void) {
                               &len) ||
         len != sizeof(hmac_expected))
         return 9;
-    for (uint32_t i = 0; i < sizeof(hmac_expected); ++i)
+    for (size_t i = 0; i < sizeof(hmac_expected); rut_advance_index(&i))
         if (out[i] != hmac_expected[i]) return 10;
     const rut_crypto_span_v1 parts[] = {{message, 3}, {message + 3, sizeof(message) - 3}};
     if (!rut_crypto_digest_parts_v1(RUT_CRYPTO_SHA256_V1,
@@ -81,7 +82,7 @@ int main(void) {
                                     &len) ||
         len != sizeof(hmac_expected))
         return 11;
-    for (uint32_t i = 0; i < sizeof(hmac_expected); ++i)
+    for (size_t i = 0; i < sizeof(hmac_expected); rut_advance_index(&i))
         if (out[i] != hmac_expected[i]) return 12;
     out[0] = 0xa5;
     if (rut_crypto_digest_parts_v1(
@@ -101,7 +102,7 @@ int main(void) {
         len != 0 || out[0] != 0xa5)
         return 14;
     uint8_t long_key[4097];
-    for (uint32_t i = 0; i < sizeof(long_key); ++i) long_key[i] = 'k';
+    for (size_t i = 0; i < sizeof(long_key); rut_advance_index(&i)) long_key[i] = 'k';
     static const uint8_t jwt[] = {'j', 'w', 't'};
     static const uint8_t long_expected[32] = {0xce, 0xae, 0x45, 0xc6, 0xee, 0xa0, 0x33, 0x30,
                                               0x44, 0xd2, 0xfd, 0x01, 0x48, 0x68, 0xf8, 0x18,
@@ -117,7 +118,7 @@ int main(void) {
                                      &len) ||
         len != 32)
         return 15;
-    for (uint32_t i = 0; i < sizeof(long_expected); ++i)
+    for (size_t i = 0; i < sizeof(long_expected); rut_advance_index(&i))
         if (out[i] != long_expected[i]) return 16;
     out[0] = 0xa5;
     if (rut_crypto_hmac_long_key_v1(RUT_CRYPTO_SHA256_V1,
@@ -148,7 +149,7 @@ int main(void) {
         out[0] != 'Y' || out[1] != 'W' || out[2] != 'J' || out[3] != 'j' || out[4] != 0)
         return 22;
     rut_crypto_clear_v1(out, sizeof(out));
-    for (uint32_t i = 0; i < sizeof(out); ++i)
+    for (size_t i = 0; i < sizeof(out); rut_advance_index(&i))
         if (out[i] != 0) return 23;
     out[0] = 0xa5;
     if (rut_crypto_digest_hex_v1(
@@ -161,7 +162,7 @@ int main(void) {
             RUT_CRYPTO_SHA256_V1, input, sizeof(input), NULL, 0, 0, out, sizeof(out), &len) ||
         len != 64)
         return 25;
-    for (uint32_t i = 0; i < len; ++i)
+    for (size_t i = 0; i < len; rut_advance_index(&i))
         if (out[i] != (uint8_t)hex_expected[i]) return 26;
     return 0;
 }

@@ -3,6 +3,7 @@
 #include "rut/common/http_header_validation.h"
 #include "rut/common/route_host.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -16,8 +17,8 @@ constexpr bool valid_active_health_timeout(u32 milliseconds) {
 // Preserve the configured spelling while reusing the existing authority parser.
 inline bool active_health_host_valid(Str authority) {
     if (!authority.ptr || authority.len.value() <= 0 || authority.len.value() > 260) return false;
-    for (i64 i = 0; i < authority.len.value(); ++i) {
-        const auto c = byte_value(authority.ptr[i]);
+    for (::safecpp::range_int<0> i; i < authority.len.value(); ++i) {
+        const auto c = byte_value(authority.ptr[i.index()]);
         if (c <= 0x20 || c == 0x7f || c == ',' || c == '*') return false;
     }
     char normalized[254];
@@ -41,8 +42,8 @@ struct ActiveHealthHeaders {
 
     bool valid() const {
         if (count > kMaxCount) return false;
-        for (u32 i = 0; i < count; ++i) {
-            const auto& e = entries[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            const auto& e = entries[i.index()];
             if (e.name_len > kMaxName || e.value_len > kMaxValue ||
                 validate_response_header(
                     e.name, range_int{e.name_len}, e.value, range_int{e.value_len}) !=
@@ -55,9 +56,9 @@ struct ActiveHealthHeaders {
                 http_header_name_eq_ci(e.name, e.name_len, "Upgrade", 7) ||
                 http_header_name_eq_ci(e.name, e.name_len, "Proxy-Connection", 16))
                 return false;
-            for (u32 j = 0; j < i; ++j)
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < i.to<unsigned>(); ++j)
                 if (http_header_name_eq_ci(
-                        e.name, e.name_len, entries[j].name, entries[j].name_len))
+                        e.name, e.name_len, entries[j.index()].name, entries[j.index()].name_len))
                     return false;
         }
         return true;
@@ -97,16 +98,16 @@ struct PassiveHealthPolicy {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (statuses[word.index()] & (u64{1} << bit.to_u64())) != 0;
+        return (statuses[word.index()] & bit_mask_at<u64>(bit)) != 0;
     }
     constexpr bool valid() const {
         if (!enabled) return true;
         if (!successes || !(tcp_failures || timeouts || http_failures)) return false;
         bool healthy = false, unhealthy = false;
-        for (u32 i = 0; i < kWords; ++i) {
-            if (healthy_statuses[i] & unhealthy_statuses[i]) return false;
-            healthy |= healthy_statuses[i] != 0;
-            unhealthy |= unhealthy_statuses[i] != 0;
+        for (::safecpp::range_int<0, __int128_t{kWords} + 1> i; i < kWords; ++i) {
+            if (healthy_statuses[i.index()] & unhealthy_statuses[i.index()]) return false;
+            healthy |= healthy_statuses[i.index()] != 0;
+            unhealthy |= unhealthy_statuses[i.index()] != 0;
         }
         // The last word has only sixteen valid bits (HTTP 584..599).
         if ((healthy_statuses[6] | unhealthy_statuses[6]) >> 16u) return false;
@@ -123,11 +124,11 @@ struct ActiveHealthStatuses {
         const auto offset = code - range_constant<200>();
         const auto word = offset.divided_by<64>();
         const auto bit = bounded_remainder<64>(offset.to_u64());
-        return (word.at(words) & (u64{1} << bit.to_u64())) != 0;
+        return (word.at(words) & bit_mask_at<u64>(bit)) != 0;
     }
     constexpr bool empty() const {
-        for (u32 i = 0; i < kWords; ++i)
-            if (words[i]) return false;
+        for (::safecpp::range_int<0, __int128_t{kWords} + 1> i; i < kWords; ++i)
+            if (words[i.index()]) return false;
         return true;
     }
     [[nodiscard]] constexpr bool valid() const { return (words[6] >> 16u) == 0; }
@@ -154,15 +155,17 @@ inline bool valid_active_health_check(ActiveHealthType type,
     if (thresholds.classified() && statuses.empty() && status < 200) return false;
     if (!unhealthy.empty()) {
         if (statuses.empty() && (status < 200 || unhealthy.contains(status))) return false;
-        for (u32 i = 0; i < ActiveHealthStatuses::kWords; ++i)
-            if (statuses.words[i] & unhealthy.words[i]) return false;
+        for (::safecpp::range_int<0, __int128_t{ActiveHealthStatuses::kWords} + 1> i;
+             i < ActiveHealthStatuses::kWords;
+             ++i)
+            if (statuses.words[i.index()] & unhealthy.words[i.index()]) return false;
     }
     if (type != ActiveHealthType::Http || !path || !path_len || path[0] != '/' ||
         (statuses.empty() ? (status < 100 || status > 599) : status != 0))
         return false;
     const i64 path_length = range_int{path_len}.value();
-    for (i64 i = 0; i < path_length; ++i) {
-        const auto kCh = byte_value(path[i]);
+    for (::safecpp::range_int<0> i; i < path_length; ++i) {
+        const auto kCh = byte_value(path[i.index()]);
         if (kCh <= 0x20 || kCh == 0x7f) return false;
     }
     return true;

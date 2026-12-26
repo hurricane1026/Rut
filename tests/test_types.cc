@@ -1,4 +1,5 @@
 #include "../testing/posix.h"
+#include "safecpp/checked_index_range.h"
 // Tests for common/types.h: Str, FixedVec, ListNode
 #include "rut/common/byte_span.h"
 #include "rut/common/checked_index_range.h"
@@ -14,6 +15,62 @@
 #include <unistd.h>
 
 using namespace rut;
+
+static_assert([] {
+    i64 value = INT64_MAX;
+    if (try_sum(value, 1, &value) || value != INT64_MAX) return false;
+    if (try_product(value, 2, &value) || value != INT64_MAX) return false;
+    if (!try_difference(value, INT64_MAX, &value) || value != 0) return false;
+    if (!try_sum(value, INT64_MIN, &value) || value != INT64_MIN) return false;
+    if (try_difference(value, 1, &value) || value != INT64_MIN) return false;
+    if (try_product(value, -1, &value) || value != INT64_MIN) return false;
+    u8 narrow = 7;
+    if (try_sum(255, 1, &narrow) || narrow != 7) return false;
+    return try_product(narrow, 3, &narrow) && narrow == 21;
+}());
+
+static_assert([] {
+    i64 value = 17;
+    if (try_signed_divide(INT64_MIN, i64{-1}, &value) || value != 17) return false;
+    if (try_signed_divide(value, i64{0}, &value) || value != 17) return false;
+    if (try_signed_remainder(value, i64{0}, &value) || value != 17) return false;
+    if (!try_signed_remainder(INT64_MIN, i64{-1}, &value) || value != 0) return false;
+    if (!try_signed_divide(i64{-17}, i64{3}, &value) || value != -5) return false;
+    if (!try_signed_remainder(value, i64{3}, &value) || value != -2) return false;
+    return try_signed_divide(value, i64{-1}, &value) && value == 2;
+}());
+
+template <typename Word, typename Distance>
+concept SupportsRightShift =
+    requires(Word word, Distance distance) { bounded_shift_right(word, distance); };
+
+static_assert(SupportsRightShift<u8, range_int<0, 8>>);
+static_assert(!SupportsRightShift<u8, range_int<0, 9>>);
+static_assert(!SupportsRightShift<u64, range_int<-1, 1>>);
+static_assert(!SupportsRightShift<u64, range_int<0, 65>>);
+static_assert(!SupportsRightShift<i64, range_int<0, 64>>);
+static_assert(bounded_shift_right(u8{0x80}, range_constant<7>()) == 1);
+static_assert(bounded_shift_right(UINT64_MAX, range_constant<0>()) == UINT64_MAX);
+static_assert(bounded_shift_right(UINT64_MAX, range_constant<63>()) == 1);
+static_assert(bounded_shift_right(~__uint128_t{0}, range_constant<127>()) == 1);
+
+template <typename Word, typename Position>
+concept SupportsBitMask = requires(Position pos) { bit_mask_at<Word>(pos); };
+
+static_assert(bit_mask_at<u8>(range_constant<7>()) == 0x80u);
+static_assert(bit_mask_at<u16>(range_constant<15>()) == 0x8000u);
+static_assert(!SupportsBitMask<u16, range_int<0, 17>>);
+static_assert(SupportsBitMask<unsigned, range_int<0, 32>>);
+static_assert(SupportsBitMask<u64, range_int<0, 64>>);
+static_assert(!SupportsBitMask<unsigned, range_int<0, 33>>);
+static_assert(!SupportsBitMask<u64, range_int<-1, 64>>);
+static_assert(!SupportsBitMask<u64, range_int<0, 65>>);
+static_assert(!SupportsBitMask<i64, range_int<0, 63>>);
+static_assert(bit_mask_at<unsigned>(range_constant<0>()) == 1u);
+static_assert(bit_mask_at<unsigned>(range_constant<31>()) == 0x80000000u);
+static_assert(bit_mask_at<u64>(range_constant<63>()) == 0x8000000000000000ull);
+static_assert(bit_mask_at<__uint128_t>(range_constant<127>()) >> 64u == 0x8000000000000000ull);
+
 template <typename T, unsigned Shift>
 constexpr bool supports_wrapping_shift =
     requires(ModularBits<T> value) { value.template shift_left<Shift>(); };
@@ -871,7 +928,7 @@ template <detail::WrappingInteger T>
         for (const T value : values) {
             const T low_bits = maximum >> 1u;
             T expected = value;
-            for (u64 i = 0; i < distance.to_u64(); test::add_test_count(i)) {
+            for (::safecpp::range_int<0> i; i < distance.to_u64(); ++i) {
                 if (safecpp::mul_overflow(expected & low_bits, 2u, &expected)) return false;
             }
             if (ModularBits{value}.shift_left(distance).bits() != expected) return false;

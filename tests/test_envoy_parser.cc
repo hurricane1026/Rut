@@ -1,5 +1,6 @@
 #include "rut/envoy/json.h"
 #include "rut/envoy/parser.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <string>
 
@@ -108,7 +109,7 @@ Span expect_reject_impl(rut::test::TestCase* _tc,
     expect_reject_impl(_tc, (text), (code), (detail), (label))
 
 std::string line_at(const std::string& text, u32 line) {
-    u32 current = 1;
+    ::safecpp::range_int<0, UINT32_MAX + 1LL> current{::safecpp::range_constant<1>()};
     size_t start = 0;
     while (current < line) {
         start = text.find('\n', start);
@@ -301,13 +302,13 @@ TEST(envoy_json, numbers) {
     REQUIRE(root);
     CHECK_EQ(doc.at(root.value()).child_count, 9u);
     const bool expected[] = {true, true, true, false, false, false, false, false, false};
-    u32 i = 0;
-    for (u32 c = doc.at(root.value()).first_child; c != envoy::kJsonNoNode;
-         c = doc.at(c).next_sibling, test::add_test_count(i)) {
+    range_int<0, __int128_t{UINT32_MAX} + 1> i;
+    for (auto c = range_int{doc.at(root.value()).first_child}; c != envoy::kJsonNoNode;
+         c = range_int{doc.at(c.to<unsigned>()).next_sibling}, ++i) {
         u32 value = 0;
-        CHECK_EQ(envoy::json_u32(doc.at(c), &value), expected[i]);
+        CHECK_EQ(envoy::json_u32(doc.at(c.to<unsigned>()), &value), expected[i.index()]);
     }
-    CHECK_EQ(i, 9u);
+    CHECK_EQ(i.value(), 9u);
 }
 
 TEST(envoy_json, rejects_malformed_text) {
@@ -356,20 +357,28 @@ TEST(envoy_json, rejects_malformed_text) {
 TEST(envoy_json, bounded_depth_and_node_capacity) {
     static envoy::JsonDocument doc;
     std::string deep;
-    for (u32 i = 0; i <= envoy::kMaxJsonDepth + 1u; i++) deep += '[';
-    for (u32 i = 0; i <= envoy::kMaxJsonDepth + 1u; i++) deep += ']';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i <= envoy::kMaxJsonDepth + 1u; ++i)
+        deep += '[';
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i <= envoy::kMaxJsonDepth + 1u; ++i)
+        deep += ']';
     auto result = envoy::parse_json(str(deep), doc);
     REQUIRE_FALSE(result);
     CHECK(result.error().code == FrontendError::TooManyItems);
     CHECK(to_string(result.error().detail).find("depth") != std::string::npos);
 
     std::string exact;
-    for (u32 i = 0; i <= envoy::kMaxJsonDepth; i++) exact += '[';
-    for (u32 i = 0; i <= envoy::kMaxJsonDepth; i++) exact += ']';
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxJsonDepth} + 2> i; i <= envoy::kMaxJsonDepth;
+         ++i)
+        exact += '[';
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxJsonDepth} + 2> i; i <= envoy::kMaxJsonDepth;
+         ++i)
+        exact += ']';
     CHECK(envoy::parse_json(str(exact), doc));
 
     std::string wide = "[";
-    for (u32 i = 0; i < envoy::kMaxJsonNodes; i++) wide += i == 0 ? "0" : ",0";
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxJsonNodes} + 1> i; i < envoy::kMaxJsonNodes;
+         ++i)
+        wide += i.to<unsigned>() == 0 ? "0" : ",0";
     wide += "]";
     result = envoy::parse_json(str(wide), doc);
     REQUIRE_FALSE(result);
@@ -377,7 +386,8 @@ TEST(envoy_json, bounded_depth_and_node_capacity) {
     CHECK(to_string(result.error().detail).find("capacity") != std::string::npos);
 
     std::string fits = "[";
-    for (u32 i = 0; i < envoy::kMaxJsonNodes - 1u; i++) fits += i == 0 ? "0" : ",0";
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < envoy::kMaxJsonNodes - 1u; ++i)
+        fits += i.to<unsigned>() == 0 ? "0" : ",0";
     fits += "]";
     result = envoy::parse_json(str(fits), doc);
     REQUIRE(result);
@@ -396,9 +406,11 @@ TEST(envoy_json, bounded_object_member_count) {
     const std::string prefix(230, 'a');
 
     std::string at_cap = "{";
-    for (u32 i = 0; i < envoy::kMaxJsonObjectMembers; i++) {
-        if (i) at_cap += ",";
-        at_cap += "\"" + prefix + std::to_string(i) + "\":0";
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxJsonObjectMembers} + 1> i;
+         i < envoy::kMaxJsonObjectMembers;
+         ++i) {
+        if (i.to<unsigned>()) at_cap += ",";
+        at_cap += "\"" + prefix + std::to_string(i.to<unsigned>()) + "\":0";
     }
     at_cap += "}";
     auto result = envoy::parse_json(str(at_cap), doc);
@@ -552,19 +564,19 @@ TEST(envoy_parser, explicit_tcp_and_round_robin_defaults) {
 TEST(envoy_parser, rejects_nondefault_socket_protocol_and_lb_policy) {
     const char* unsupported_values[] = {"\"UDP\"", "\"LEAST_REQUEST\"", "\"UNKNOWN\"", "1", "99"};
     const char* malformed_values[] = {"true", "null", "{}", "[]", "-1", "0.0", "\"0\""};
-    for (u32 location = 0; location < 3; location++) {
-        for (u32 malformed = 0; malformed < 2; malformed++) {
-            const auto* values = malformed ? malformed_values : unsupported_values;
-            const u32 count = malformed ? 7u : 5u;
-            for (u32 i = 0; i < count; i++) {
+    for (const auto location : ::safecpp::checked_index_range<3>::constant<3>()) {
+        for (::safecpp::range_int<0, 3> malformed; malformed < 2; ++malformed) {
+            const auto* values = malformed.to<unsigned>() ? malformed_values : unsupported_values;
+            const unsigned count = malformed.to<unsigned>() ? 7u : 5u;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
                 Bootstrap b;
-                const bool socket = location < 2;
+                const bool socket = location.to<unsigned>() < 2;
                 const std::string field = std::string("\"") + (socket ? "protocol" : "lb_policy") +
-                                          "\": " + values[i] + ", ";
-                if (location == 0) {
+                                          "\": " + values[i.index()] + ", ";
+                if (location.to<unsigned>() == 0) {
                     REQUIRE(replace(
                         &b.listeners, "\"socket_address\": {", "\"socket_address\": {" + field));
-                } else if (location == 1) {
+                } else if (location.to<unsigned>() == 1) {
                     REQUIRE(replace(
                         &b.clusters, "\"socket_address\": {", "\"socket_address\": {" + field));
                 } else {
@@ -572,12 +584,13 @@ TEST(envoy_parser, rejects_nondefault_socket_protocol_and_lb_policy) {
                         &b.clusters, "\"name\": \"backend\",", "\"name\": \"backend\", " + field));
                 }
                 const std::string text = b.render();
-                const auto code = malformed && i != 6 ? FrontendError::UnexpectedToken
-                                                      : FrontendError::UnsupportedSyntax;
+                const auto code = malformed.to<unsigned>() && i.to<unsigned>() != 6
+                                      ? FrontendError::UnexpectedToken
+                                      : FrontendError::UnsupportedSyntax;
                 const Span span = expect_reject(text, code, socket ? "protocol" : "lb_policy");
                 CHECK_EQ(
                     text.substr(span.start, test::checked_test_difference(span.end, span.start)),
-                    values[i]);
+                    values[i.index()]);
             }
         }
     }
@@ -643,8 +656,11 @@ TEST(envoy_parser, rejects_unknown_fields_at_their_key) {
             text, FrontendError::UnsupportedSyntax, "unsupported field", c.to);
         // The diagnostic points at the key, not the enclosing object.
         const std::string line = line_at(text, span.line);
-        CHECK_MSG(span.col >= 1u && span.col - 1u < line.size() && line[span.col - 1u] == '"',
-                  c.to);
+        CHECK_MSG(
+            span.col >= 1u &&
+                ::rut::test::checked_test_difference<unsigned int>(span.col, 1u) < line.size() &&
+                line[::rut::test::checked_test_difference<unsigned int>(span.col, 1u)] == '"',
+            c.to);
     }
 }
 
@@ -1337,9 +1353,11 @@ TEST(envoy_parser, route_match_rejects_dispatch_unsafe_length) {
 TEST(envoy_parser, routes_list_is_bounded_and_ordered) {
     Bootstrap b;
     std::string routes = "[";
-    for (u32 i = 0; i < envoy::kMaxEnvoyRoutes; i++) {
-        if (i != 0) routes += ", ";
-        routes += forward_route_json("path", "/r" + std::to_string(i), "backend");
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxEnvoyRoutes} + 1> i;
+         i < envoy::kMaxEnvoyRoutes;
+         ++i) {
+        if (i.to<unsigned>() != 0) routes += ", ";
+        routes += forward_route_json("path", "/r" + std::to_string(i.to<unsigned>()), "backend");
     }
     routes += "]";
     REQUIRE(replace(&b.listeners, kDefaultRoutesJson, "\"routes\": " + routes));
@@ -1352,15 +1370,18 @@ TEST(envoy_parser, routes_list_is_bounded_and_ordered) {
         const FixedVec<envoy::Route, envoy::kMaxEnvoyRoutes>& parsed =
             result.value().listener.filter_chain.hcm.route_config.virtual_host.routes;
         CHECK_EQ(parsed.len, envoy::kMaxEnvoyRoutes);
-        for (u32 i = 0; i < envoy::kMaxEnvoyRoutes; i++)
-            CHECK(parsed[i].match.path.eq(str("/r" + std::to_string(i))));
+        for (::safecpp::range_int<0, __int128_t{envoy::kMaxEnvoyRoutes} + 1> i;
+             i < envoy::kMaxEnvoyRoutes;
+             ++i)
+            CHECK(parsed[i.index()].match.path.eq(str("/r" + std::to_string(i.to<unsigned>()))));
     }
     // A 9th route is rejected at its own span, not the array's.
     {
         std::string too_many = "[";
-        for (u32 i = 0; i < envoy::kMaxEnvoyRoutes + 1u; i++) {
-            if (i != 0) too_many += ", ";
-            too_many += forward_route_json("path", "/r" + std::to_string(i), "backend");
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < envoy::kMaxEnvoyRoutes + 1u; ++i) {
+            if (i.to<unsigned>() != 0) too_many += ", ";
+            too_many +=
+                forward_route_json("path", "/r" + std::to_string(i.to<unsigned>()), "backend");
         }
         too_many += "]";
         Bootstrap b2;
@@ -1372,10 +1393,12 @@ TEST(envoy_parser, routes_list_is_bounded_and_ordered) {
 TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
     Bootstrap b;
     std::string clusters = "[";
-    for (u32 i = 0; i < envoy::kMaxEnvoyClusters; i++) {
-        if (i != 0) clusters += ", ";
-        clusters +=
-            cluster_json("backend" + std::to_string(i), test::checked_test_sum<u16>(9000, i));
+    for (::safecpp::range_int<0, __int128_t{envoy::kMaxEnvoyClusters} + 1> i;
+         i < envoy::kMaxEnvoyClusters;
+         ++i) {
+        if (i.to<unsigned>() != 0) clusters += ", ";
+        clusters += cluster_json("backend" + std::to_string(i.to<unsigned>()),
+                                 test::checked_test_sum<u16>(9000, i.to<unsigned>()));
     }
     clusters += "]";
     b.clusters = clusters;
@@ -1388,16 +1411,18 @@ TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
         REQUIRE(result);
         const FixedVec<envoy::Cluster, envoy::kMaxEnvoyClusters>& parsed = result.value().clusters;
         CHECK_EQ(parsed.len, envoy::kMaxEnvoyClusters);
-        for (u32 i = 0; i < envoy::kMaxEnvoyClusters; i++)
-            CHECK(parsed[i].name.eq(str("backend" + std::to_string(i))));
+        for (::safecpp::range_int<0, __int128_t{envoy::kMaxEnvoyClusters} + 1> i;
+             i < envoy::kMaxEnvoyClusters;
+             ++i)
+            CHECK(parsed[i.index()].name.eq(str("backend" + std::to_string(i.to<unsigned>()))));
     }
     // A 9th cluster is rejected at its own span, not the array's.
     {
         std::string too_many = "[";
-        for (u32 i = 0; i < envoy::kMaxEnvoyClusters + 1u; i++) {
-            if (i != 0) too_many += ", ";
-            too_many +=
-                cluster_json("backend" + std::to_string(i), test::checked_test_sum<u16>(9000, i));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < envoy::kMaxEnvoyClusters + 1u; ++i) {
+            if (i.to<unsigned>() != 0) too_many += ", ";
+            too_many += cluster_json("backend" + std::to_string(i.to<unsigned>()),
+                                     test::checked_test_sum<u16>(9000, i.to<unsigned>()));
         }
         too_many += "]";
         Bootstrap b2;

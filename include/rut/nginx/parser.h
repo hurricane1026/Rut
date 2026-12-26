@@ -4,6 +4,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/compiler/diagnostic.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::nginx {
 
@@ -24,8 +25,8 @@ inline bool valid_proxy_hide_header_name(Str name) {
          lower(name.ptr[4]) == 'c' && lower(name.ptr[5]) == 'e' && lower(name.ptr[6]) == 'l' &&
          name.ptr[7] == '-'))
         return false;
-    for (i64 i = 2; i < name.len.value(); i++) {
-        const char c = name.ptr[i];
+    for (::safecpp::range_int<2> i; i < name.len.value(); ++i) {
+        const char c = name.ptr[i.index()];
         const bool alpha = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
         const bool digit = c >= '0' && c <= '9';
         if (!alpha && !digit && c != '_' && c != '-') return false;

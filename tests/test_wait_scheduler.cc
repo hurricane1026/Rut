@@ -2,6 +2,7 @@
 #include "rut/compiler/ast.h"
 #include "rut/compiler/verifier.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/checked_index_range.h"
 #include "test_helpers.h"
 
 #include <sys/socket.h>
@@ -80,11 +81,13 @@ struct Owners {
         loop.setup();
         loop.setup_external_conns(nodes.data(), n);
         calls = 0;
-        for (u32 i = 0; i < n; ++i) publish(loop, nodes[i], i);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
+            publish(loop, nodes.data()[i.index()], i.to<unsigned>());
     }
     ~Owners() {
         loop.discard_ready_jit_handlers();
-        for (decltype(nodes.size()) i = 0; i < nodes.size(); ++i) loop.timer.remove(&nodes[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nodes.size(); ++i)
+            loop.timer.remove(&nodes.data()[i.index()]);
     }
 };
 }  // namespace
@@ -140,7 +143,7 @@ TEST(wait_scheduler, receive_wait_trace_matches_rir_arms) {
 TEST(wait_scheduler, batch_limit_and_fifo_at_64_65_and_129_owners) {
     for (u32 count : {64u, 65u, 129u}) {
         Owners owners(count);
-        for (u32 turn = 0; turn < 3; ++turn) {
+        for ([[maybe_unused]] const auto turn : ::safecpp::checked_index_range<3>::constant<3>()) {
             const u32 before = calls;
             owners.loop.drain_ready_jit_handlers();
             size_t completed = 0;
@@ -154,9 +157,9 @@ TEST(wait_scheduler, batch_limit_and_fifo_at_64_65_and_129_owners) {
         REQUIRE(batch_size.try_set(count));
         for (auto i : observed)
             CHECK_EQ(i.at(order), bounded_remainder(i.to_u64(), batch_size).value());
-        for (u32 i = 0; i < count; ++i) {
-            CHECK(owners.nodes[i].handler_state >= 2);
-            CHECK(owners.nodes[i].jit_ready_queued);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            CHECK(owners.nodes.data()[i.index()].handler_state >= 2);
+            CHECK(owners.nodes.data()[i.index()].jit_ready_queued);
         }
     }
 }
@@ -199,15 +202,16 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         REQUIRE(loop != nullptr);
         REQUIRE(loop->init(0, -1, 0).has_value());
         i32 peers[kOwners];
-        for (u32 i = 0; i < kOwners; ++i) peers[i] = -1;
+        for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i)
+            peers[i.index()] = -1;
         static const u8 byte = 'x';
-        for (u32 i = 0; i < kOwners; ++i) {
+        for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i) {
             i32 sockets[2] = {-1, -1};
             REQUIRE_EQ(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets), 0);
-            peers[i] = sockets[1];
+            peers[i.index()] = sockets[1];
             Connection* conn = loop->alloc_conn();
             REQUIRE(conn != nullptr);
-            real_response_expected[i] = conn->id;
+            real_response_expected[i.index()] = conn->id;
             conn->fd = sockets[0];
             conn->handler_gen = 1;
             conn->handler_state = 1;
@@ -234,8 +238,8 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         REQUIRE_EQ(send(second_kernel_sockets[1], &byte, 1, MSG_NOSIGNAL), 1);
 
         // Seed actual EpollBackend completions before ready owners begin replying.
-        for (u32 i = 0; i < prefill_count; ++i) {
-            Connection& conn = loop->conns[real_response_expected[i]];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < prefill_count; ++i) {
+            Connection& conn = loop->conns[real_response_expected[i.index()]];
             REQUIRE(loop->backend.add_send(conn.fd, conn.id, &byte, 1));
         }
         real_response_calls = 0;
@@ -245,11 +249,12 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         u32 second_kernel_owner_events = 0;
         u32 send_completions[kOwners]{};
         bool drained = false;
-        for (u32 turn = 0; turn < 1024; ++turn) {
+        for ([[maybe_unused]] const auto turn :
+             ::safecpp::checked_index_range<1024>::constant<1024>()) {
             if (loop->has_ready_jit_handlers()) loop->drain_ready_jit_handlers();
             bool active_send = false;
-            for (u32 i = 0; i < kOwners; ++i) {
-                const auto& state = loop->backend.send_state[real_response_expected[i]];
+            for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i) {
+                const auto& state = loop->backend.send_state[real_response_expected[i.index()]];
                 active_send = active_send || state.remaining;
             }
             if (!loop->has_ready_jit_handlers() && !active_send && !loop->backend.pending_count) {
@@ -263,9 +268,9 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
                 loop->backend.wait(&event, 1, loop->conns, loop->connection_capacity, 0);
             CHECK_EQ(count, 1u);
             if (event.type == IoEventType::Send) {
-                for (u32 i = 0; i < kOwners; ++i) {
-                    if (event.conn_id == real_response_expected[i])
-                        test::add_test_count(send_completions[i]);
+                for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i) {
+                    if (event.conn_id == real_response_expected[i.index()])
+                        test::add_test_count(send_completions[i.index()]);
                 }
             }
             if (event.type == IoEventType::Recv) {
@@ -289,28 +294,28 @@ TEST(wait_scheduler, epoll_ready_responses_survive_prefilled_completion_ring) {
         CHECK_GT(kernel_events, 1u);
         CHECK_GT(kernel_owner_events, 0u);
         CHECK_GT(second_kernel_owner_events, 0u);
-        for (u32 i = 0; i < kOwners; ++i)
-            CHECK_EQ(real_response_order[i], real_response_expected[i]);
-        for (u32 i = 0; i < kOwners; ++i)
-            CHECK_EQ(send_completions[i], i < prefill_count ? 2u : 1u);
+        for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i)
+            CHECK_EQ(real_response_order[i.index()], real_response_expected[i.index()]);
+        for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i)
+            CHECK_EQ(send_completions[i.index()], i.to<unsigned>() < prefill_count ? 2u : 1u);
 
         while (loop->backend.pending_count) {
             IoEvent event{};
             CHECK_EQ(loop->backend.wait(&event, 1, loop->conns, loop->connection_capacity, 0), 1u);
         }
-        for (u32 i = 0; i < kOwners; ++i) {
+        for (::safecpp::range_int<0, __int128_t{kOwners} + 1> i; i < kOwners; ++i) {
             char response[1024];
             size_t received = 0;
             while (received < sizeof(response)) {
                 size_t available = 0;
                 if (sub_overflow(sizeof(response), received, &available))
                     test::test_arithmetic_failure();
-                const ssize_t n = recv(peers[i], response + received, available, 0);
+                const ssize_t n = recv(peers[i.index()], response + received, available, 0);
                 if (n <= 0) break;
                 if (!try_add_to(&received, n)) test::test_arithmetic_failure();
             }
             CHECK_GT(received, 0);
-            const u32 offset = i < prefill_count ? 1u : 0u;
+            const unsigned offset = i.to<unsigned>() < prefill_count ? 1u : 0u;
             i64 message_size = 0;
             CHECK(!sub_overflow(received, offset, &message_size));
             CHECK(buf_contains(response + offset, message_size, "HTTP/1.1 204", 12));

@@ -1,3 +1,4 @@
+#include "rut/common/checked_index_range.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/webhook.h"
 #include "test_buffer.h"
@@ -124,29 +125,30 @@ TEST(webhook, rotation_unknown_versions_and_entire_list_validation) {
     const u32 counts[] = {16u, 17u};
     for (u32 count : counts) {
         u32 length = 0;
-        for (u32 i = 0; i < count; ++i) {
-            if (i) test::append_test_byte(list, length) = ' ';
-            for (i64 j = 0; j < kSignature.len.value(); test::add_test_count(j))
-                test::append_test_byte(list, length) = kSignature.ptr[j];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+            if (i.to<unsigned>()) test::append_test_byte(list, length) = ' ';
+            for (::safecpp::range_int<0> j; j < kSignature.len.value(); ++j)
+                test::append_test_byte(list, length) = kSignature.ptr[j.index()];
         }
         CHECK_EQ(valid({list, length}), count == 16);
     }
     char maximum[4097];
-    for (i64 i = 0; i < kSignature.len.value(); test::add_test_count(i))
-        maximum[i] = kSignature.ptr[i];
+    for (::safecpp::range_int<0> i; i < kSignature.len.value(); ++i)
+        maximum[i.index()] = kSignature.ptr[i.index()];
     u32 offset = kSignature.len.value();
     test::append_test_byte(maximum, offset) = ' ';
     test::append_test_byte(maximum, offset) = 'v';
     test::append_test_byte(maximum, offset) = '2';
     test::append_test_byte(maximum, offset) = ',';
-    for (u32 i = offset; i < sizeof(maximum); ++i) maximum[i] = 'x';
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(offset); i < sizeof(maximum); ++i)
+        maximum[i.index()] = 'x';
     CHECK(valid({maximum, 4096}));
     CHECK(!valid({maximum, 4097}));
 }
 TEST(webhook, bounded_scatter_hash_and_request_allocations) {
     REQUIRE(valid());
     tracking = true;
-    for (u32 i = 0; i < 10; ++i) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>()) {
         CHECK(valid());
         CHECK(!valid(kSignature, 1700000301));
     }
@@ -167,14 +169,15 @@ TEST(webhook, bounded_scatter_hash_and_request_allocations) {
             REQUIRE(hash_digest(algorithm, {"a\0b", 3}, kKey, keyed, contiguous, 64, left));
             REQUIRE(hash_digest_parts(algorithm, parts, 3, kKey, keyed, split, 64, right));
             CHECK_EQ(left, right);
-            for (u32 i = 0; i < left; ++i) CHECK_EQ(contiguous[i], split[i]);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < left; ++i)
+                CHECK_EQ(contiguous[i.index()], split[i.index()]);
         }
     }
     char scatter_input[16];
     Str scatter_parts[16];
-    for (i64 i = 0; i < 16; ++i) {
-        scatter_input[i] = "ABCDEFGHIJKLMNOP"[i];
-        scatter_parts[i] = {scatter_input + i, 1};
+    for (::safecpp::range_int<0, 17> i; i < 16; ++i) {
+        scatter_input[i.index()] = "ABCDEFGHIJKLMNOP"[i.index()];
+        scatter_parts[i.index()] = {scatter_input + i.value(), 1};
     }
     u8 scatter_contiguous[64], scatter_split[64], scatter_changed[64];
     for (HashAlgorithm algorithm : algorithms) {

@@ -1,6 +1,8 @@
 #include "../testing/posix.h"
+#include "../testing/test.h"
 #include "../testing/test_buffer.h"
 #include "fixture_collision_release_protocol.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -172,9 +174,11 @@ bool golden_frames() {
 
     // v1's test-local payload profile remains untouched; these are the exact
     // common-frame headers already allocated to it before v2 took 55--58.
-    for (worker::u16 type = 51u; type <= 54u; ++type) {
-        const worker::Frame existing{type, expected_token, {}};
-        if (worker::frame_bytes(existing) != golden_frame(type, expected_token, {})) return false;
+    for (::safecpp::range_int<51, 56> type; type <= 54u; ++type) {
+        const worker::Frame existing{type.to<unsigned short>(), expected_token, {}};
+        if (worker::frame_bytes(existing) !=
+            golden_frame(type.to<unsigned short>(), expected_token, {}))
+            return false;
     }
     return true;
 }
@@ -263,9 +267,9 @@ std::vector<worker::Frame> common_invalid_frames(Encoder encoder,
     worker::Frame trailing = encoder(expected_token, value);
     trailing.payload.push_back(0u);
     invalid.push_back(trailing);
-    for (std::size_t field = 0u; field != 4u; arithmetic::add_test_count(field)) {
+    for (::safecpp::range_int<0> field; field != 4u; ++field) {
         worker::Frame changed = encoder(expected_token, value);
-        set_field(changed, field, field == 0u ? 1u : (field == 1u ? 0u : 2u));
+        set_field(changed, field.to_u64(), field == 0u ? 1u : (field == 1u ? 0u : 2u));
         invalid.push_back(changed);
     }
     return invalid;
@@ -447,8 +451,8 @@ constexpr std::array<protocol::State, 14u> kPrefixStates{
 };
 
 bool apply_prefix(protocol::StateMachine& machine, std::size_t count) {
-    for (std::size_t index = 0u; index != count; arithmetic::add_test_count(index))
-        if (!apply_event(machine, index)) return false;
+    for (::safecpp::range_int<0> index; index != count; ++index)
+        if (!apply_event(machine, index.to_u64())) return false;
     return machine.state() == kPrefixStates[count];
 }
 
@@ -477,54 +481,59 @@ bool canonical_and_rejection_matrix() {
         canonical.transaction_id() != kTransaction)
         return false;
 
-    for (std::size_t next = 0u; next != event_count; arithmetic::add_test_count(next)) {
+    for (::safecpp::range_int<0> next; next != event_count; ++next) {
         protocol::StateMachine prefix;
-        if (!apply_prefix(prefix, next)) return false;
+        if (!apply_prefix(prefix, next.to_u64())) return false;
         protocol::StateMachine correct = prefix;
-        if (!apply_event(correct, next) ||
-            correct.state() != kPrefixStates[arithmetic::checked_test_sum<std::size_t>(next, 1u)])
+        if (!apply_event(correct, next.to_u64()) ||
+            correct.state() !=
+                kPrefixStates[arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 1u)])
             return false;
 
         const worker::Token expected_token = token();
-        worker::Frame wrong_token = event_frame(next, token(0x20u));
-        if (!frame_rejection_is_terminal(prefix, next, wrong_token)) return false;
-        worker::Frame wrong_type = event_frame(next, expected_token);
+        worker::Frame wrong_token = event_frame(next.to_u64(), token(0x20u));
+        if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_token)) return false;
+        worker::Frame wrong_type = event_frame(next.to_u64(), expected_token);
         wrong_type.type = wrong_type.type == protocol::kSettlementFrameType
                               ? protocol::kCommandFrameType
                               : arithmetic::checked_test_sum<worker::u16>(wrong_type.type, 1u);
-        if (!frame_rejection_is_terminal(prefix, next, wrong_type)) return false;
-        worker::Frame wrong_version = event_frame(next, expected_token);
+        if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_type)) return false;
+        worker::Frame wrong_version = event_frame(next.to_u64(), expected_token);
         set_field(wrong_version, 0u, 1u);
-        if (!frame_rejection_is_terminal(prefix, next, wrong_version)) return false;
-        worker::Frame wrong_profile = event_frame(next, expected_token);
+        if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_version)) return false;
+        worker::Frame wrong_profile = event_frame(next.to_u64(), expected_token);
         set_field(wrong_profile, 2u, 2u);
-        if (!frame_rejection_is_terminal(prefix, next, wrong_profile)) return false;
-        worker::Frame wrong_sequence = event_frame(next, expected_token);
+        if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_profile)) return false;
+        worker::Frame wrong_sequence = event_frame(next.to_u64(), expected_token);
         set_field(wrong_sequence,
                   arithmetic::checked_test_difference<std::size_t>(
                       wrong_sequence.payload.size() / sizeof(u64), 1u),
-                  arithmetic::checked_test_sum<u64>(next, 101u));
-        if (!frame_rejection_is_terminal(prefix, next, wrong_sequence)) return false;
+                  arithmetic::checked_test_sum<u64>(next.to_u64(), 101u));
+        if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_sequence)) return false;
 
-        if (next > 0u && !rejection_is_terminal(prefix, next, next, kTransaction + 1u))
-            return false;
         if (next > 0u &&
-            !rejection_is_terminal(
-                prefix, arithmetic::checked_test_difference<std::size_t>(next, 1u), next))
+            !rejection_is_terminal(prefix, next.to_u64(), next.to_u64(), kTransaction + 1u))
             return false;
-        if (arithmetic::checked_test_sum<std::size_t>(next, 1u) < event_count &&
-            !rejection_is_terminal(
-                prefix, arithmetic::checked_test_sum<std::size_t>(next, 1u), next))
+        if (next > 0u && !rejection_is_terminal(
+                             prefix,
+                             arithmetic::checked_test_difference<std::size_t>(next.to_u64(), 1u),
+                             next.to_u64()))
+            return false;
+        if (arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 1u) < event_count &&
+            !rejection_is_terminal(prefix,
+                                   arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 1u),
+                                   next.to_u64()))
             return false;
         const std::size_t reordered =
-            (arithmetic::checked_test_sum<std::size_t>(next, 3u)) % event_count;
-        if (reordered != next && !rejection_is_terminal(prefix, reordered, next)) return false;
+            (arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 3u)) % event_count;
+        if (reordered != next && !rejection_is_terminal(prefix, reordered, next.to_u64()))
+            return false;
     }
 
-    for (std::size_t replay = 0u; replay != event_count; arithmetic::add_test_count(replay)) {
+    for (::safecpp::range_int<0> replay; replay != event_count; ++replay) {
         protocol::StateMachine complete;
-        if (!apply_prefix(complete, event_count) || apply_event(complete, replay) ||
-            complete.state() != protocol::State::Failed || apply_event(complete, replay) ||
+        if (!apply_prefix(complete, event_count) || apply_event(complete, replay.to_u64()) ||
+            complete.state() != protocol::State::Failed || apply_event(complete, replay.to_u64()) ||
             complete.state() != protocol::State::Failed)
             return false;
     }
@@ -545,7 +554,7 @@ bool send_fragments(int fd, const std::vector<unsigned char>& bytes) {
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
         const std::size_t count = std::min<std::size_t>(
-            (offset % 5u) + 1u,
+            ::rut::test::checked_test_sum<unsigned long>((offset % 5u), 1u),
             arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset));
         const ssize_t sent = send(fd, bytes.data() + offset, count, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;
@@ -640,7 +649,7 @@ int main() {
     ok = check(golden_frames(), "v2 exact frames and unchanged v1 common headers") && ok;
     ok = check(round_trips(), "v2 closed-domain round trips") && ok;
     ok = check(atomic_decoder_rejections(), "authenticated atomic decoder rejection") && ok;
-    for (unsigned int repetition = 0u; repetition != 200u; arithmetic::add_test_count(repetition))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> repetition; repetition != 200u; ++repetition)
         ok = check(canonical_and_rejection_matrix(), "canonical/replay causal matrix") && ok;
     ok = check(common_transport_round_trip(), "common send/receive transport round trip") && ok;
     ok = check(fragmented_same_deadline(), "fragmented frames under one absolute deadline") && ok;

@@ -1,6 +1,7 @@
 #include "rut/runtime/connection.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/live_dns.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -48,8 +49,10 @@ TEST(live_dns_dispatch, full_destination_has_no_partial_publish_and_retries) {
     RouteConfig config{};
     LiveDnsMessage message{LiveDnsConfigToken::from_config(&config), 1};
     message.snapshot.count = 1;
-    for (u32 i = 0; i < RouteConfig::kMaxUpstreams; ++i) {
-        message.snapshot.addresses[0] = test::checked_test_sum(i, 1);
+    for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxUpstreams} + 1> i;
+         i < RouteConfig::kMaxUpstreams;
+         ++i) {
+        message.snapshot.addresses[0] = test::checked_test_sum(i.to<unsigned>(), 1);
         REQUIRE(dispatch.publish(message));
         LiveDnsMessage received{};
         REQUIRE(dispatch.consume(0, received));
@@ -58,7 +61,10 @@ TEST(live_dns_dispatch, full_destination_has_no_partial_publish_and_retries) {
     CHECK(!dispatch.publish(message));
     CHECK(!dispatch.has_incoming(0));
     LiveDnsMessage received{};
-    for (u32 i = 0; i < RouteConfig::kMaxUpstreams; ++i) REQUIRE(dispatch.consume(1, received));
+    for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxUpstreams} + 1> i;
+         i < RouteConfig::kMaxUpstreams;
+         ++i)
+        REQUIRE(dispatch.consume(1, received));
     REQUIRE(dispatch.publish(message));
     REQUIRE(dispatch.consume(0, received));
     CHECK_EQ(received.snapshot.addresses[0], message.snapshot.addresses[0]);
@@ -70,7 +76,8 @@ TEST(live_dns_dispatch, last_shard_and_unattached_publish_are_fail_closed) {
     LiveDnsDispatch dispatch;
     REQUIRE(dispatch.init(kMaxShards));
     ShardWakeChannel wakes[kMaxShards];
-    for (i64 shard = 0; shard < kMaxShards; ++shard) dispatch.attach(shard, wakes[shard]);
+    for (::safecpp::range_int<0, __int128_t{kMaxShards} + 1> shard; shard < kMaxShards; ++shard)
+        dispatch.attach(shard.value(), wakes[shard.index()]);
     dispatch.attach(kMaxShards, wakes[0]);
     CHECK_FALSE(dispatch.has_incoming(kMaxShards));
 
@@ -154,7 +161,8 @@ TEST(live_dns_connection, selection_and_pin_survive_refresh) {
 TEST(live_dns_snapshot, eight_address_boundary) {
     LiveDnsSnapshot snapshot{};
     u32 ips[9]{};
-    for (size_t i = 0; i < 9; ++i) ips[i] = htonl(test::checked_test_sum(i, 0x7f000001));
+    for (const auto i : ::safecpp::checked_index_range<9>::constant<9>())
+        ips[i.index()] = htonl(test::checked_test_sum(i.to_u64(), 0x7f000001));
     REQUIRE(snapshot.set(ips, 8, 42));
     CHECK_EQ(snapshot.count, 8u);
     CHECK(!snapshot.set(ips, 9, 99));
@@ -178,9 +186,9 @@ TEST(live_dns_snapshot, eight_address_boundary) {
     Connection connection{};
     connection.forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
     connection.forward_load_balance.site = 1;
-    for (u32 i = 0; i < 8; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
         REQUIRE(loop.pin_live_dns(connection, &config, 0));
-        CHECK_EQ(connection.live_dns_address.sin_addr.s_addr, snapshot.addresses[i]);
+        CHECK_EQ(connection.live_dns_address.sin_addr.s_addr, snapshot.addresses[i.index()]);
     }
 }
 
@@ -199,17 +207,18 @@ TEST(live_dns_connection, hash_matches_static_selector) {
     REQUIRE(slot.snapshot.set(ips, 3, ~u64{0}));
     sockaddr_in addresses[3]{};
     const u16 weights[] = {1, 1, 1};
-    for (u32 i = 0; i < 3; ++i) {
-        addresses[i].sin_family = AF_INET;
-        addresses[i].sin_port = htons(8181);
-        addresses[i].sin_addr.s_addr = slot.snapshot.addresses[i];
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        addresses[i.index()].sin_family = AF_INET;
+        addresses[i.index()].sin_port = htons(8181);
+        addresses[i.index()].sin_addr.s_addr = slot.snapshot.addresses[i.index()];
     }
     Connection connection{};
     connection.forward_load_balance.policy = LoadBalancePolicy::ConsistentHash;
     connection.forward_load_balance.site = 1;
     connection.forward_load_balance.hash_status = 1;
-    for (u32 i = 0; i < 16; ++i) {
-        connection.forward_load_balance.hash_digest[0] = static_cast<u8>(i);
+    for (const auto i : ::safecpp::checked_index_range<16>::constant<16>()) {
+        connection.forward_load_balance.hash_digest[0] =
+            ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
         const u32 expected =
             select_consistent_hash(connection.forward_load_balance, addresses, weights, 3, 7);
         REQUIRE(expected < 3);

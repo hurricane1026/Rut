@@ -80,10 +80,11 @@ static bool parse_u32_token(const char* s, u32 len, u32* out) {
     if (len == 0) return false;
     const i64 n = len;
     range_int<0, __int128_t{UINT32_MAX} + 1> v;
-    for (i64 i = 0; i < n; i++) {
-        if (s[i] < '0' || s[i] > '9') return false;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (s[i.index()] < '0' || s[i.index()] > '9') return false;
         range_int<0, 10> digit;
-        if (!digit.try_set((range_int{byte_value(s[i])} - range_int<'0', '0' + 1>{}).value()) ||
+        if (!digit.try_set(
+                (range_int{byte_value(s[i.index()])} - range_int<'0', '0' + 1>{}).value()) ||
             !v.try_set((v.scaled_by<10>() + digit).value()))
             return false;
     }
@@ -157,8 +158,8 @@ static const ManifestUpstream* find_upstream(const Engine& engine, u16 id) {
 }
 
 static bool manifest_has_upstream_id(const Manifest& manifest, u16 id) {
-    for (u32 i = 0; i < manifest.upstream_count; i++) {
-        if (manifest.upstreams[i].id == id) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < manifest.upstream_count; ++i) {
+        if (manifest.upstreams[i.index()].id == id) return true;
     }
     return false;
 }
@@ -186,11 +187,11 @@ static bool validate_manifest(const Manifest& manifest) {
 
 static bool rir_function_needs_req_body(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& block = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& block = fn.blocks[bi.index()];
         if (block.insts == nullptr) continue;
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            if (block.insts[ii].op == rir::Opcode::ReqBody) return true;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            if (block.insts[ii.index()].op == rir::Opcode::ReqBody) return true;
         }
     }
     return false;
@@ -198,11 +199,11 @@ static bool rir_function_needs_req_body(const rir::Function& fn) {
 
 static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function& fn) {
     if (fn.blocks == nullptr) return false;
-    for (u32 bi = 0; bi < fn.block_count; bi++) {
-        const auto& block = fn.blocks[bi];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> bi; bi < fn.block_count; ++bi) {
+        const auto& block = fn.blocks[bi.index()];
         if (block.insts == nullptr) continue;
-        for (u32 ii = 0; ii < block.inst_count; ii++) {
-            const auto& inst = block.insts[ii];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < block.inst_count; ++ii) {
+            const auto& inst = block.insts[ii.index()];
             if (inst.op == rir::Opcode::ReqConnectionScalar &&
                 (inst.imm.i32_val == 1 || inst.imm.i32_val == 2))
                 return true;
@@ -222,7 +223,7 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
     if (!checked_len.try_set(len)) return false;
     char* mem = arena.alloc_array<char>(checked_len + range_constant<1>());
     if (!mem) return false;
-    for (i64 i = 0; i < len; i++) mem[i] = src[i];
+    for (::safecpp::range_int<0> i; i < len; ++i) mem[i.index()] = src[i.index()];
     mem[len] = '\0';
     out->ptr = mem;
     return out->try_set_len(len);
@@ -306,7 +307,7 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
             if (!advance(static_segments)) return false;
             range_int<1, 64> mask_depth;
             if (mask_depth.try_set(depth.value()))
-                static_mask |= u64{1} << (range_constant<63>() - mask_depth).to_u64();
+                static_mask |= bit_mask_at<u64>(range_constant<63>() - mask_depth);
         }
         if (!advance(ri) || !advance(pi)) return false;
     }
@@ -335,8 +336,8 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
     RouteParam best_params[kMaxRouteParams]{};
     i64 best_param_count = 0;
 
-    for (u32 i = 0; i < engine.route_count; i++) {
-        const auto& route = engine.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < engine.route_count; ++i) {
+        const auto& route = engine.routes[i.index()];
         if (global_scope ? route.host_len != 0
                          : !route_host_equal({route.host, route.host_len}, host_scope))
             continue;
@@ -368,13 +369,15 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
                 best_static_mask = static_mask;
                 best_method_specific = method_specific;
                 best_param_count = param_count < out_param_cap ? param_count : out_param_cap;
-                for (i64 j = 0; j < best_param_count; j++) best_params[j] = candidate_params[j];
+                for (::safecpp::range_int<0> j; j < best_param_count; ++j)
+                    best_params[j.index()] = candidate_params[j.index()];
             }
         }
     }
     if (best) {
         if (out_params) {
-            for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+            for (::safecpp::range_int<0> i; i < best_param_count; ++i)
+                out_params[i.index()] = best_params[i.index()];
         }
         if (out_param_count) *out_param_count = best_param_count;
         return best;
@@ -397,13 +400,13 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
         i64 best_host_score = 0;
         RouteParam best_params[kMaxRouteParams]{};
         i64 best_param_count = 0;
-        for (u32 i = 0; i < engine.route_count; i++) {
-            const auto& first = engine.routes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < engine.route_count; ++i) {
+            const auto& first = engine.routes[i.index()];
             if (first.host_len == 0) continue;
             const Str scope{first.host, first.host_len};
             bool previously_seen = false;
-            for (u32 j = 0; j < i; j++) {
-                const auto& earlier = engine.routes[j];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < i.to<unsigned>(); ++j) {
+                const auto& earlier = engine.routes[j.index()];
                 if (earlier.host_len != 0 &&
                     route_host_equal({earlier.host, earlier.host_len}, scope)) {
                     previously_seen = true;
@@ -428,11 +431,13 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
             best = scope_route;
             best_host_score = host_score;
             best_param_count = scope_param_count;
-            for (i64 j = 0; j < best_param_count; j++) best_params[j] = scope_params[j];
+            for (::safecpp::range_int<0> j; j < best_param_count; ++j)
+                best_params[j.index()] = scope_params[j.index()];
         }
         if (best) {
             if (out_params) {
-                for (i64 i = 0; i < best_param_count; i++) out_params[i] = best_params[i];
+                for (::safecpp::range_int<0> i; i < best_param_count; ++i)
+                    out_params[i.index()] = best_params[i.index()];
             }
             if (out_param_count) *out_param_count = best_param_count;
             return best;
@@ -443,9 +448,9 @@ static bool rir_function_needs_uncaptured_transport_metadata(const rir::Function
 }
 
 [[nodiscard]] static i64 visible_path_len(Str path) {
-    i64 n = 0;
-    while (n < path.len.value() && path.ptr[n] != '?' && path.ptr[n] != '#') n++;
-    return n;
+    range_int<0, kI64ExclusiveEnd> n;
+    while (n < path.len.value() && path.ptr[n.index()] != '?' && path.ptr[n.index()] != '#') ++n;
+    return n.value();
 }
 
 static u8 non_match_verdict_rank(Verdict verdict) {
@@ -685,7 +690,8 @@ bool load_manifest(const char* path, Manifest& out) {
             }
             up.id = bounded_remainder<65536>(id).to<u16>();
             const i64 copy_len = tokens[2].len;
-            for (i64 i = 0; i < copy_len; i++) up.name[i] = tokens[2].ptr[i];
+            for (::safecpp::range_int<0> i; i < copy_len; ++i)
+                up.name[i.index()] = tokens[2].ptr[i.index()];
             up.name[copy_len] = '\0';
             continue;
         }
@@ -713,7 +719,8 @@ bool load_manifest(const char* path, Manifest& out) {
                 return false;
             }
             const i64 kPatternLen = tokens[2].len;
-            for (i64 i = 0; i < kPatternLen; i++) route.pattern[i] = tokens[2].ptr[i];
+            for (::safecpp::range_int<0> i; i < kPatternLen; ++i)
+                route.pattern[i.index()] = tokens[2].ptr[i.index()];
             route.pattern[kPatternLen] = '\0';
 
             if (tokens[3].len == 6 && __builtin_memcmp(tokens[3].ptr, "status", 6) == 0) {
@@ -985,7 +992,9 @@ static SimulateResult drive_handler_to_completion(const Engine& engine,
     }
 
     jit::HandlerResult unpacked{};
-    for (u32 iter = result.yield_count; iter < max_yields; iter++) {
+    for (auto iter = ::rut::checked_loop_start<UINT32_MAX + 1LL>(result.yield_count);
+         iter < max_yields;
+         ++iter) {
         execution.connection = &conn;
         unpacked = execution.invoke();
         if (conn.target_transform_recorded) {
@@ -1075,10 +1084,11 @@ bool Engine::init(const rir::Module& module,
         for (const auto slot : slots) slot.at(destination) = source[slot.index()];
         end.at(destination) = '\0';
     };
-    for (u32 i = 0; i < upstreams_len; i++) next_upstreams[i] = upstream_list[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < upstreams_len; ++i)
+        next_upstreams[i.index()] = upstream_list[i.index()];
 
-    for (u32 i = 0; i < module.func_count; i++) {
-        const auto& fn = module.functions[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.func_count; ++i) {
+        const auto& fn = module.functions[i.index()];
         range_int<0, kMaxRoutes> route_slot;
         if (!route_slot.try_set(next_route_count)) return fail();
         char symbol[256];
@@ -1107,8 +1117,10 @@ bool Engine::init(const rir::Module& module,
             rir_function_needs_uncaptured_transport_metadata(fn);
     }
 
-    for (u32 i = 0; i < next_route_count; i++) routes[i] = next_routes[i];
-    for (u32 i = 0; i < upstreams_len; i++) upstreams[i] = next_upstreams[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < next_route_count; ++i)
+        routes[i.index()] = next_routes[i.index()];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < upstreams_len; ++i)
+        upstreams[i.index()] = next_upstreams[i.index()];
     route_count = next_route_count;
     upstream_count = upstreams_len;
     return true;
@@ -1139,15 +1151,16 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     constexpr i64 kDisplayPathCapacity = sizeof(result.path) - 1;
     const i64 copy_len =
         visible_length < kDisplayPathCapacity ? visible_length : kDisplayPathCapacity;
-    for (i64 i = 0; i < copy_len; i++) result.path[i] = req.path.ptr[i];
+    for (::safecpp::range_int<0> i; i < copy_len; ++i)
+        result.path[i.index()] = req.path.ptr[i.index()];
     result.path[copy_len] = '\0';
 
     Connection conn;
     conn.reset();
     conn.peer_port = entry.peer_port;
     bool has_host_scope = false;
-    for (u32 i = 0; i < engine.route_count; i++) {
-        if (engine.routes[i].host_len != 0) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < engine.route_count; ++i) {
+        if (engine.routes[i.index()].host_len != 0) {
             has_host_scope = true;
             break;
         }
@@ -1202,8 +1215,8 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
         return result;
     }
     execution.frame.context.route_param_count = route_param_count_u32;
-    for (i64 i = 0; i < route_param_count; i++)
-        execution.frame.context.route_params[i] = route_params[i];
+    for (::safecpp::range_int<0> i; i < route_param_count; ++i)
+        execution.frame.context.route_params[i.index()] = route_params[i.index()];
 
     // Drive the handler's state machine to completion. Yields are the
     // handler's signal "I need I/O, resume me with state=next_state".

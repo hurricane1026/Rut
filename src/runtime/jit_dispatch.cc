@@ -1,5 +1,6 @@
 #include "rut/runtime/jit_dispatch.h"
 
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut {
@@ -11,15 +12,15 @@ namespace {
 consteval bool completion_contract_matches() {
     using jit::YieldArm;
     using jit::YieldKind;
-    for (unsigned raw = 0; raw <= 255; ++raw) {
-        const auto wait = static_cast<YieldKind>(raw);
+    for (const auto raw : checked_index_range<256>::constant<256>()) {
+        const auto wait = YieldKind{raw.to<u8>()};
         const auto arms = jit::yield_contract(wait, 1);
         const bool event_wait = arms.primary != YieldArm::None && arms.primary != YieldArm::Timer;
         bool saw_primary = false;
         bool saw_secondary = false;
-        constexpr unsigned kEventCount = std::to_underlying(IoEventType::Count);
-        for (unsigned i = 0; i <= kEventCount; ++i) {
-            const auto event = static_cast<IoEventType>(i);
+        constexpr i64 kEventCount = std::to_underlying(IoEventType::Count);
+        for (const auto i : checked_index_range<kEventCount + 1>::constant<kEventCount + 1>()) {
+            const auto event = IoEventType{i.to<u8>()};
             const auto tag = yield_kind_from_event(event);
             const auto completion = jit::yield_contract(tag, 1);
             if (tag == YieldKind::Any || completion.secondary != YieldArm::None) return false;

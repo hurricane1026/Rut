@@ -2,6 +2,7 @@
 // Links with -nostdlib++ and NO C++ runtime stubs (no operator new/delete,
 // no std::__throw_*, no __cxa_pure_virtual).
 #include "safecpp/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include "simdjson.h"
 #ifdef SIMDJSON_THREADS_ENABLED
 #error "allocator probe requires simdjson's non-threaded profile"
@@ -44,7 +45,8 @@ int main() {
         if (parser.allocate(8192, 64)) return 1;
         allocation_count = calls;
         alignas(64) char input[128] = "{\"x\":42}";
-        for (unsigned i = 0; i < 10000; ++i) {
+        for ([[maybe_unused]] const auto i :
+             ::safecpp::checked_index_range<10000>::constant<10000>()) {
             simdjson::ondemand::document doc;
             uint64_t value = 0;
             if (parser.iterate(input, 8, sizeof(input)).get(doc)) return 2;
@@ -53,17 +55,17 @@ int main() {
         if (calls != allocation_count) return 4;
     }
     if (active) return 5;
-    for (unsigned failure = 0; failure < allocation_count;) {
-        if (!safecpp::try_add_to(&failure, 1u)) return 9;
+    for (safecpp::range_int<0, 4294967296LL> failure; failure < allocation_count;) {
+        ++failure;
         used = 0;
         calls = 0;
         active = 0;
-        fail_at = failure;
+        fail_at = failure.to<unsigned>();
         {
             simdjson::ondemand::parser parser;
             const auto error = parser.allocate(8192, 64);
             if (error != simdjson::MEMALLOC) {
-                std::fprintf(stderr, "failure=%u calls=%u\n", failure, calls);
+                std::fprintf(stderr, "failure=%u calls=%u\n", failure.to<unsigned>(), calls);
                 return 6;
             }
             // Recovery on the same parser must work after allocation failure.

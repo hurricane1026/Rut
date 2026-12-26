@@ -1,5 +1,7 @@
 #pragma once
 
+#include "safecpp/checked_index_range.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -47,8 +49,9 @@ inline int nonblocking_pipe(int fds[2]) {
     return pipe2(fds, O_NONBLOCK | O_CLOEXEC);
 #else
     if (pipe(fds) != 0) return -1;
-    for (int i = 0; i < 2; ++i) {
-        if (fcntl(fds[i], F_SETFL, O_NONBLOCK) < 0 || fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        if (fcntl(fds[i.index()], F_SETFL, O_NONBLOCK) < 0 ||
+            fcntl(fds[i.index()], F_SETFD, FD_CLOEXEC) < 0) {
             const int error = errno;
             close(fds[0]);
             close(fds[1]);
@@ -66,8 +69,8 @@ inline int stream_socketpair(int fds[2]) {
     return socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds);
 #else
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return -1;
-    for (int i = 0; i < 2; ++i) {
-        if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        if (fcntl(fds[i.index()], F_SETFD, FD_CLOEXEC) < 0) {
             const int error = errno;
             close(fds[0]);
             close(fds[1]);
@@ -82,8 +85,8 @@ inline int stream_socketpair(int fds[2]) {
 
 inline int nonblocking_socketpair(int fds[2]) {
     if (stream_socketpair(fds) != 0) return -1;
-    for (int i = 0; i < 2; ++i) {
-        if (fcntl(fds[i], F_SETFL, O_NONBLOCK) < 0) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        if (fcntl(fds[i.index()], F_SETFL, O_NONBLOCK) < 0) {
             const int error = errno;
             close(fds[0]);
             close(fds[1]);

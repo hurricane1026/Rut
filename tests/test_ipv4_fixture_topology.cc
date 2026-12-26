@@ -36,7 +36,7 @@ void log_phase(const char* name, const char* event) {
     long elapsed_nsec =
         rut::test::checked_test_difference<long>(now.tv_nsec, kPhaseClockStart.tv_nsec);
     if (elapsed_nsec < 0) {
-        elapsed_nsec += 1000000000L;
+        rut::test::add_test_count(elapsed_nsec, 1000000000L);
         rut::test::subtract_test_count(elapsed_sec);
     }
     if (elapsed_sec < 0) {

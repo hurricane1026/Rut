@@ -8,6 +8,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_claims.h"
+#include "safecpp/checked_index_range.h"
 
 #include <stdint.h>
 
@@ -65,11 +66,11 @@ bool append_positive_integer(json::Writer& output, i64 value) {
                                      &encoded_length))
         return false;
     const i64 kCount = range_int{encoded_length}.value();
-    for (i64 i = 0; i < kCount; ++i) {
-        if (output[i] == '+')
-            output[i] = '-';
-        else if (output[i] == '/')
-            output[i] = '_';
+    for (::safecpp::range_int<0> i; i < kCount; ++i) {
+        if (output[i.index()] == '+')
+            output[i.index()] = '-';
+        else if (output[i.index()] == '/')
+            output[i.index()] = '_';
     }
     const char* end = output + range_int{encoded_length}.index();
     while (end > output && *(end - range_constant<1>().index()) == '=')
@@ -95,12 +96,13 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
+    i64 expiration;
     if (!key.ptr || key.len.value() < 32 ||
         key.len.value() > range_constant<kMaxJwtHs256KeyBytes>().value() ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||
         !valid_claim_string(audience) || (include_id && !valid_claim_string(token_id)) ||
         (include_scope && !jwt_scope_list_valid(scope)) || unix_seconds <= 0 || ttl_seconds <= 0 ||
-        ttl_seconds > 86400 || unix_seconds > 0x7fffffffffffffffLL - ttl_seconds || !output)
+        ttl_seconds > 86400 || !try_sum(unix_seconds, ttl_seconds, &expiration) || !output)
         return false;
     using InputLength = range_int<0, __int128_t{json::kMaxBytes} + 1>;
     InputLength key_length, subject_length, issuer_length, audience_length, id_length, scope_length;
@@ -146,7 +148,7 @@ bool issue(Str key,
     claims.text(lit_str(",\"iat\":"));
     if (!append_positive_integer(claims, unix_seconds)) return false;
     claims.text(lit_str(",\"exp\":"));
-    if (!append_positive_integer(claims, unix_seconds + ttl_seconds)) return false;
+    if (!append_positive_integer(claims, expiration)) return false;
     claims.put('}');
     if (!claims.ok || claims.len == 0) return false;
 

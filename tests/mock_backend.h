@@ -6,6 +6,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/io_event.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -124,9 +125,9 @@ struct MockBackend {
     u32 wait(IoEvent* events, u32 max, Connection* /*conns*/ = nullptr, u32 /*max_conns*/ = 0) {
         if (pending_count > kMaxEvents) RUT_TRAP("invalid mock event count");
         u32 n = pending_count < max ? pending_count : max;
-        for (u32 i = 0; i < n; i++) {
-            events[i] = {};
-            events[i] = pending[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+            events[i.index()] = {};
+            events[i.index()] = pending[i.index()];
         }
         // Shift remaining.
         if (!try_subtract_from(&pending_count, n)) RUT_TRAP("mock event count underflow");
@@ -154,8 +155,8 @@ struct MockBackend {
     u32 count_ops(MockOp::Type type) const {
         if (op_count > kMaxOps) RUT_TRAP("invalid mock operation count");
         u32 n = 0;
-        for (u32 i = 0; i < op_count; i++) {
-            if (ops[i].type == type && !try_add_to(&n, 1u))
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < op_count; ++i) {
+            if (ops[i.index()].type == type && !try_add_to(&n, 1u))
                 RUT_TRAP("mock matching operation count overflow");
         }
         return n;

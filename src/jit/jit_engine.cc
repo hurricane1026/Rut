@@ -5,6 +5,7 @@
 #include "rut/jit/runtime_helpers.h"
 #include "rut/platform/write.h"
 #include "rut/runtime/crypto_c.h"
+#include "safecpp/checked_index_range.h"
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/BitReader.h>
@@ -100,11 +101,12 @@ static const HelperEntry kHelpers[] = {
     // so adding a helper cannot overflow or invalidate a separate magic cap.
     static constexpr u32 count = sizeof(kHelpers) / sizeof(kHelpers[0]) - 1;
     LLVMOrcCSymbolMapPair pairs[count];
-    for (u32 i = 0; i < count; i++) {
-        pairs[i].Name = LLVMOrcLLJITMangleAndIntern(lljit, kHelpers[i].name);
-        pairs[i].Sym.Address = reinterpret_cast<LLVMOrcExecutorAddress>(kHelpers[i].addr);
-        pairs[i].Sym.Flags.GenericFlags = LLVMJITSymbolGenericFlagsExported;
-        pairs[i].Sym.Flags.TargetFlags = 0;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        pairs[i.index()].Name = LLVMOrcLLJITMangleAndIntern(lljit, kHelpers[i.index()].name);
+        pairs[i.index()].Sym.Address =
+            reinterpret_cast<LLVMOrcExecutorAddress>(kHelpers[i.index()].addr);
+        pairs[i.index()].Sym.Flags.GenericFlags = LLVMJITSymbolGenericFlagsExported;
+        pairs[i.index()].Sym.Flags.TargetFlags = 0;
     }
 
     // LLVMOrcAbsoluteSymbols takes ownership of the Name fields in pairs.
@@ -124,10 +126,10 @@ static const HelperEntry kHelpers[] = {
 }
 
 static bool name_has_prefix(const char* name, size_t name_len, const char* prefix) {
-    size_t i = 0;
-    while (prefix[i]) {
-        if (i >= name_len || name[i] != prefix[i]) return false;
-        i++;
+    range_int<0, kI64ExclusiveEnd> i;
+    while (prefix[i.index()]) {
+        if (i.to_u64() >= name_len || name[i.index()] != prefix[i.index()]) return false;
+        ++i;
     }
     return true;
 }
@@ -534,8 +536,8 @@ void JitEngine::shutdown() {
     }
     // Now safe to dispose orphaned contexts (modules that referenced
     // them have been destroyed by LLJIT above).
-    for (u32 i = 0; i < ctx_count; i++) {
-        LLVMContextDispose(contexts[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ctx_count; ++i) {
+        LLVMContextDispose(contexts[i.index()]);
     }
     ctx_count = 0;
 

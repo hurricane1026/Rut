@@ -1,6 +1,8 @@
 #include "fixture_executable_exec_handoff.h"
 
+#include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -298,10 +300,10 @@ bool ExecutableExecHandoffLease::validate_status_custody(bool allow_retired_writ
                                false,
                                diagnostic))
         return false;
-    const unsigned int writers_present =
-        static_cast<unsigned int>(status_writer_fd_ >= 0) +
-        static_cast<unsigned int>(status_writer_authority_one_fd_ >= 0) +
-        static_cast<unsigned int>(status_writer_authority_two_fd_ >= 0);
+    const unsigned int writers_present = ::rut::test::checked_test_sum<unsigned int>(
+        ::rut::test::checked_test_sum<unsigned int>(
+            (status_writer_fd_ >= 0 ? 1u : 0u), (status_writer_authority_one_fd_ >= 0 ? 1u : 0u)),
+        (status_writer_authority_two_fd_ >= 0 ? 1u : 0u));
     if (writers_present == 0 && allow_retired_writer) return true;
     return validate_status_triad(status_writer_fd_,
                                  status_writer_authority_one_fd_,
@@ -780,17 +782,16 @@ void ExecutableExecHandoffLease::destructor_close_status_triad(
     int& first, int& second, int& third, int access_mode, std::array<CloseOutcome, 3>& outcomes) {
     const std::array<int, 3> descriptors = {first, second, third};
     std::array<bool, 3> candidates{};
-    for (std::size_t index = 0; index < descriptors.size(); ++index) {
-        const int fd = descriptors[index];
+    for (::safecpp::range_int<0> index; index < descriptors.size(); ++index) {
+        const int fd = descriptors[index.index()];
         if (fd < 0) continue;
         const int descriptor_flags = fcntl(fd, F_GETFD);
         const int status_flags = fcntl(fd, F_GETFL);
         struct stat status{};
-        candidates[index] = descriptor_flags >= 0 && status_flags >= 0 && fstat(fd, &status) == 0 &&
-                            (descriptor_flags & FD_CLOEXEC) != 0 &&
-                            (status_flags & O_ACCMODE) == access_mode &&
-                            static_cast<std::uint64_t>(status.st_dev) == status_device_ &&
-                            static_cast<std::uint64_t>(status.st_ino) == status_inode_;
+        candidates[index.index()] =
+            descriptor_flags >= 0 && status_flags >= 0 && fstat(fd, &status) == 0 &&
+            (descriptor_flags & FD_CLOEXEC) != 0 && (status_flags & O_ACCMODE) == access_mode &&
+            status.st_dev == status_device_ && status.st_ino == status_inode_;
     }
     std::array<std::array<bool, 3>, 3> same{};
     unsigned int same_edges = 0;
@@ -815,8 +816,10 @@ void ExecutableExecHandoffLease::destructor_close_status_triad(
     }
     std::array<int*, 3> slots = {&first, &second, &third};
     Diagnostic ignored;
-    for (std::size_t index = 0; index < slots.size(); ++index)
-        if (originals[index]) (void)close_status_one(*slots[index], outcomes[index], ignored);
+    for (::safecpp::range_int<0> index; index < slots.size(); ++index)
+        if (originals[index.index()]) [[maybe_unused]]
+            const auto ignored_result =
+                close_status_one(*slots[index.index()], outcomes[index.index()], ignored);
 }
 
 void ExecutableExecHandoffLease::destructor_cleanup() {
@@ -850,8 +853,9 @@ void ExecutableExecHandoffLease::destructor_cleanup() {
     const bool xa = same_ofd(getpid(), getpid(), executable_fd_, authority_one_fd_);
     const bool xb = same_ofd(getpid(), getpid(), executable_fd_, authority_two_fd_);
     const bool ab = same_ofd(getpid(), getpid(), authority_one_fd_, authority_two_fd_);
-    const unsigned agreements =
-        static_cast<unsigned>(xa) + static_cast<unsigned>(xb) + static_cast<unsigned>(ab);
+    const unsigned agreements = ::rut::test::checked_test_sum<unsigned int>(
+        ::rut::test::checked_test_sum<unsigned int>((xa ? 1u : 0u), (xb ? 1u : 0u)),
+        (ab ? 1u : 0u));
     if (agreements != 1u && agreements != 3u) return;
     Diagnostic ignored;
     if (agreements == 3u) {

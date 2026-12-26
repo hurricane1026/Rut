@@ -63,6 +63,7 @@
 // process-launch self-check infrastructure.
 
 #include "../testing/test.h"
+#include "rut/common/checked_index_range.h"
 #include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <atomic>
@@ -502,7 +503,8 @@ bool allocate_distinct_ports_with(const std::vector<uint16_t*>& outs,
     std::vector<uint16_t> seen;
     for (uint16_t* out : outs) {
         bool assigned = false;
-        for (int attempt = 0; attempt < 32; attempt++) {
+        for ([[maybe_unused]] const auto attempt :
+             ::safecpp::checked_index_range<32>::constant<32>()) {
             uint16_t candidate = 0;
             if (!allocate_one(&candidate)) return false;
             if (std::find(seen.begin(), seen.end(), candidate) == seen.end()) {
@@ -620,7 +622,7 @@ bool find_header(const std::string& headers, const std::string& name, std::strin
                     return std::tolower(static_cast<unsigned char>(a)) ==
                            std::tolower(static_cast<unsigned char>(b));
                 })) {
-                std::string v = line.substr(colon + 1);
+                std::string v = line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
                 size_t a = v.find_first_not_of(" \t");
                 size_t b = v.find_last_not_of(" \t");
                 *value = a == std::string::npos
@@ -1148,9 +1150,9 @@ std::string wrap_wire_literal(const std::string& bytes) {
     }
     if (!pieces.empty() && pieces.back().empty()) pieces.pop_back();
     std::ostringstream out;
-    for (size_t i = 0; i < pieces.size(); i++) {
+    for (::safecpp::range_int<0> i; i < pieces.size(); ++i) {
         if (i != 0) out << "\n    ";
-        out << '"' << escape_wire_bytes(pieces[i]) << '"';
+        out << '"' << escape_wire_bytes(pieces[i.index()]) << '"';
     }
     return out.str();
 }
@@ -1168,9 +1170,12 @@ bool decode_wire_literal(const std::string& wrapped, std::string* out) {
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     };
     auto hex_val = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        return c - 'A' + 10;
+        if (c >= '0' && c <= '9') return ::rut::test::checked_test_difference<int>(c, '0');
+        if (c >= 'a' && c <= 'f')
+            return ::rut::test::checked_test_sum<int>(
+                ::rut::test::checked_test_difference<int>(c, 'a'), 10);
+        return ::rut::test::checked_test_sum<int>(::rut::test::checked_test_difference<int>(c, 'A'),
+                                                  10);
     };
     while (i < wrapped.size()) {
         if (wrapped[i] != '"') return false;
@@ -1608,7 +1613,8 @@ private:
         // 0 in production, so this is a no-op there.
         if (test_accept_loop_hold_ms_ > 0) {
             struct timespec ts{test_accept_loop_hold_ms_ / 1000,
-                               static_cast<long>(test_accept_loop_hold_ms_ % 1000) * 1'000'000};
+                               ::rut::test::checked_test_product<long>(
+                                   test_accept_loop_hold_ms_ % 1000, 1'000'000)};
             nanosleep(&ts, nullptr);
         }
         while (!stopping_.load()) {
@@ -1694,7 +1700,9 @@ private:
                 line_end == std::string::npos ? headers : headers.substr(0, line_end);
             const size_t sp1 = request_line.find(' ');
             const size_t sp2 =
-                sp1 == std::string::npos ? std::string::npos : request_line.find(' ', sp1 + 1);
+                sp1 == std::string::npos
+                    ? std::string::npos
+                    : request_line.find(' ', ::rut::test::checked_test_sum<unsigned long>(sp1, 1));
             const std::string target =
                 (sp1 == std::string::npos || sp2 == std::string::npos)
                     ? std::string{}
@@ -2387,7 +2395,8 @@ int count_listeners_on_port(const std::string& tcp_table, uint16_t port, uid_t u
         if (row_uid != uid_str) continue;
         const size_t colon = local_address.rfind(':');
         if (colon == std::string::npos) continue;
-        std::string local_port = local_address.substr(colon + 1);
+        std::string local_port =
+            local_address.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
         std::string local_addr = local_address.substr(0, colon);
         std::transform(
             local_port.begin(), local_port.end(), local_port.begin(), [](unsigned char c) {
@@ -2409,8 +2418,8 @@ int count_listeners_on_port(const std::string& tcp_table, uint16_t port, uid_t u
         } else {
             continue;
         }
-        for (size_t i = 0; i < eligible_count; i++) {
-            if (local_addr == eligible[i]) {
+        for (::safecpp::range_int<0> i; i < eligible_count; ++i) {
+            if (local_addr == eligible[i.index()]) {
                 rut::test::add_test_count(count);
                 break;
             }
@@ -2519,7 +2528,8 @@ bool wait_ready_and_confirm_ownership(uint16_t port,
     if (!wait_ready(port, envoy, timeout_ms, error)) return false;
 
     // Cheap first step: a child that already exited never owned `port`.
-    struct timespec grace{grace_ms / 1000, static_cast<long>(grace_ms % 1000) * 1'000'000};
+    struct timespec grace{grace_ms / 1000,
+                          ::rut::test::checked_test_product<long>(grace_ms % 1000, 1'000'000)};
     nanosleep(&grace, nullptr);
     if (envoy.pid > 0) {
         int status = 0;
@@ -3813,8 +3823,9 @@ bool is_rfc1123_http_date(const std::string& value) {
     const char* date = value.data();
     const auto find_token_index =
         [](const char* v, const char* const* tokens, size_t count) -> int {
-        for (size_t i = 0; i < count; i++)
-            if (memcmp(v, tokens[i], 3) == 0) return static_cast<int>(i);
+        for (::safecpp::range_int<0> i; i < count; ++i)
+            if (memcmp(v, tokens[i.index()], 3) == 0)
+                return ::rut::test::checked_test_integer<int>(i.to_u64());
         return -1;
     };
     // Index 0 = Mon .. 6 = Sun (ISO weekday order), matched against the
@@ -3892,9 +3903,9 @@ bool rfc1123_http_date_is_current(const std::string& value, time_t now, int tole
     static const char* const kMonths[] = {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     int month_index = -1;
-    for (size_t i = 0; i < 12; i++) {
-        if (memcmp(date + 8, kMonths[i], 3) == 0) {
-            month_index = static_cast<int>(i);
+    for (const auto i : ::safecpp::checked_index_range<12>::constant<12>()) {
+        if (memcmp(date + 8, kMonths[i.index()], 3) == 0) {
+            month_index = ::rut::test::checked_test_integer<int>(i.to_u64());
             break;
         }
     }
@@ -3998,7 +4009,7 @@ std::string normalize_date_for_compare(const std::string& raw,
                 return std::tolower(static_cast<unsigned char>(a)) == b;
             }))
             continue;
-        std::string value = line.substr(colon + 1);
+        std::string value = line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1));
         const size_t a = value.find_first_not_of(" \t");
         const size_t b = value.find_last_not_of(" \t");
         const std::string trimmed =
@@ -4048,7 +4059,8 @@ std::string normalize_date_for_compare(const std::string& raw,
             const std::string suffix =
                 a == std::string::npos ? ""
                                        : value.substr(rut::test::checked_test_sum<size_t>(b, 1u));
-            std::string new_line = line.substr(0, colon + 1);
+            std::string new_line =
+                line.substr(0, ::rut::test::checked_test_sum<unsigned long>(colon, 1));
             new_line += prefix;
             new_line += "<normalized-date>";
             new_line += suffix;
@@ -4056,9 +4068,9 @@ std::string normalize_date_for_compare(const std::string& raw,
         }
     }
     std::string out;
-    for (size_t i = 0; i < lines.size(); i++) {
+    for (::safecpp::range_int<0> i; i < lines.size(); ++i) {
         if (i != 0) out += "\r\n";
-        out += lines[i];
+        out += lines[i.index()];
     }
     out += rest;
     return out;
@@ -4452,7 +4464,9 @@ bool launch_envoy_with_port_retry(const std::string& dir,
                                   std::string* error,
                                   const std::string& bootstrap_template = kBootstrapTemplate) {
     const std::string bootstrap_path = dir + "/bootstrap.json";
-    for (int attempt = 1; attempt <= kMaxListenPortAttempts; attempt++) {
+    for (::safecpp::range_int<1, __int128_t{kMaxListenPortAttempts} + 2> attempt;
+         attempt <= kMaxListenPortAttempts;
+         ++attempt) {
         if (!write_file_mode(bootstrap_path,
                              render_bootstrap(*listen_port, other_port, bootstrap_template),
                              0644)) {
@@ -4460,7 +4474,7 @@ bool launch_envoy_with_port_retry(const std::string& dir,
             return false;
         }
         envoy->name = make_container_name(label);
-        envoy->log_path = dir + "/envoy-attempt" + std::to_string(attempt) + ".log";
+        envoy->log_path = dir + "/envoy-attempt" + std::to_string(attempt.to<int>()) + ".log";
         if (!envoy->launch(bootstrap_path, *listen_port)) {
             *error = "could not fork/exec docker run";
             return false;
@@ -4512,7 +4526,7 @@ bool launch_envoy_with_port_retry(const std::string& dir,
             return false;
         }
         std::cerr << "RETRY: Envoy listener port " << *listen_port
-                  << " lost a bind race to another process (attempt " << attempt << "/"
+                  << " lost a bind race to another process (attempt " << attempt.to<int>() << "/"
                   << kMaxListenPortAttempts << "); retrying on port " << fresh_port << "\n";
         *listen_port = fresh_port;
     }
@@ -4718,14 +4732,16 @@ bool launch_rut_with_port_retry(const std::string& dir,
                                 const std::string& bootstrap_template = kBootstrapTemplate,
                                 const std::string& native_source = "") {
     const std::string bootstrap_path = dir + "/bootstrap-rut.json";
-    for (int attempt = 1; attempt <= kMaxListenPortAttempts; attempt++) {
+    for (::safecpp::range_int<1, __int128_t{kMaxListenPortAttempts} + 2> attempt;
+         attempt <= kMaxListenPortAttempts;
+         ++attempt) {
         if (!write_file_mode(bootstrap_path,
                              render_bootstrap(*listen_port, other_port, bootstrap_template),
                              0644)) {
             *error = "could not write bootstrap.json";
             return false;
         }
-        *rut_source_path = dir + "/out-attempt" + std::to_string(attempt) + ".rut";
+        *rut_source_path = dir + "/out-attempt" + std::to_string(attempt.to<int>()) + ".rut";
         std::string convert_stderr;
         bool source_ok = false;
         if (native_source.empty()) {
@@ -4743,7 +4759,7 @@ bool launch_rut_with_port_retry(const std::string& dir,
             if (!convert_stderr.empty()) *error += "; stderr: " + convert_stderr;
             return false;
         }
-        rut->log_path = dir + "/rut-attempt" + std::to_string(attempt) + ".log";
+        rut->log_path = dir + "/rut-attempt" + std::to_string(attempt.to<int>()) + ".log";
         if (!rut->launch(rut_binary, *rut_source_path)) {
             *error = "could not fork/exec rut";
             return false;
@@ -4762,7 +4778,7 @@ bool launch_rut_with_port_retry(const std::string& dir,
             return false;
         }
         std::cerr << "RETRY: rut listener port " << *listen_port
-                  << " lost a bind race to another process (attempt " << attempt << "/"
+                  << " lost a bind race to another process (attempt " << attempt.to<int>() << "/"
                   << kMaxListenPortAttempts << "); retrying on port " << fresh_port << "\n";
         *listen_port = fresh_port;
     }
@@ -6083,19 +6099,19 @@ bool self_test_wait_idle_drains_backlog_itself() {
     // full request before wait_idle() is ever called.
     constexpr int kConnectionCount = 3;
     std::vector<int> fds;
-    for (int i = 0; i < kConnectionCount; i++) {
+    for (::safecpp::range_int<0, __int128_t{kConnectionCount} + 1> i; i < kConnectionCount; ++i) {
         const int fd = connect_with_timeout(port, kClientTimeoutMs);
         if (fd < 0) {
-            std::cerr << "FAIL [self-test wait_idle drains backlog]: could not connect (#" << i
-                      << ")\n";
+            std::cerr << "FAIL [self-test wait_idle drains backlog]: could not connect (#"
+                      << i.to<int>() << ")\n";
             upstream.stop();
             return false;
         }
-        const std::string req = "GET /drain-" + std::to_string(i) +
+        const std::string req = "GET /drain-" + std::to_string(i.to<int>()) +
                                 " HTTP/1.1\r\nHost: t.example\r\nConnection: close\r\n\r\n";
         if (!send_all(fd, req)) {
-            std::cerr << "FAIL [self-test wait_idle drains backlog]: could not send request (#" << i
-                      << ")\n";
+            std::cerr << "FAIL [self-test wait_idle drains backlog]: could not send request (#"
+                      << i.to<int>() << ")\n";
             close(fd);
             upstream.stop();
             return false;
@@ -6113,8 +6129,8 @@ bool self_test_wait_idle_drains_backlog_itself() {
                      "of draining the backlog itself\n";
         ok = false;
     }
-    for (int i = 0; i < kConnectionCount; i++) {
-        const std::string path = "/drain-" + std::to_string(i);
+    for (::safecpp::range_int<0, __int128_t{kConnectionCount} + 1> i; i < kConnectionCount; ++i) {
+        const std::string path = "/drain-" + std::to_string(i.to<int>());
         if (upstream.requests_for(path).empty()) {
             std::cerr << "FAIL [self-test wait_idle drains backlog]: " << path
                       << " was never recorded despite wait_idle() reporting idle, with the "
@@ -6485,7 +6501,8 @@ bool self_test_require_upstream_idle_for_asserted_batch() {
     }
     // Let the handler thread actually pick up and record the request before
     // the timed checks below, so a real handler exists to stall on.
-    for (int i = 0; i < 200 && upstream.requests_for("/stalled").empty(); i++) {
+    for (::safecpp::range_int<0, 201> i; i < 200 && upstream.requests_for("/stalled").empty();
+         ++i) {
         struct timespec ts{0, 5'000'000};
         nanosleep(&ts, nullptr);
     }
@@ -6572,7 +6589,9 @@ bool self_test_quiesce_after_record_only_idle_timeout() {
         upstream.stop();
         return false;
     }
-    for (int i = 0; i < 200 && upstream.requests_for("/record-only-stalled").empty(); i++) {
+    for (::safecpp::range_int<0, 201> i;
+         i < 200 && upstream.requests_for("/record-only-stalled").empty();
+         ++i) {
         struct timespec ts{0, 5'000'000};
         nanosleep(&ts, nullptr);
     }
@@ -7466,9 +7485,9 @@ bool self_test_argv_builder() {
             std::cerr << "FAIL [self-test argv builder]: argv is not null-terminated\n";
             ok = false;
         }
-        for (size_t i = 0; i < input.size(); i++) {
-            if (argv[i] == nullptr || input[i] != argv[i]) {
-                std::cerr << "FAIL [self-test argv builder]: argv[" << i
+        for (::safecpp::range_int<0> i; i < input.size(); ++i) {
+            if (argv[i.index()] == nullptr || input[i.index()] != argv[i.index()]) {
+                std::cerr << "FAIL [self-test argv builder]: argv[" << i.to_u64()
                           << "] does not alias the source string\n";
                 ok = false;
             }
@@ -9322,7 +9341,7 @@ bool self_test_duplicate_upstream_rejected() {
             return false;
         }
         const std::string req = "GET /dup HTTP/1.1\r\nHost: t.example\r\n\r\n";
-        for (int i = 0; i < 2; i++) {
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
             if (!send_all(fd, req) || read_http_message(fd, false, kClientTimeoutMs).bytes != reply)
                 ok = false;
         }
@@ -9389,7 +9408,7 @@ bool self_test_duplicate_upstream_record_only_not_fatal() {
             return false;
         }
         const std::string req = "GET /dup HTTP/1.1\r\nHost: t.example\r\n\r\n";
-        for (int i = 0; i < 2; i++) {
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
             if (!send_all(fd, req) || read_http_message(fd, false, kClientTimeoutMs).bytes != reply)
                 ok = false;
         }
@@ -13123,11 +13142,11 @@ int run_route_boundaries(const std::string& rut_binary,
 
     RecordingUpstream upstreams[2];
     uint16_t upstream_ports[2]{};
-    for (int i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         BoundPort bound;
         if (!allocate_bound_loopback_port(&bound)) return 1;
-        upstream_ports[i] = bound.port;
-        if (!upstreams[i].adopt(bound.fd)) {
+        upstream_ports[i.index()] = bound.port;
+        if (!upstreams[i.index()].adopt(bound.fd)) {
             close(bound.fd);
             return 1;
         }
@@ -13163,9 +13182,9 @@ int run_route_boundaries(const std::string& rut_binary,
     for (const auto& p : paths) {
         std::string path = p.first;
         path = path.substr(0, path.find('?'));
-        for (int i = 0; i < 2; ++i) {
-            upstreams[i].set_reply(
-                path, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + std::to_string(i));
+        for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+            upstreams[i.index()].set_reply(
+                path, "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n" + std::to_string(i.to<int>()));
         }
         cases.push_back(
             {p.first,
@@ -13178,7 +13197,7 @@ int run_route_boundaries(const std::string& rut_binary,
     // Each side runs the identical case order. Compare complete per-upstream
     // request logs as well as downstream bytes; a shared wrong route cannot pass.
     std::map<std::string, std::vector<std::string>> envoy_requests[2];
-    for (int side = pair ? 0 : 1; side < 2; ++side) {
+    for (auto side = ::rut::checked_loop_start<INT32_MAX + 1LL>(pair ? 0 : 1); side < 2; ++side) {
         EnvoyInstance envoy;
         RutInstance rut;
         bool launched = side == 0 ? launch_envoy_with_port_retry(dir.path(),
@@ -13208,40 +13227,40 @@ int run_route_boundaries(const std::string& rut_binary,
         ok &= side == 0 ? envoy.stop() : rut.stop();
         for (auto& upstream : upstreams) ok &= upstream.wait_idle(2000);
         if (!ok || !wait_port_closed(listen_port, 5000)) return 1;
-        for (size_t i = 0; i < results.size(); ++i) {
-            const auto& result = results[i];
+        for (::safecpp::range_int<0> i; i < results.size(); ++i) {
+            const auto& result = results[i.index()];
             const size_t end = result.downstream_bytes.find("\r\n\r\n");
             bool matched = result.exchange_complete && end != std::string::npos &&
                            result.downstream_bytes.rfind("HTTP/1.1 200 ", 0) == 0 &&
                            result.downstream_bytes.substr(rut::test::checked_test_sum<size_t>(
-                               end, 4u)) == std::to_string(paths[i].second);
+                               end, 4u)) == std::to_string(paths[i.index()].second);
             if (pair && side == 1) {
                 bool envoy_date_valid = true, rut_date_valid = true;
                 matched &= normalize_date_for_compare(
-                               envoy_results[i].downstream_bytes, "", &envoy_date_valid) ==
+                               envoy_results[i.index()].downstream_bytes, "", &envoy_date_valid) ==
                            normalize_date_for_compare(result.downstream_bytes, "", &rut_date_valid);
                 matched &= envoy_date_valid && rut_date_valid;
             }
             std::cerr << (matched ? "MATCH " : "FAIL ") << (side == 0 ? "Envoy " : "Rut ")
-                      << paths[i].first << "\n";
+                      << paths[i.index()].first << "\n";
             ok &= matched;
         }
-        for (int endpoint = 0; endpoint < 2; ++endpoint) {
-            const auto requests = upstreams[endpoint].all_requests();
+        for (const auto endpoint : ::safecpp::checked_index_range<2>::constant<2>()) {
+            const auto requests = upstreams[endpoint.index()].all_requests();
             std::map<std::string, size_t> expected;
-            for (size_t i = 0; i < cases.size(); ++i)
-                if (paths[i].second == endpoint)
-                    rut::test::add_test_count(expected[cases[i].upstream_path]);
+            for (::safecpp::range_int<0> i; i < cases.size(); ++i)
+                if (paths[i.index()].second == endpoint.to<int>())
+                    rut::test::add_test_count(expected[cases[i.index()].upstream_path]);
             ok &= requests.size() == expected.size();
             for (const auto& entry : expected) {
                 auto found = requests.find(entry.first);
                 ok &= found != requests.end() && found->second.size() == entry.second;
             }
             if (side == 0)
-                envoy_requests[endpoint] = requests;
+                envoy_requests[endpoint.index()] = requests;
             else if (pair)
-                ok &= requests == envoy_requests[endpoint];
-            upstreams[endpoint].clear_requests();
+                ok &= requests == envoy_requests[endpoint.index()];
+            upstreams[endpoint.index()].clear_requests();
         }
         if (!ok) {
             std::cerr << "FAIL route boundary evidence\n";

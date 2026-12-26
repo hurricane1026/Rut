@@ -54,7 +54,8 @@ struct EbpfHandoffKernel {
     }
     void destroy() {
         if (consumer != nullptr) munmap(consumer, page_size);
-        if (producer != nullptr) munmap(producer, page_size + 2ull * ring_size);
+        if (producer != nullptr)
+            munmap(producer, (range_int{page_size} + range_int{ring_size}.scaled_by<2>()).to_u64());
         consumer = producer = nullptr;
         for (int& fd : fds) {
             if (fd >= 0) close(fd);
@@ -237,8 +238,13 @@ struct EbpfHandoffKernel {
                 mmap(nullptr, page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fds[Ring], 0);
             if (mapped_consumer == MAP_FAILED) return "ring_consumer";
             consumer = reinterpret_cast<u64*>(mapped_consumer);
-            void* mapped_producer = mmap(
-                nullptr, page_size + 2ull * ring_size, PROT_READ, MAP_SHARED, fds[Ring], page_size);
+            void* mapped_producer =
+                mmap(nullptr,
+                     (range_int{page_size} + range_int{ring_size}.scaled_by<2>()).to_u64(),
+                     PROT_READ,
+                     MAP_SHARED,
+                     fds[Ring],
+                     page_size);
             if (mapped_producer == MAP_FAILED) return "ring_producer";
             producer = reinterpret_cast<u64*>(mapped_producer);
         }

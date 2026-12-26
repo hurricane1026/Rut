@@ -916,9 +916,9 @@ public:
                 // event retries due probe deadlines after the catch-up batch is gone.
                 if (!catchup_reaches_probe_timeout && !is_draining())
                     request_health_sweep_after_batch();
-                for (auto remaining = ticks; remaining > 0;) {
-                    if (!try_subtract_from(&remaining, 1))
-                        RUT_TRAP("kqueue timer catch-up count underflow");
+                range_int<0, TimerWheel::kSlots + 1> remaining;
+                if (!remaining.try_set(ticks)) RUT_TRAP("kqueue timer catch-up exceeds wheel");
+                for (; remaining > 0; --remaining) {
                     timer.advance([this](Connection* c) {
                         // A stalled active health probe: it accepted the connect
                         // (or stayed pending) but never produced a parseable

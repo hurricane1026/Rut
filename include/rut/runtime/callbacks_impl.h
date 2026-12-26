@@ -419,7 +419,8 @@ struct BackendRotation {
 
     [[nodiscard]] bool start(i64 size, u16 cursor) {
         if (!count.try_set(size)) return false;
-        return next.try_set(range_int{cursor}.value() % count.value());
+        next = bounded_remainder(cursor, count);
+        return true;
     }
 
     [[nodiscard]] BackendSlot take() {
@@ -559,8 +560,8 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
-        for (u32 i = 0; i < count; ++i)
-            if (cfg->upstreams[uid].weights[i] != 1) return count;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
+            if (cfg->upstreams[uid].weights[i.index()] != 1) return count;
         if (strict) return select_strict_backend(target, uid, now, excluded_backends);
         if (!target.hc_require_initial_success)
             return excluded_backends == 0
@@ -570,7 +571,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     }
     if (strict && !upstream_capacity_available(target, uid, now)) return count;
     auto& state = cfg->backend_selection[shard];
-    const i64 site_index = range_int{spec.site}.value() - 1;
+    const i64 site_index = (range_int{spec.site} - range_constant<1>()).value();
     auto& cursor = state.cursor[site_index];
     const auto& weights = cfg->upstreams[uid].weights;
     detail::BackendRotation rotation;
@@ -623,7 +624,7 @@ inline u32 select_forward_backend(const RouteConfig* cfg,
     auto& previous = state.weighted_eligible[site_index];
     auto& current = state.weighted_current[site_index];
     if (previous != eligible) {
-        for (u32 i = 0; i < count; ++i) current[i] = 0;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) current[i.index()] = 0;
         previous = eligible;
     }
     detail::BackendWeightTotal total;
@@ -1424,13 +1425,13 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
         request.transfer_encoding != RequestTransferEncoding::None || request.upgrade ||
         request.has_upgrade_header || !request.connection_close)
         return false;
-    for (i64 i = 0; i < request.path.len.value(); i++)
-        if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
+    for (::safecpp::range_int<0> i; i < request.path.len.value(); ++i)
+        if (request.path.ptr[i.index()] == '?' || request.path.ptr[i.index()] == '#') return false;
 
     bool host_seen = false;
     bool connection_seen = false;
-    for (i64 i = 0; i < range_int{request.header_count}.value(); i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0> i; i < range_int{request.header_count}.value(); ++i) {
+        const Header& header = request.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "host", 4)) {
             if (host_seen || header.value.len.value() == 0) return false;
             host_seen = true;
@@ -1523,12 +1524,12 @@ inline bool exact_strict_local_response_fresh_method_wire_is_admitted(
         request.has_upgrade_header || !request.connection_close)
         return false;
 
-    for (i64 i = 0; i < request.path.len.value(); i++)
-        if (request.path.ptr[i] == '?' || request.path.ptr[i] == '#') return false;
+    for (::safecpp::range_int<0> i; i < request.path.len.value(); ++i)
+        if (request.path.ptr[i.index()] == '?' || request.path.ptr[i.index()] == '#') return false;
 
     decltype(request.header_count) connection_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; i++) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "connection", 10)) {
             if (connection_count != 0 || header.value.len.value() != 5 ||
                 !http_header_name_eq_ci(header.value.ptr, header.value.len.value(), "close", 5))
@@ -2109,8 +2110,8 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
         return false;
     decltype(request.header_count) host_count = 0;
     decltype(request.header_count) connection_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0 || header.value.len.value() == 0) return false;
@@ -2157,8 +2158,8 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
     decltype(request.header_count) content_length_count = 0;
     decltype(request.header_count) connection_count = 0;
     const bool options = conn.req_method == std::to_underlying(LogHttpMethod::Options);
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Header& header = request.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Header& header = request.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0 || header.value.len.value() == 0) return false;
@@ -2207,10 +2208,10 @@ inline bool response_read_deadline_route_index(const RouteConfig& config,
                                                const RouteEntry* route,
                                                u16* out) {
     if (route == nullptr || out == nullptr) return false;
-    for (u32 i = 0; i < config.route_count; ++i) {
-        if (&config.routes[i] != route) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config.route_count; ++i) {
+        if (&config.routes[i.index()] != route) continue;
         range_int<0, RouteConfig::kMaxRoutes> route_index;
-        if (!route_index.try_set(i)) return false;
+        if (!route_index.try_set(i.to<unsigned>())) return false;
         *out = route_index.to<u16>();
         return true;
     }
@@ -2724,7 +2725,8 @@ inline bool deferred_canonical_selection_route_is_valid(const Connection& conn,
     if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
         return false;
     bool owned = false;
-    for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config->route_count; ++i)
+        owned = owned || route == &config->routes[i.index()];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
         route->fn != fn || route->needs_req_body || route->rate_limit.count != 0 ||
         route->throttle_down_bps != 0 || route->request_body_limit != 0 ||
@@ -2750,7 +2752,8 @@ inline bool deferred_request_framing_selection_route_is_valid(const Connection& 
     if (route == nullptr || config == nullptr || conn.request_config.config_ptr() != config)
         return false;
     bool owned = false;
-    for (u32 i = 0; i < config->route_count; i++) owned = owned || route == &config->routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < config->route_count; ++i)
+        owned = owned || route == &config->routes[i.index()];
     if (!owned || route->action != RouteAction::JitHandler || route->fn == nullptr ||
         route->fn != fn || route->needs_req_body || route->rate_limit.count != 0 ||
         route->throttle_down_bps != 0 || route->request_body_limit != 0 ||
@@ -2895,7 +2898,10 @@ inline void throttle_advance(Connection& conn, ThrottleBytes len) {
     const u64 kNowNs = monotonic_ns();
     const u64 kBase = (kNowNs > conn.throttle_tat_ns) ? kNowNs : conn.throttle_tat_ns;
     // The bounded byte count keeps the product within i64.
-    const i64 delta_ns = len.scaled_by<1'000'000'000>().value() / rate.value();
+    i64 delta_ns = 0;
+    if (!safecpp::try_unsigned_divide(
+            len.scaled_by<1'000'000'000>().to_u64(), rate.to_u64(), &delta_ns))
+        return;
     u64 next_tat = 0;
     if (!checked_add_u64(kBase, range_int{delta_ns}.max(range_constant<0>()).to_u64(), &next_tat))
         next_tat = UINT64_MAX;
@@ -3161,8 +3167,8 @@ inline bool http_cache_cors_mutations_admitted(const Connection& conn) {
                    range_int{buffer.capacity()}.max(range_constant<0>()).to_u64();
         return value.len.to_u64() > base_addr.distance_since(begin_addr);
     };
-    for (u32 i = 0; i < conn.resp_header_mutation_count; ++i) {
-        const auto& m = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        const auto& m = conn.resp_header_mutations[i.index()];
         if (m.name.ptr == nullptr || (m.value.len.value() != 0 && m.value.ptr == nullptr) ||
             aliases_buffer(m.name, conn.send_buf) || aliases_buffer(m.value, conn.send_buf) ||
             aliases_buffer(m.name, conn.response_header_buf) ||
@@ -3646,7 +3652,8 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
                         snapshot.target_length <= kAccessLogCompleteTargetMax &&
                         snapshot.path[0] == '/') {
                         const i64 target_len = range_int{snapshot.target_length}.value();
-                        for (i64 i = 0; i < target_len; i++) entry.path[i] = snapshot.path[i];
+                        for (::safecpp::range_int<0> i; i < target_len; ++i)
+                            entry.path[i.index()] = snapshot.path[i.index()];
                         entry.target_length = snapshot.target_length;
                         entry.target_state = AccessLogTargetState::Complete;
                     }
@@ -3669,9 +3676,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
             }
         }
         constexpr i64 kUpstreamLen = sizeof(entry.upstream);
-        for (i64 i = 0; i < kUpstreamLen; i++) {
-            entry.upstream[i] = conn.upstream_name[i];
-            if (conn.upstream_name[i] == '\0') break;
+        for (::safecpp::range_int<0, __int128_t{kUpstreamLen} + 1> i; i < kUpstreamLen; ++i) {
+            entry.upstream[i.index()] = conn.upstream_name[i.index()];
+            if (conn.upstream_name[i.index()] == '\0') break;
         }
         if (live_access_log_enabled) {
             if (loop->live_access_log->captures_downstream_host()) {
@@ -3720,9 +3727,9 @@ void on_request_complete(Loop* loop, Connection& conn, u16 status, i64 resp_size
         constexpr i64 kCopyLen = sizeof(conn.upstream_name) < sizeof(cap->upstream_name)
                                      ? sizeof(conn.upstream_name)
                                      : sizeof(cap->upstream_name);
-        for (i64 i = 0; i < kCopyLen; i++) {
-            cap->upstream_name[i] = conn.upstream_name[i];
-            if (conn.upstream_name[i] == '\0') break;
+        for (::safecpp::range_int<0, __int128_t{kCopyLen} + 1> i; i < kCopyLen; ++i) {
+            cap->upstream_name[i.index()] = conn.upstream_name[i.index()];
+            if (conn.upstream_name[i.index()] == '\0') break;
         }
         __builtin_memcpy(cap->raw_headers, slice->data, conn.capture_header_len);
         loop->capture_ring->commit_push(expected_wp);
@@ -4394,11 +4401,12 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
                 // Preserve the established Raw-only fast path byte-for-byte: it
                 // neither obtains the new witness nor invokes the normalizer.
                 constexpr i64 kMaxReqPath = sizeof(conn.req_path);
-                i64 raw_target_len = 0;
-                while (raw_target_len < kMaxReqPath && conn.req_path[raw_target_len] != '\0')
-                    raw_target_len++;
+                range_int<0, kMaxReqPath + 1> raw_target_len;
+                while (raw_target_len < kMaxReqPath &&
+                       conn.req_path[raw_target_len.index()] != '\0')
+                    ++raw_target_len;
                 exact_policy_id = exact_view.match_exact_strict_local_response(
-                    Str{conn.req_path, raw_target_len}, request_method_key);
+                    Str{conn.req_path, raw_target_len.value()}, request_method_key);
             }
             if (exact_policy_id != 0) {
                 if (!exact_strict_local_response_request_is_admitted(conn)) {
@@ -4547,14 +4555,14 @@ void dispatch_matched_h1_request(Loop* loop,
     // thread_local table needs no atomics — same rationale as the parse cache.
     if (route && route->rate_limit.count > 0 && config) {
         constexpr i64 kMaxPath = Connection::kMaxReqPathLen;
-        i64 path_len = 0;
-        while (path_len < kMaxPath && conn.req_path[path_len] != '\0') path_len++;
+        range_int<0, kMaxPath + 1> path_len;
+        while (path_len < kMaxPath && conn.req_path[path_len.index()] != '\0') ++path_len;
         RateLimitKeyInput key_in;
         key_in.peer_addr = conn.peer_addr;
         key_in.req_buf = reinterpret_cast<const char*>(conn.recv_buf.data());
         key_in.req_header_end = range_int{conn.req_header_end}.template to<i64>();
         key_in.path = conn.req_path;
-        key_in.path_len = path_len;
+        key_in.path_len = path_len.value();
         key_in.params = route_params;
         key_in.param_count = range_int{route_param_count}.template to<i64>();
         const RateLimitDecision rate_limit = rate_limit_decision(
@@ -4719,8 +4727,10 @@ void dispatch_matched_h1_request(Loop* loop,
         }
         constexpr i64 kUpstreamNameCap = sizeof(conn.upstream_name);
         const i64 name_len = range_int{target.name_len}.value();
-        for (i64 i = 0; i < kUpstreamNameCap && i < name_len; i++)
-            conn.upstream_name[i] = target.name[i];
+        for (::safecpp::range_int<0, __int128_t{kUpstreamNameCap} + 1> i;
+             i < kUpstreamNameCap && i < name_len;
+             ++i)
+            conn.upstream_name[i.index()] = target.name[i.index()];
         if (name_len < kUpstreamNameCap)
             conn.upstream_name[name_len] = '\0';
         else
@@ -4851,7 +4861,8 @@ void dispatch_matched_h1_request(Loop* loop,
         ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
         ctx->resume_event_result = 0;
         ctx->route_param_count = route_param_count;
-        for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_param_count; ++i)
+            ctx->route_params[i.index()] = route_params[i.index()];
         conn.send_buf.reset();
         const u32 jit_request_len =
             conn.response_read_deadline_state == ResponseReadDeadlineState::Preflight &&
@@ -5065,7 +5076,8 @@ void on_jit_request_body_recvd(void* lp, Connection& conn, IoEvent ev) {
     ctx->resume_event_kind = std::to_underlying(jit::YieldKind::Timer);
     ctx->resume_event_result = 0;
     ctx->route_param_count = route_param_count;
-    for (u32 i = 0; i < route_param_count; i++) ctx->route_params[i] = route_params[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_param_count; ++i)
+        ctx->route_params[i.index()] = route_params[i.index()];
     conn.send_buf.reset();
     auto outcome = invoke_jit_handler(route->fn,
                                       &conn,
@@ -5616,8 +5628,8 @@ inline bool build_h1_forward_response_headers(Connection& conn,
     // Compile-time validation cannot see request-derived values. Validate the
     // committed runtime log before writing any bytes so malformed values fail
     // closed without leaving a partially serialized header block.
-    for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-        const auto& mutation = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        const auto& mutation = conn.resp_header_mutations[i.index()];
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         // ReservedKey includes Content-Length and Transfer-Encoding. Reject
         // those mutations before serialization so the upstream framing parsed
@@ -5700,8 +5712,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
             http_header_name_eq_ci(name, name_len, "connection", 10))
             return true;
         if (upstream_connection_nominates({name, name_len})) return true;
-        for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-            const auto& mutation = conn.resp_header_mutations[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count;
+             ++i) {
+            const auto& mutation = conn.resp_header_mutations[i.index()];
             if (mutation.mode != Connection::RespHeaderMutationMode::Add &&
                 http_header_name_eq_ci(
                     name, name_len, mutation.name.ptr, mutation.name.len.value()))
@@ -5710,13 +5723,14 @@ inline bool build_h1_forward_response_headers(Connection& conn,
         return false;
     };
     auto nominated_mutation = [&](Str token) {
-        for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-            const auto& mutation = conn.resp_header_mutations[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count;
+             ++i) {
+            const auto& mutation = conn.resp_header_mutations[i.index()];
             // A final Remove has no emitted mutation, but it still removes the
             // upstream field named by this Connection option. Strip that stale
             // nomination along with nominations for surviving Set/Add entries.
             if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-                !response_mutation_survives(conn, i))
+                !response_mutation_survives(conn, i.to<unsigned>()))
                 continue;
             if (http_header_name_eq_ci(
                     token.ptr, token.len.value(), mutation.name.ptr, mutation.name.len.value()))
@@ -5759,9 +5773,9 @@ inline bool build_h1_forward_response_headers(Connection& conn,
 
     static const char kColonSpace[] = ": ";
     static const char kCrLf[] = "\r\n";
-    for (u32 i = 0; i < conn.resp_header_mutation_count; i++) {
-        if (!response_mutation_survives(conn, i)) continue;
-        const auto& mutation = conn.resp_header_mutations[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < conn.resp_header_mutation_count; ++i) {
+        if (!response_mutation_survives(conn, i.to<unsigned>())) continue;
+        const auto& mutation = conn.resp_header_mutations[i.index()];
         if (!write(mutation.name.ptr, mutation.name.len.value()) || !write(kColonSpace, 2) ||
             !write(mutation.value.ptr, mutation.value.len.value()) || !write(kCrLf, 2))
             return false;
@@ -5896,8 +5910,8 @@ void handle_jit_outcome(Loop* loop,
             const bool segmented_body =
                 has_body && outcome.status_code >= 200 && outcome.status_code != 204 &&
                 outcome.status_code != 205 && outcome.status_code != 304 &&
-                cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() - 1]
-                        .len > RouteConfig::kResponseBodyPoolBytes;
+                cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)].len >
+                    RouteConfig::kResponseBodyPoolBytes;
             bool direct_file_body = false;
             // io_uring can send a sealed memfd after the header completes. Keep
             // the segmented formatter header-only for every large body; this
@@ -5907,8 +5921,7 @@ void handle_jit_outcome(Loop* loop,
                           }) {
                 if (segmented_body && !is_head && !conn.tls_active) {
                     const auto& body =
-                        cfg->response_bodies
-                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
+                        cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                     direct_file_body = body.data != nullptr && body.file_fd() >= 0;
                 }
             }
@@ -5952,8 +5965,7 @@ void handle_jit_outcome(Loop* loop,
                 bool body_is_fallback = false;
                 if (has_body) {
                     const auto& body =
-                        cfg->response_bodies
-                            [range_int{outcome.response_body_idx}.template to<i64>() - 1];
+                        cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                     body_data = body.data;
                     body_len = body.len;
                 } else if (body_idx_invalid || !has_header_set) {
@@ -5986,8 +5998,7 @@ void handle_jit_outcome(Loop* loop,
                     ordinary_local_response_version(conn));
             } else if (has_body) {
                 const auto& body =
-                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
-                                         1];
+                    cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                 response_formatted = format_h1_response_with_optional_compression(
                     conn,
                     outcome.status_code,
@@ -6010,8 +6021,7 @@ void handle_jit_outcome(Loop* loop,
             }
             if (segmented_body && response_formatted && !is_head) {
                 const auto& body =
-                    cfg->response_bodies[range_int{outcome.response_body_idx}.template to<i64>() -
-                                         1];
+                    cfg->response_bodies[::rut::one_based_index(outcome.response_body_idx)];
                 const auto body_length = range_int{body.len};
                 const auto writable = range_int{direct_file_body ? 0 : conn.send_buf.write_avail()};
                 const auto prefix = body_length.min(writable);
@@ -6054,9 +6064,7 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             conn.resp_status =
-                config
-                    ->redirect_policies[range_int{outcome.redirect_policy_id}.template to<i64>() -
-                                        1]
+                config->redirect_policies[::rut::one_based_index(outcome.redirect_policy_id)]
                     .status_code;
             conn.keep_alive = false;
             release_completed_jit_json(conn);
@@ -6414,8 +6422,7 @@ void handle_jit_outcome(Loop* loop,
                     return;
                 }
                 const auto& bundle =
-                    config->policy_bundles[range_int{outcome.policy_bundle_id}.template to<i64>() -
-                                           1];
+                    config->policy_bundles[::rut::one_based_index(outcome.policy_bundle_id)];
                 forward_response_policy_id = bundle.response_policy_id;
                 forward_failure_policy_id = bundle.failure_policy_id;
                 forward_timeout_failure_policy_id = bundle.timeout_failure_policy_id;
@@ -6451,12 +6458,11 @@ void handle_jit_outcome(Loop* loop,
                     config->timeout_failure_policy_id_is_valid(forward_timeout_failure_policy_id)) {
                     outcome_profile = classify_response_read_deadline_profile(
                         conn,
-                        config->response_policies
-                            [range_int{forward_response_policy_id}.template to<i64>() - 1],
-                        config->failure_policies
-                            [range_int{forward_failure_policy_id}.template to<i64>() - 1],
-                        config->failure_policies
-                            [range_int{forward_timeout_failure_policy_id}.template to<i64>() - 1],
+                        config
+                            ->response_policies[::rut::one_based_index(forward_response_policy_id)],
+                        config->failure_policies[::rut::one_based_index(forward_failure_policy_id)],
+                        config->failure_policies[::rut::one_based_index(
+                            forward_timeout_failure_policy_id)],
                         forward_response_buffering,
                         outcome.request_policy_id);
                 }
@@ -7350,8 +7356,10 @@ void handle_jit_outcome(Loop* loop,
             }
             constexpr i64 kUpstreamNameCap = sizeof(conn.upstream_name);
             const i64 name_len = range_int{target.name_len}.value();
-            for (i64 i = 0; i < kUpstreamNameCap && i < name_len; i++)
-                conn.upstream_name[i] = target.name[i];
+            for (::safecpp::range_int<0, __int128_t{kUpstreamNameCap} + 1> i;
+                 i < kUpstreamNameCap && i < name_len;
+                 ++i)
+                conn.upstream_name[i.index()] = target.name[i.index()];
             if (name_len < kUpstreamNameCap)
                 conn.upstream_name[name_len] = '\0';
             else
@@ -7565,8 +7573,8 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
     decltype(parsed.header_count) date_count = 0;
     decltype(parsed.header_count) content_type_count = 0;
     decltype(parsed.header_count) connection_count = 0;
-    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.header_count; ++i) {
+        const Header& header = parsed.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             if (server_count != 0) return false;
             server_count = 1;
@@ -8491,8 +8499,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     // successor was lost in the overflowing CQE.
     if (initial_request_send_owner<Loop>(conn) && conn.req_body_mode == BodyMode::ContentLength &&
         conn.req_content_length != 0 && conn.req_header_end <= conn.recv_buf.len() &&
-        conn.req_content_length <= range_int{conn.recv_buf.len()}.template to<i64>() -
-                                       range_int{conn.req_header_end}.template to<i64>()) {
+        conn.req_content_length <=
+            (range_int{conn.recv_buf.len()} - range_int{conn.req_header_end}).value()) {
         // The initial upstream send still owns completion. Keep the buffered
         // current-request bytes available for that send and discard any lossy
         // successor after its completion; do not publish upload completion yet.
@@ -8795,7 +8803,7 @@ inline bool apply_request_header_overrides(Connection& conn) {
         const auto& field = slot.at(conn.req_header_overrides);
         const Str name = field.name;
         const Str val = field.value;
-        const auto mask = 1u << slot.to_u64();
+        const auto mask = bit_mask_at<unsigned>(slot);
         const bool append = (conn.req_header_append_mask & mask) != 0;
         const bool remove = (conn.req_header_remove_mask & mask) != 0;
         if (remove && (append || val.len.value() != 0)) return false;
@@ -9013,17 +9021,17 @@ inline void strip_ws_extensions(Connection& conn) {
         return false;
     auto header_name_eq = [](const Str& name, const char* literal, i64 literal_len) {
         if (name.len.value() != literal_len) return false;
-        for (i64 i = 0; i < name.len.value(); i++) {
-            u8 a = byte_value(name.ptr[i]);
-            u8 b = byte_value(literal[i]);
+        for (::safecpp::range_int<0> i; i < name.len.value(); ++i) {
+            u8 a = byte_value(name.ptr[i.index()]);
+            u8 b = byte_value(literal[i.index()]);
             a = ascii_lower(a);
             b = ascii_lower(b);
             if (a != b) return false;
         }
         return true;
     };
-    for (u32 i = 0; i < req.header_count; i++) {
-        const Str name = req.headers[i].name;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const Str name = req.headers[i.index()].name;
         if (header_name_eq(name, "transfer-encoding", 17) || header_name_eq(name, "te", 2) ||
             header_name_eq(name, "expect", 6))
             return false;
@@ -9150,9 +9158,9 @@ inline void strip_ws_extensions(Connection& conn) {
 inline bool request_policy_name_eq(const u8* p, u32 n, const char* q, u32 qn) {
     if (n != qn) return false;
     const i64 len = range_int{n}.value();
-    for (i64 i = 0; i < len; i++) {
-        u8 a = p[i];
-        u8 b = byte_value(q[i]);
+    for (::safecpp::range_int<0> i; i < len; ++i) {
+        u8 a = p[i.index()];
+        u8 b = byte_value(q[i.index()]);
         a = ascii_lower(a);
         b = ascii_lower(b);
         if (a != b) return false;
@@ -9269,8 +9277,8 @@ inline bool request_policy_host_authority_byte_is_valid(u8 c) {
 
 [[nodiscard]] inline bool request_policy_host_authority_is_valid(const u8* p, i64 n) {
     if (n < 0 || (n != 0 && !p)) return false;
-    for (i64 i = 0; i < n; i++) {
-        if (!request_policy_host_authority_byte_is_valid(p[i])) return false;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!request_policy_host_authority_byte_is_valid(p[i.index()])) return false;
     }
     return true;
 }
@@ -9465,11 +9473,15 @@ inline constexpr u32 kInlineRequestHeaderTableSize =
     sizeof(kInlineRequestHeaders) / sizeof(kInlineRequestHeaders[0]);
 
 inline i32 request_policy_inline_request_header_index(const u8* p, u32 n) {
-    for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-        if (request_policy_name_eq(
-                p, n, kInlineRequestHeaders[i].name, kInlineRequestHeaders[i].len)) {
+    for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+         i < kInlineRequestHeaderTableSize;
+         ++i) {
+        if (request_policy_name_eq(p,
+                                   n,
+                                   kInlineRequestHeaders[i.index()].name,
+                                   kInlineRequestHeaders[i.index()].len)) {
             range_int<0, __int128_t{INT32_MAX} + 1> idx;
-            if (!idx.try_set(i)) return -1;
+            if (!idx.try_set(i.to<unsigned>())) return -1;
             return idx.to<int>();
         }
     }
@@ -9747,9 +9759,11 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
             }
             return false;
         };
-        for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-            if (!inline_request_header_duplicated[i]) continue;
-            const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i];
+        for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+             i < kInlineRequestHeaderTableSize;
+             ++i) {
+            if (!inline_request_header_duplicated[i.index()]) continue;
+            const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i.index()];
             if (!name_nominated(reinterpret_cast<const u8*>(entry.name), entry.len))
                 return RequestPolicyBodyState::Invalid;
         }
@@ -10185,9 +10199,11 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     // body` (Codex sweep-12 review, PR #696) applies the identical
     // duplicate-vs-nominated resolution earlier, in the pre-body admission
     // path; the check here is retained too, as defense in depth.
-    for (u32 i = 0; i < kInlineRequestHeaderTableSize; i++) {
-        if (!inline_request_header_duplicated[i]) continue;
-        const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i];
+    for (::safecpp::range_int<0, __int128_t{kInlineRequestHeaderTableSize} + 1> i;
+         i < kInlineRequestHeaderTableSize;
+         ++i) {
+        if (!inline_request_header_duplicated[i.index()]) continue;
+        const RequestPolicyInlineHeaderEntry& entry = kInlineRequestHeaders[i.index()];
         if (!name_nominated(reinterpret_cast<const u8*>(entry.name), entry.len)) return false;
     }
 
@@ -10243,8 +10259,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     };
     auto append_lower = [&](const u8* p, u32 n) {
         const i64 len = range_int{n}.value();
-        for (i64 i = 0; i < len; i++) {
-            u8 c = p[i];
+        for (::safecpp::range_int<0> i; i < len; ++i) {
+            u8 c = p[i.index()];
             c = ascii_lower(c);
             if (!append(&c, 1)) return false;
         }
@@ -10252,8 +10268,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
     };
 
     u32 new_header_len = 0;
-    for (u32 pass = 0; pass < 2; pass++) {
-        measuring = (pass == 0);
+    for (const auto pass : ::safecpp::checked_index_range<2>::constant<2>()) {
+        measuring = (pass.to<unsigned>() == 0);
         measured_len = 0;
         conn.send_buf.reset();
         const i64 method_prefix = path_ptr - data;
@@ -11612,10 +11628,12 @@ void h2_proxy_fail(
         range_int<0, __int128_t{Connection::kMaxRespHeaderMutations} + 1> header_count;
         bool valid = !conn.resp_header_mutation_overflow &&
                      conn.resp_header_mutation_count <= Connection::kMaxRespHeaderMutations;
-        for (u32 mi = 0; mi < conn.resp_header_mutation_count && valid; mi++) {
-            const auto& mutation = conn.resp_header_mutations[mi];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> mi;
+             mi < conn.resp_header_mutation_count && valid;
+             ++mi) {
+            const auto& mutation = conn.resp_header_mutations[mi.index()];
             if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-                !response_mutation_survives(conn, mi))
+                !response_mutation_survives(conn, mi.to<unsigned>()))
                 continue;
             const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
             if (validate_response_header(mutation.name.ptr,
@@ -11695,8 +11713,7 @@ void h2_proxy_finish(Loop* loop,
     // invalidation bookkeeping here for unsafe cache-fill requests.
     http_cache_observe_status(conn, resp.status_code);
     if (!is_head) {
-        const i64 total_len =
-            range_int{hdr_end}.template to<i64>() + range_int{body_len}.template to<i64>();
+        const i64 total_len = (range_int{hdr_end} + range_int{body_len}).value();
         if (total_len < 0 ||
             total_len > range_int{conn.upstream_recv_buf.len()}.template to<i64>()) {
             h2_proxy_fail(loop, conn, 502);
@@ -11752,13 +11769,13 @@ void h2_proxy_finish(Loop* loop,
         h2_proxy_fail(loop, conn, 500);
         return;
     }
-    for (u32 mi = 0; mi < conn.resp_header_mutation_count; mi++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> mi; mi < conn.resp_header_mutation_count; ++mi) {
         // Superseded value-bearing entries may intentionally retain request-backed
         // views that were not stabilized. Do not dereference them after suspension;
         // Remove carries no value and must still be applied to the upstream fields.
-        const auto& mutation = conn.resp_header_mutations[mi];
+        const auto& mutation = conn.resp_header_mutations[mi.index()];
         if (mutation.mode != Connection::RespHeaderMutationMode::Remove &&
-            !response_mutation_survives(conn, mi))
+            !response_mutation_survives(conn, mi.to<unsigned>()))
             continue;
         const bool remove = mutation.mode == Connection::RespHeaderMutationMode::Remove;
         if (validate_response_header(mutation.name.ptr,
@@ -12508,8 +12525,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
     if (study_gather && !conn.tls_active && conn.response_body_tail.head &&
         conn.response_body_tail.head->next && conn.upstream_recv_buf.len() == 0) {
         const auto* next = conn.response_body_tail.head->next.get();
-        const i64 next_len =
-            range_int{next->len}.template to<i64>() - range_int{next->offset}.template to<i64>();
+        const i64 next_len = (range_int{next->len} - range_int{next->offset}).value();
         constexpr i64 kGatherNodeMin = 32768;
         constexpr i64 kGatherBudget = 524288;
         if (next_len >= kGatherNodeMin) {
@@ -12528,15 +12544,15 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.on_send == &on_complete_response_sent<Loop>;
         const i64 combined_header_len = conn.response_header_buf.len();
         const i64 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
+        i64 published_total;
         const bool response_body_sent_valid =
             combined_header_len >= 0 && publish_body >= 0 &&
-            combined_header_len <= INT64_MAX - publish_body &&
-            conn.resp_body_sent == combined_header_len + publish_body;
+            try_sum(combined_header_len, publish_body, &published_total) &&
+            conn.resp_body_sent == published_total;
         i64 combined_total = 0;
         const bool kCombinedTotalValid =
             combined_header_len >= 0 && combined_body_len >= 0 &&
-            combined_header_len <= INT64_MAX - combined_body_len &&
-            (combined_total = combined_header_len + combined_body_len, true);
+            try_sum(combined_header_len, combined_body_len, &combined_total);
         const bool combined_terminal_valid =
             combined_body_len != 0 && kCombinedTotalValid && complete_buffering &&
             conn.state == ConnState::Sending && conn.req_start_us != 0 && !conn.epoch_held &&
@@ -14654,16 +14670,16 @@ inline bool forward_policy_head_modes_compatible(const RouteConfig& config,
                                                  u16 timeout_failure_policy_id) {
     const bool response_suppress =
         response_policy_id != 0 &&
-        config.response_policies[range_int{response_policy_id}.template to<i64>() - 1].head_mode ==
+        config.response_policies[::rut::one_based_index(response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
     const bool failure_suppress =
         failure_policy_id != 0 &&
-        config.failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].head_mode ==
+        config.failure_policies[::rut::one_based_index(failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
     const bool timeout_failure_suppress =
         timeout_failure_policy_id != 0 &&
-        config.failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+        config.failure_policies[::rut::one_based_index(timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
     if (timeout_failure_policy_id != 0 && (response_policy_id == 0 || failure_policy_id == 0 ||
                                            timeout_failure_suppress != failure_suppress))
         return false;
@@ -14779,10 +14795,12 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // both the top-of-body check right below and the genuine-upgrade
     // nomination check inside the `Connection` token scan further down.
     bool upgrade_value_nonempty = false;
-    for (u32 i = 0; i < req.header_count; i++) {
-        if (http_header_name_eq_ci(
-                req.headers[i].name.ptr, req.headers[i].name.len.value(), "upgrade", 7) &&
-            req.headers[i].value.len.value() != 0)
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        if (http_header_name_eq_ci(req.headers[i.index()].name.ptr,
+                                   req.headers[i.index()].name.len.value(),
+                                   "upgrade",
+                                   7) &&
+            req.headers[i.index()].value.len.value() != 0)
             upgrade_value_nonempty = true;
     }
     if (req.method != HttpMethod::HEAD || req.version != HttpVersion::Http11 ||
@@ -14808,8 +14826,8 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
     // of the raw-presence `conn.req_client_has_expect` cache field.
     bool expect_semantically_present = false;
     const Header* host = nullptr;
-    for (decltype(req.header_count) i = 0; i < req.header_count; i++) {
-        const Header& header = req.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < req.header_count; ++i) {
+        const Header& header = req.headers[i.index()];
         const Str name = header.name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
             if (host_count != 0) return false;
@@ -15122,8 +15140,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload_head.header_end == conn.req_header_end &&
         range_int{fixed_upload_head.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        conn.req_body_remaining == range_int{fixed_upload_head.total_length}.template to<i64>() -
-                                       range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining ==
+            (range_int{fixed_upload_head.total_length} - range_int{conn.recv_buf.len()}).value())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadHeaderOnlyHead;
 
     // A bounded fixed-upload profile keeps the complete request private until
@@ -15154,8 +15172,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         fixed_upload.header_end == conn.req_header_end &&
         range_int{fixed_upload.content_length}.value() == conn.req_content_length &&
         conn.req_initial_send_len == range_int{conn.recv_buf.len()}.value() &&
-        conn.req_body_remaining == range_int{fixed_upload.total_length}.template to<i64>() -
-                                       range_int{conn.recv_buf.len()}.template to<i64>())
+        conn.req_body_remaining ==
+            (range_int{fixed_upload.total_length} - range_int{conn.recv_buf.len()}).value())
         return ResponseReadDeadlineProfile::FixedContentLengthUploadNonHeadContentLengthZero;
 
     // The second admitted profile is deliberately a raw, bodyless HTTP/1.1
@@ -15206,15 +15224,15 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
     decltype(request.header_count) host_count = 0;
     decltype(request.header_count) connection_count = 0;
     decltype(request.header_count) connection_keep_alive_count = 0;
-    for (decltype(request.header_count) i = 0; i < request.header_count; ++i) {
-        const Str name = request.headers[i].name;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < request.header_count; ++i) {
+        const Str name = request.headers[i.index()].name;
         if (http_header_name_eq_ci(name.ptr, name.len.value(), "host", 4)) {
-            if (host_count != 0 || request.headers[i].value.len.value() == 0)
+            if (host_count != 0 || request.headers[i.index()].value.len.value() == 0)
                 return ResponseReadDeadlineProfile::None;
             host_count = 1;
         } else if (http_header_name_eq_ci(name.ptr, name.len.value(), "connection", 10)) {
             if (connection_count != 0) return ResponseReadDeadlineProfile::None;
-            const Header& header = request.headers[i];
+            const Header& header = request.headers[i.index()];
             if (http_connection_value_is_exact_keep_alive(header.value.ptr,
                                                           header.value.len.value())) {
                 connection_keep_alive_count = 1;
@@ -15506,8 +15524,7 @@ bool handle_configured_strict_local_response_in_scope(
         method_key >= kStrictLocalResponseMethodSlots)
         return fail_closed();
 
-    const auto& policy =
-        config->strict_local_response_policies[range_int{policy_id}.template to<i64>() - 1];
+    const auto& policy = config->strict_local_response_policies[::rut::one_based_index(policy_id)];
     const bool is_head = method == LogHttpMethod::Head;
     if ((is_head && policy.head_mode != StrictLocalResponseHeadMode::SuppressBody) ||
         (!is_head && policy.head_mode != StrictLocalResponseHeadMode::Reject &&
@@ -15567,7 +15584,7 @@ inline bool build_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1],
+        config.failure_policies[::rut::one_based_index(conn.failure_policy_id)],
         suppress_body,
         out,
         out_cap,
@@ -15586,7 +15603,7 @@ inline bool build_timeout_failure_policy_response(const Connection& conn,
         return false;
     return build_failure_policy_response_from_spec(
         conn,
-        config.failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() - 1],
+        config.failure_policies[::rut::one_based_index(conn.timeout_failure_policy_id)],
         suppress_body,
         out,
         out_cap,
@@ -15606,8 +15623,7 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         response == nullptr || response_len == 0 ||
         !config.failure_policy_id_is_valid(conn.failure_policy_id))
         return false;
-    const auto& policy =
-        config.failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+    const auto& policy = config.failure_policies[::rut::one_based_index(conn.failure_policy_id)];
     HttpResponseParser parser;
     ParsedResponse parsed;
     parser.reset();
@@ -15627,8 +15643,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
     decltype(parsed.header_count) content_type_count = 0;
     decltype(parsed.header_count) connection_count = 0;
     const bool keep_alive = conn.keep_alive && conn.req_client_keep_alive;
-    for (decltype(parsed.header_count) i = 0; i < parsed.header_count; ++i) {
-        const Header& header = parsed.headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.header_count; ++i) {
+        const Header& header = parsed.headers[i.index()];
         if (http_header_name_eq_ci(header.name.ptr, header.name.len.value(), "server", 6)) {
             if (server_count != 0) return false;
             server_count = 1;
@@ -15734,7 +15750,7 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn.req_method, conn.response_read_deadline_route_method) ||
             !config->policy_bundle_id_is_valid(bundle_id))
             return false;
-        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = config->policy_bundles[::rut::one_based_index(bundle_id)];
         if (!response_read_timeout_seconds_valid(bundle.response_read_timeout_seconds) ||
             bundle.response_read_timeout_seconds != conn.response_read_deadline_seconds ||
             bundle.response_buffering != conn.response_read_deadline_buffering ||
@@ -15748,13 +15764,11 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 conn, conn.response_read_deadline_upload))
             return false;
         const auto& response =
-            config->response_policies[range_int{bundle.response_policy_id}.template to<i64>() - 1];
+            config->response_policies[::rut::one_based_index(bundle.response_policy_id)];
         const auto& failure =
-            config->failure_policies[range_int{bundle.failure_policy_id}.template to<i64>() - 1];
+            config->failure_policies[::rut::one_based_index(bundle.failure_policy_id)];
         const auto& timeout =
-            config
-                ->failure_policies[range_int{bundle.timeout_failure_policy_id}.template to<i64>() -
-                                   1];
+            config->failure_policies[::rut::one_based_index(bundle.timeout_failure_policy_id)];
         if (!admitted_response_policy_valid(response) ||
             !admitted_forward_failure_policy_valid(failure) ||
             !admitted_forward_timeout_failure_policy_valid(timeout) ||
@@ -15847,12 +15861,12 @@ inline bool validated_preconnect_failure_owner_is_stable(Loop* loop,
                 proof.request_policy_id != conn.request_policy_id || proof.raw_header_end == 0 ||
                 proof.raw_content_length == 0 ||
                 range_int{proof.raw_total_length}.template to<i64>() !=
-                    range_int{proof.raw_header_end}.template to<i64>() +
-                        range_int{proof.raw_content_length}.template to<i64>() ||
+                    (range_int{proof.raw_header_end} + range_int{proof.raw_content_length})
+                        .value() ||
                 proof.rewritten_header_end == 0 ||
                 range_int{proof.rewritten_total_length}.template to<i64>() !=
-                    range_int{proof.rewritten_header_end}.template to<i64>() +
-                        range_int{proof.raw_content_length}.template to<i64>() ||
+                    (range_int{proof.rewritten_header_end} + range_int{proof.raw_content_length})
+                        .value() ||
                 proof.expected_upload_length != proof.rewritten_total_length ||
                 proof.upload_episode != 0 || proof.downstream_close ||
                 (fixed_upload_head
@@ -16020,10 +16034,9 @@ inline void respond_validated_preconnect_failure(Loop* loop,
     // failure_policy_id: the client received that policy's status (e.g. the
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
-    const u16 policy_status =
-        conn.request_config.config_ptr()
-            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-            .status_code;
+    const u16 policy_status = conn.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                  .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
@@ -16129,10 +16142,9 @@ inline void respond_validated_connect_completion_failure(Loop* loop,
     // failure_policy_id: the client received that policy's status (e.g. the
     // Envoy 503 connect-failure layout), so bookkeeping must match it rather
     // than assume the legacy 502 shape.
-    const u16 policy_status =
-        conn.request_config.config_ptr()
-            ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-            .status_code;
+    const u16 policy_status = conn.request_config.config_ptr()
+                                  ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                  .status_code;
     conn.clear_slots();
     conn.upstream_abandoned = true;
     conn.upstream_keep_alive = false;
@@ -16258,10 +16270,9 @@ inline void respond_upstream_connect_failure(Loop* loop,
             // The client received whatever status the selected policy
             // serialized (e.g. a 503 Envoy connect-failure layout); bookkeeping
             // must match the wire response, not the legacy 502 fallback.
-            policy_status =
-                conn.request_config.config_ptr()
-                    ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-                    .status_code;
+            policy_status = conn.request_config.config_ptr()
+                                ->failure_policies[::rut::one_based_index(conn.failure_policy_id)]
+                                .status_code;
         }
     }
     if (!serialized) {
@@ -16501,8 +16512,8 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
     decltype(out_req->header_count) host_count = 0;
     decltype(out_req->header_count) connection_count = 0;
     const Header* host = nullptr;
-    for (decltype(out_req->header_count) i = 0; i < out_req->header_count; i++) {
-        const Header& header = out_req->headers[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < out_req->header_count; ++i) {
+        const Header& header = out_req->headers[i.index()];
         if (redirect_name_eq(header.name, "host", 4)) {
             if (host_count != 0) return false;
             host_count = 1;
@@ -16525,16 +16536,16 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         return false;
 
     i64 path_len = target_len;
-    for (i64 i = 0; i < target_len; i++) {
-        const u8 c = byte_value(out_req->path.ptr[i]);
+    for (::safecpp::range_int<0> i; i < target_len; ++i) {
+        const u8 c = byte_value(out_req->path.ptr[i.index()]);
         if (c == '?') {
-            path_len = i;
+            path_len = i.value();
             break;
         }
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
-    for (i64 i = path_len; i < target_len; i++) {
-        const u8 c = byte_value(out_req->path.ptr[i]);
+    for (auto i = ::rut::checked_loop_start(path_len); i < target_len; ++i) {
+        const u8 c = byte_value(out_req->path.ptr[i.index()]);
         if (c == '#' || c < 0x21 || c == 0x7f) return false;
     }
     if (path_len == 0) return false;
@@ -16869,8 +16880,8 @@ inline bool build_upstream_order_response_headers(
     // `parse_response` accepts) is not a rejection here. The control-character
     // scan still runs — it is a no-op on a zero-length reason and still
     // catches a malformed nonempty one before the canonical replacement.
-    for (i64 i = 0; i < resp.reason.len.value(); i++) {
-        const u8 c = byte_value(resp.reason.ptr[i]);
+    for (::safecpp::range_int<0> i; i < resp.reason.len.value(); ++i) {
+        const u8 c = byte_value(resp.reason.ptr[i.index()]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
     // See the comment on `kEnvoyInlineResponseHeaders` above: Envoy stores
@@ -17028,8 +17039,8 @@ inline bool build_upstream_order_response_headers(
         // does not reproduce.
         if (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr) return false;
         const auto value = detail::trim_response_ows(h.raw_value, true);
-        for (i64 c = 0; c < name.len.value(); c++) {
-            char lower = name.ptr[c];
+        for (::safecpp::range_int<0> c; c < name.len.value(); ++c) {
+            char lower = name.ptr[c.index()];
             range_int<'A', 'Z' + 1> upper;
             if (upper.try_set(range_int{lower}.value()))
                 lower = (upper + range_constant<'a' - 'A'>()).to<char>();
@@ -17074,8 +17085,7 @@ inline bool build_strict_response_headers(
     bool draining = false) {
     if (conn.response_policy_id == 0 || conn.response_policy_id > config.response_policy_count)
         return false;
-    const auto& policy =
-        config.response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
+    const auto& policy = config.response_policies[::rut::one_based_index(conn.response_policy_id)];
     if (policy.header_order == ResponsePolicyHeaderOrder::Upstream)
         return build_upstream_order_response_headers(conn, config, resp, purpose, draining);
     const bool strict_no_body_metadata =
@@ -17089,8 +17099,8 @@ inline bool build_strict_response_headers(
         resp.headers_truncated || resp.content_length < 0 || resp.content_length_count != 1 ||
         !resp.has_content_length || resp.chunked || resp.reason.len.value() == 0)
         return false;
-    for (i64 i = 0; i < resp.reason.len.value(); i++) {
-        const u8 c = byte_value(resp.reason.ptr[i]);
+    for (::safecpp::range_int<0> i; i < resp.reason.len.value(); ++i) {
+        const u8 c = byte_value(resp.reason.ptr[i.index()]);
         if ((c < 0x20 && c != '\t') || c == 0x7f) return false;
     }
     checked_index_range<kMaxHeaders> headers;
@@ -17246,9 +17256,9 @@ inline bool configured_forward_failure_status_line_witness(const u8* data,
     const u8 d0 = data[9], d1 = data[10], d2 = data[11];
     if (d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9') return false;
     range_int<0, 10> hundreds, tens, ones;
-    if (!hundreds.try_set(range_int{d0}.template to<i64>() - '0') ||
-        !tens.try_set(range_int{d1}.template to<i64>() - '0') ||
-        !ones.try_set(range_int{d2}.template to<i64>() - '0'))
+    if (!hundreds.try_set((range_int{d0} - range_constant<'0'>()).value()) ||
+        !tens.try_set((range_int{d1} - range_constant<'0'>()).value()) ||
+        !ones.try_set((range_int{d2} - range_constant<'0'>()).value()))
         return false;
     const u16 status = (hundreds.template scaled_by<100>() + tens.template scaled_by<10>() + ones)
                            .template to<u16>();
@@ -17359,9 +17369,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
                 terminal_response.content_length_count == 1 &&
                 terminal_response.has_content_length && !terminal_response.chunked &&
                 terminal_parser.header_end <= conn.upstream_recv_buf.len() &&
-                range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                        range_int{terminal_parser.header_end}.template to<i64>() >
-                    terminal_response.content_length)
+                (range_int{conn.upstream_recv_buf.len()} - range_int{terminal_parser.header_end})
+                        .value() > terminal_response.content_length)
                 return false;
         }
 
@@ -17416,7 +17425,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
 
-        const auto& bundle = config->policy_bundles[range_int{bundle_id}.template to<i64>() - 1];
+        const auto& bundle = config->policy_bundles[::rut::one_based_index(bundle_id)];
         if (bundle.response_buffering != buffering ||
             bundle.response_policy_id != conn.response_policy_id ||
             bundle.failure_policy_id != conn.failure_policy_id ||
@@ -17425,7 +17434,7 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
             return false;
         }
         const auto& failure =
-            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+            config->failure_policies[::rut::one_based_index(conn.failure_policy_id)];
         if (failure.version != ForwardFailurePolicyVersion::Http11 ||
             failure.status_code != kStatusBadGateway ||
             failure.connection != ForwardFailurePolicyConnection::Request ||
@@ -17535,10 +17544,10 @@ inline bool try_prebuilt_strict_parse_failure(Loop* loop, Connection& conn) {
 
         const auto& response =
             conn.request_config.config_ptr()
-                ->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1];
+                ->response_policies[::rut::one_based_index(conn.response_policy_id)];
         const auto& failure =
             conn.request_config.config_ptr()
-                ->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1];
+                ->failure_policies[::rut::one_based_index(conn.failure_policy_id)];
         if (response.version != ResponsePolicyVersion::Http11 ||
             response.framing != ResponsePolicyFraming::ContentLength ||
             response.connection != ResponsePolicyConnection::Request ||
@@ -17970,14 +17979,14 @@ parse_next_response:
             config->response_policy_id_is_valid(conn.response_policy_id) &&
             config->failure_policy_id_is_valid(conn.failure_policy_id) &&
             config->timeout_failure_policy_id_is_valid(conn.timeout_failure_policy_id) &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .response_policy_id == conn.response_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .failure_policy_id == conn.failure_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].response_policy_id ==
+                conn.response_policy_id &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].failure_policy_id ==
+                conn.failure_policy_id &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)]
                     .timeout_failure_policy_id == conn.timeout_failure_policy_id &&
-            config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
-                    .response_buffering == explicit_buffering &&
+            config->policy_bundles[::rut::one_based_index(explicit_bundle_id)].response_buffering ==
+                explicit_buffering &&
             (!forward_response_buffering_uses_content_length_machinery(explicit_buffering) ||
              (complete_content_length_route_method_is_admitted(explicit_route_method) &&
               (complete_content_length_request_policy_is_admitted(conn.request_policy_id) ||
@@ -17988,7 +17997,7 @@ parse_next_response:
                     std::to_underlying(RequestPolicyId::Http11FixedTrimSpPreserveHtab))) &&
               explicit_upload.request_policy_id == conn.request_policy_id)) &&
             response_read_timeout_seconds_valid(
-                config->policy_bundles[range_int{explicit_bundle_id}.template to<i64>() - 1]
+                config->policy_bundles[::rut::one_based_index(explicit_bundle_id)]
                     .response_read_timeout_seconds) &&
             explicit_method == conn.req_method &&
             (fixed_upload
@@ -18015,14 +18024,13 @@ parse_next_response:
                                   explicit_buffering))
                  : response_read_deadline_non_head_method_admitted(explicit_method)) &&
             response_read_deadline_route_method_matches(explicit_method, explicit_route_method) &&
-            config->response_policies[range_int{conn.response_policy_id}.template to<i64>() - 1]
-                    .head_mode == (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
-                                                     : ResponsePolicyHeadMode::Reject) &&
-            config->failure_policies[range_int{conn.failure_policy_id}.template to<i64>() - 1]
-                    .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
-                                                     : FailurePolicyHeadMode::Reject) &&
-            config->failure_policies[range_int{conn.timeout_failure_policy_id}.template to<i64>() -
-                                     1]
+            config->response_policies[::rut::one_based_index(conn.response_policy_id)].head_mode ==
+                (fixed_upload_head ? ResponsePolicyHeadMode::SuppressBody
+                                   : ResponsePolicyHeadMode::Reject) &&
+            config->failure_policies[::rut::one_based_index(conn.failure_policy_id)].head_mode ==
+                (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
+                                   : FailurePolicyHeadMode::Reject) &&
+            config->failure_policies[::rut::one_based_index(conn.timeout_failure_policy_id)]
                     .head_mode == (fixed_upload_head ? FailurePolicyHeadMode::SuppressBody
                                                      : FailurePolicyHeadMode::Reject);
         const bool strict_common =
@@ -18509,8 +18517,7 @@ parse_next_response:
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
             !conn.request_config.config_ptr() || !strict_response_upload_ready(conn) ||
             (conn.upstream_recv_buf.len() > resp_parser.header_end &&
-             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                     range_int{resp_parser.header_end}.template to<i64>() >
+             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
                  resp.content_length) ||
             !build_strict_response_headers(conn,
                                            *conn.request_config.config_ptr(),
@@ -18522,8 +18529,7 @@ parse_next_response:
         }
         if (conn.response_policy_suppress_body &&
             (conn.upstream_recv_buf.len() < resp_parser.header_end ||
-             range_int{conn.upstream_recv_buf.len()}.template to<i64>() -
-                     range_int{resp_parser.header_end}.template to<i64>() >
+             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
                  resp.content_length)) {
             // A coalesced body may be absent or shorter than the advertised
             // representation; it is discarded below. Bytes beyond the exact

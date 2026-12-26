@@ -40,6 +40,7 @@
 #include "rut/runtime/tls.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/upstream_concurrency.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 #include <errno.h>
@@ -113,11 +114,11 @@ public:
             return false;
         sockaddr_in addresses[UpstreamTarget::kMaxBackends]{};
         u16 weights[UpstreamTarget::kMaxBackends]{};
-        for (u32 i = 0; i < snapshot.count; ++i) {
-            addresses[i].sin_family = AF_INET;
-            addresses[i].sin_port = cfg->upstreams[id].addrs[0].sin_port;
-            addresses[i].sin_addr.s_addr = snapshot.addresses[i];
-            weights[i] = 1;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < snapshot.count; ++i) {
+            addresses[i.index()].sin_family = AF_INET;
+            addresses[i.index()].sin_port = cfg->upstreams[id].addrs[0].sin_port;
+            addresses[i.index()].sin_addr.s_addr = snapshot.addresses[i.index()];
+            weights[i.index()] = 1;
         }
         u32 selected = 0;
         if (spec.policy == LoadBalancePolicy::ConsistentHash) {
@@ -1090,10 +1091,10 @@ public:
 
         u64 recipients = 0;
         background_timer_deadline_ns = 0;
-        for (u32 i = 0; i < cfg->timer_count; ++i) {
-            const auto& entry = cfg->timers[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < cfg->timer_count; ++i) {
+            const auto& entry = cfg->timers[i.index()];
             if (entry.interval_ms == 0) {
-                timer_deadline_ns[i] = 0;
+                timer_deadline_ns[i.index()] = 0;
                 continue;
             }
             if (entry.shard >= 0) {
@@ -1103,20 +1104,20 @@ public:
                     continue;
             }
             if (changed) {
-                timer_deadline_ns[i] = deadline_after(now, entry.interval_ms);
-            } else if (timer_deadline_ns[i] != 0 && now >= timer_deadline_ns[i]) {
-                const u64 due_at = timer_deadline_ns[i];
+                timer_deadline_ns[i.index()] = deadline_after(now, entry.interval_ms);
+            } else if (timer_deadline_ns[i.index()] != 0 && now >= timer_deadline_ns[i.index()]) {
+                const u64 due_at = timer_deadline_ns[i.index()];
                 const BackgroundTimerMessage message{
                     {deadline_after(due_at, entry.interval_ms), ShardWorkPriority::Normal},
                     due_at,
                     generation,
                     0,
-                    i};
+                    i.to<unsigned>()};
                 if (entry.shard < 0 || range_int{entry.shard} == self().shard_id) {
-                    if (local_timer_pending[i]) {
+                    if (local_timer_pending[i.index()]) {
                         record_background_timer(BackgroundTimerEvent::Coalesced);
                     } else if (ready_timers.push(message)) {
-                        local_timer_pending[i] = true;
+                        local_timer_pending[i.index()] = true;
                     } else {
                         record_background_timer(BackgroundTimerEvent::QueueFull);
                     }
@@ -1130,7 +1131,7 @@ public:
                         if (entry.shard >= 0 && range_int{entry.shard} != shard.value()) continue;
                         const auto admission = shard.at(timer_dispatch->targets).stage(message);
                         if (admission == BackgroundTimerDispatch::Admission::Queued)
-                            recipients |= u64{1} << shard.to_u64();
+                            recipients |= bit_mask_at<u64>(shard);
                         else if (admission == BackgroundTimerDispatch::Admission::Coalesced)
                             record_background_timer(BackgroundTimerEvent::Coalesced);
                         else if (admission == BackgroundTimerDispatch::Admission::Full)
@@ -1138,17 +1139,19 @@ public:
                     }
                 }
                 // A stalled scheduler never replays missed periods.
-                timer_deadline_ns[i] = entry.one_shot ? 0 : deadline_after(now, entry.interval_ms);
+                timer_deadline_ns[i.index()] =
+                    entry.one_shot ? 0 : deadline_after(now, entry.interval_ms);
             }
-            if (timer_deadline_ns[i] != 0 && (background_timer_deadline_ns == 0 ||
-                                              timer_deadline_ns[i] < background_timer_deadline_ns))
-                background_timer_deadline_ns = timer_deadline_ns[i];
+            if (timer_deadline_ns[i.index()] != 0 &&
+                (background_timer_deadline_ns == 0 ||
+                 timer_deadline_ns[i.index()] < background_timer_deadline_ns))
+                background_timer_deadline_ns = timer_deadline_ns[i.index()];
         }
         while (recipients != 0) {
             range_int<0, kMaxShards> shard;
             if (!shard.try_set(__builtin_ctzll(recipients)))
                 RUT_TRAP("timer recipient exceeds mask");
-            recipients &= ~(u64{1} << shard.to_u64());
+            recipients &= ~bit_mask_at<u64>(shard);
             shard.at(timer_dispatch->targets).flush();
         }
     }
@@ -1179,9 +1182,9 @@ public:
         if (incoming) {
             BackgroundTimerMessage batch[BackgroundTimerDispatch::kCapacity];
             const i32 count = incoming->ring.drain(batch, ready_timers.available());
-            for (i32 i = 0; i < count; ++i) {
-                if (!ready_timers.push(batch[i])) {
-                    incoming->acknowledge(batch[i]);
+            for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < count; ++i) {
+                if (!ready_timers.push(batch[i.index()])) {
+                    incoming->acknowledge(batch[i.index()]);
                     record_background_timer(BackgroundTimerEvent::QueueFull);
                 }
             }
@@ -1191,7 +1194,9 @@ public:
 
         constexpr i32 kCallbacksPerTurn = 8;
         BackgroundTimerMessage message;
-        for (i32 i = 0; i < kCallbacksPerTurn && ready_timers.pop(message); ++i) {
+        for (::safecpp::range_int<0, __int128_t{kCallbacksPerTurn} + 1> i;
+             i < kCallbacksPerTurn && ready_timers.pop(message);
+             ++i) {
             if (incoming)
                 incoming->acknowledge(message);
             else
@@ -1275,12 +1280,15 @@ public:
             const i64 m = range_int{cfg->upstream_count}
                               .min(range_constant<RouteConfig::kMaxUpstreams>())
                               .value();
-            for (i64 u = 0; u < m; u++) {
-                health_probe_deadline_ns[u] = deadline_after(now, cfg->upstreams[u].hc_interval_ms);
-                health_probe_backend_cursor[u] = 0;
-                for (u32 b = 0; b < UpstreamTarget::kMaxBackends; b++) {
-                    health_probe_last_issue_ns[u][b] = now;
-                    health_probe_issued[u][b] = false;
+            for (::safecpp::range_int<0> u; u < m; ++u) {
+                health_probe_deadline_ns[u.index()] =
+                    deadline_after(now, cfg->upstreams[u.index()].hc_interval_ms);
+                health_probe_backend_cursor[u.index()] = 0;
+                for (::safecpp::range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> b;
+                     b < UpstreamTarget::kMaxBackends;
+                     ++b) {
+                    health_probe_last_issue_ns[u.index()][b.index()] = now;
+                    health_probe_issued[u.index()][b.index()] = false;
                 }
             }
         }
@@ -1590,12 +1598,12 @@ public:
             conns.destroy();
             return core::make_unexpected(g.error());
         }
-        for (u32 i = 0; i < capacity; i++) {
-            conns[i].reset();
-            conns[i].id = i;
-            conns[i].shard_id = bounded_remainder<256>(id).to<u8>();
-            free_stack[i] = checked_connection_slot(i, capacity);
-            pending_free[i] = range_constant<0>();
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < capacity; ++i) {
+            conns.data()[i.index()].reset();
+            conns.data()[i.index()].id = i.to<unsigned>();
+            conns.data()[i.index()].shard_id = bounded_remainder<256>(id).to<u8>();
+            free_stack.data()[i.index()] = checked_connection_slot(i.to<unsigned>(), capacity);
+            pending_free.data()[i.index()] = range_constant<0>();
         }
         free_top = capacity;
         handler_retired_count = {};
@@ -1688,8 +1696,8 @@ public:
 
         while (is_running()) {
             u32 n = backend.wait(events, kMaxEventsPerWait, conns, connection_capacity);
-            for (u32 i = 0; i < n; i++) {
-                dispatch(events[i]);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) {
+                dispatch(events[i.index()]);
             }
             // Async backend: reclaim closed slots whose CQEs have all been
             // harvested. Runs AFTER dispatch so stale CQEs decrement
@@ -2258,9 +2266,7 @@ public:
         if (metrics) {
             // If a request was in flight (started but not completed),
             // decrement requests_active to avoid a permanent leak.
-            if (c.req_start_us != 0) {
-                if (metrics->requests_active > 0) metrics->requests_active--;
-            }
+            if (c.req_start_us != 0) metrics->on_request_inactive();
             if (c.metrics_client()) metrics->on_close();
         }
         this->free_conn(c);
@@ -2282,7 +2288,7 @@ public:
                 i32 ticks = ev.result > 0 ? ev.result : 1;
                 const auto max_ticks = range_constant<TimerWheel::kSlots>().to<decltype(ticks)>();
                 if (ticks > max_ticks) ticks = max_ticks;  // clamp to wheel size
-                for (i32 t = 0; t < ticks; t++) {
+                for (::safecpp::range_int<0, INT32_MAX + 1LL> t; t < ticks; ++t) {
                     timer.advance([this](Connection* c) {
 #if RUT_ENABLE_WEBSOCKET
                         if (ws_handle_timer_tick(this, *c)) return;
@@ -2303,10 +2309,12 @@ public:
                     u64 start = drain_start_.load(std::memory_order_relaxed);
                     i64 period = drain_period_.load(std::memory_order_relaxed);
                     u64 now = monotonic_secs();
-                    for (u32 i = 0; i < connection_capacity; i++) {
-                        if (conns[i].fd >= 0 && conns[i].state == ConnState::ReadingHeader &&
-                            should_drain_close(i, start, now, period)) {
-                            this->close_conn(conns[i]);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity;
+                         ++i) {
+                        if (conns.data()[i.index()].fd >= 0 &&
+                            conns.data()[i.index()].state == ConnState::ReadingHeader &&
+                            should_drain_close(i.to<unsigned>(), start, now, period)) {
+                            this->close_conn(conns.data()[i.index()]);
                         }
                     }
                 }
@@ -2456,16 +2464,16 @@ private:
     // during the dispatch batch. Now that reclaim_pending() has run,
     // slots may have become available.
     void retry_deferred_accepts() {
-        for (u32 i = 0; i < deferred_accept_count; i++) {
-            i32 fd = deferred_accepts[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < deferred_accept_count; ++i) {
+            auto fd = deferred_accepts[i.index()];
             Connection* c = this->alloc_conn();
             if (!c) {
                 ::close(fd);
                 continue;
             }
             c->fd = fd;
-            c->peer_addr = deferred_accept_addrs[i];
-            c->peer_port = deferred_accept_ports[i];
+            c->peer_addr = deferred_accept_addrs[i.index()];
+            c->peer_port = deferred_accept_ports[i.index()];
             if (tls_server) {
                 auto tls_result = create_tls_server_ssl(tls_server, fd);
                 if (!tls_result) {
@@ -2500,9 +2508,9 @@ private:
 
     // Force-close all active connections (drain deadline exceeded).
     void force_close_all() {
-        for (u32 i = 0; i < connection_capacity; i++) {
-            if (conns[i].fd >= 0) {
-                this->close_conn(conns[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < connection_capacity; ++i) {
+            if (conns.data()[i.index()].fd >= 0) {
+                this->close_conn(conns.data()[i.index()]);
             }
         }
     }

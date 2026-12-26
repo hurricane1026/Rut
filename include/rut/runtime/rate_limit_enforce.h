@@ -6,6 +6,7 @@
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/rate_limit.h"      // RateLimiter, GlobalRateLimiter
 #include "rut/runtime/rate_limit_key.h"  // rate_limit_key, RateLimitKeyInput
+#include "safecpp/checked_index_range.h"
 
 // Shared @rateLimit enforcement. Factored out of the HTTP/1 dispatch so the
 // HTTP/2 path enforces the same rules against the same per-shard buckets — a
@@ -82,8 +83,8 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         out.reject_reason = RateLimitRejectReason::MissingSemanticId;
         return out;
     }
-    for (u32 ri = 0; ri < rules.count; ++ri) {
-        if (rules.rules[ri].emit_interval_us != 0 && rate_limit_ids[ri] == 0) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ri; ri < rules.count; ++ri) {
+        if (rules.rules[ri.index()].emit_interval_us != 0 && rate_limit_ids[ri.index()] == 0) {
             out.allowed = false;
             out.retry_known = false;
             out.reject_reason = RateLimitRejectReason::MissingSemanticId;
@@ -91,9 +92,9 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
         }
     }
     if (global_rate_limiter == nullptr) {
-        for (u32 ri = 0; ri < rules.count; ++ri) {
-            if (rules.rules[ri].scope == RateLimitScope::Global &&
-                rules.rules[ri].emit_interval_us != 0) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ri; ri < rules.count; ++ri) {
+            if (rules.rules[ri.index()].scope == RateLimitScope::Global &&
+                rules.rules[ri.index()].emit_interval_us != 0) {
                 out.allowed = false;
                 out.retry_known = false;
                 out.reject_reason = RateLimitRejectReason::MissingGlobal;
@@ -101,8 +102,8 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
             }
         }
     }
-    for (u32 ri = 0; ri < rules.count; ri++) {
-        const RateLimitRule& rule = rules.rules[ri];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ri; ri < rules.count; ++ri) {
+        const RateLimitRule& rule = rules.rules[ri.index()];
         if (rule.emit_interval_us == 0) continue;
         const u32 scope = rule.scope == RateLimitScope::Global ? 1u : 0u;
         range_int<0, kMaxRateLimitRules> evaluated;
@@ -110,7 +111,8 @@ inline RateLimitDecision rate_limit_decision_with_limiters(RateLimiter& rate_lim
             RUT_TRAP("rate-limit evaluation count exceeds rule capacity");
         out.rules_evaluated_by_scope[scope] = (evaluated + range_constant<1>()).to<u8>();
         u64 key = 0;
-        if (!try_rate_limit_key(rate_limit_ids[ri], rule.key.comps, rule.key.count, key_in, &key)) {
+        if (!try_rate_limit_key(
+                rate_limit_ids[ri.index()], rule.key.comps, rule.key.count, key_in, &key)) {
             out.allowed = false;
             out.retry_known = false;
             out.reject_reason = RateLimitRejectReason::MissingSemanticId;

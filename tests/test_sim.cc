@@ -5,6 +5,7 @@
 #include "rut/runtime/sim_engine.h"
 #include "rut/runtime/traffic_capture.h"
 #include "rut/runtime/traffic_replay.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -261,14 +262,14 @@ TEST(sim, capture_file_simulate) {
     };
     u16 expected[] = {200, 200, 404};
 
-    for (u32 i = 0; i < 3; i++) {
-        __builtin_memset(&entries[i], 0, sizeof(CaptureEntry));
-        const auto len = strnlen(reqs[i], sizeof(entries[i].raw_headers));
-        REQUIRE_LT(len, sizeof(entries[i].raw_headers));
-        __builtin_memcpy(entries[i].raw_headers, reqs[i], len);
-        entries[i].raw_header_len = test::checked_test_integer<u16>(len);
-        entries[i].resp_status = expected[i];
-        entries[i].method = std::to_underlying(LogHttpMethod::Get);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+        __builtin_memset(&entries[i.index()], 0, sizeof(CaptureEntry));
+        const auto len = strnlen(reqs[i.index()], sizeof(entries[i.index()].raw_headers));
+        REQUIRE_LT(len, sizeof(entries[i.index()].raw_headers));
+        __builtin_memcpy(entries[i.index()].raw_headers, reqs[i.index()], len);
+        entries[i.index()].raw_header_len = test::checked_test_integer<u16>(len);
+        entries[i.index()].resp_status = expected[i.index()];
+        entries[i.index()].method = std::to_underlying(LogHttpMethod::Get);
     }
 
     char path[] = "/tmp/rut_sim_e2e_XXXXXX";
@@ -278,7 +279,8 @@ TEST(sim, capture_file_simulate) {
     capture_file_header_init(&hdr);
     hdr.entry_count = 3;
     write(fd, &hdr, sizeof(hdr));
-    for (u32 i = 0; i < 3; i++) capture_write_entry(fd, entries[i]);
+    for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
+        capture_write_entry(fd, entries[i.index()]);
     close(fd);
 
     // Step 2: Set up server with matching config
@@ -381,10 +383,10 @@ TEST(sim_gap, format_all_methods) {
     const char* expected[] = {
         "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "CONNECT", "TRACE", "OTHER"};
 
-    for (u32 m = 0; m <= 10; m++) {
+    for (::safecpp::range_int<0, 12> m; m <= 10; ++m) {
         SimResult r{};
         r.success = true;
-        r.method = static_cast<u8>(m);
+        r.method = ::safecpp::bounded_remainder<256>(m.to_u64()).to<u8>();
         r.path[0] = '/';
         r.path[1] = '\0';
         r.expected_status = 200;
@@ -395,7 +397,7 @@ TEST(sim_gap, format_all_methods) {
         u32 len = sim_format_result(r, buf, sizeof(buf));
 
         // Find the expected method name in output
-        u32 exp_idx = m < 10 ? m : 9;  // clamp same as code
+        unsigned exp_idx = m < 10 ? m.to<unsigned>() : 9;  // clamp same as code
         const char* exp = expected[exp_idx];
         CHECK(buf_contains(buf, len, exp, test_cstr_length(exp)));
     }
@@ -429,7 +431,8 @@ TEST(sim_gap, extract_long_path_truncated) {
     // Build "GET /aaa...aaa HTTP/1.1\r\n\r\n" with 70-char path
     char req[256];
     __builtin_memcpy(req, "GET /", 5);
-    for (u32 i = 5; i < 75; i++) req[i] = 'a';  // 70-char path: "/" + 69 'a's
+    for (::safecpp::range_int<5, 76> i; i < 75; ++i)
+        req[i.index()] = 'a';  // 70-char path: "/" + 69 'a's
     __builtin_memcpy(req + 75, " HTTP/1.1\r\n\r\n", 13);
     u32 total = 88;
     __builtin_memcpy(entry.raw_headers, req, total);
@@ -447,8 +450,9 @@ TEST(sim_gap, extract_long_path_truncated) {
 TEST(sim_gap, extract_upstream_name_no_null) {
     CaptureEntry entry{};
     // Fill upstream_name with 32 non-null bytes
-    for (u32 i = 0; i < sizeof(entry.upstream_name); i++)
-        entry.upstream_name[i] = static_cast<char>('a' + i % 26);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.upstream_name); ++i)
+        entry.upstream_name[i.index()] =
+            ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26);
     entry.raw_header_len = 0;
 
     SimResult result{};
@@ -479,6 +483,19 @@ TEST(sim_gap, summary_zero_succeeded) {
     CHECK(buf_contains(buf, len, "Latency avg: 0us", 16));
 }
 
+TEST(sim_gap, latency_average_checks_the_quotient_before_narrowing) {
+    SimSummary summary{};
+    summary.succeeded = 2;
+    summary.latency_sum = 9;
+    CHECK_EQ(summary.latency_avg(), 4u);
+    summary.latency_sum = 0x1'0000'0000ULL;
+    CHECK_EQ(summary.latency_avg(), 0x8000'0000u);
+    summary.succeeded = 1;
+    CHECK_EQ(summary.latency_avg(), UINT32_MAX);
+    summary.succeeded = 0;
+    CHECK_EQ(summary.latency_avg(), 0u);
+}
+
 // GAP-11/15: sim_format_summary u64 fields + metrics accuracy
 TEST(sim_gap, summary_fields_and_metrics) {
     RouteConfig cfg;
@@ -488,7 +505,7 @@ TEST(sim_gap, summary_fields_and_metrics) {
     REQUIRE(srv.setup(&cfg));
 
     // Send 3 requests
-    for (u32 i = 0; i < 3; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         CaptureEntry entry{};
         const char req[] = "GET / HTTP/1.1\r\nHost: x\r\n\r\n";
         __builtin_memcpy(entry.raw_headers, req, sizeof(req) - 1);
@@ -531,7 +548,8 @@ TEST(sim_gap, format_result_with_upstream) {
     r.status_match = true;
     r.latency_us = 100;
     const char up[] = "api-v1";
-    for (u32 i = 0; i < sizeof(up); i++) r.upstream[i] = up[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(up)} + 1> i; i < sizeof(up); ++i)
+        r.upstream[i.index()] = up[i.index()];
 
     char buf[512];
     u32 len = sim_format_result(r, buf, sizeof(buf));
@@ -547,7 +565,8 @@ TEST(sim_gap, format_result_long_path) {
     r.method = static_cast<u8>(LogHttpMethod::Get);
     // 25-char path
     const char long_path[] = "/very/long/path/here/abcd";
-    for (u32 i = 0; i < sizeof(long_path); i++) r.path[i] = long_path[i];
+    for (::safecpp::range_int<0, __int128_t{sizeof(long_path)} + 1> i; i < sizeof(long_path); ++i)
+        r.path[i.index()] = long_path[i.index()];
     r.expected_status = 200;
     r.actual_status = 200;
     r.status_match = true;
@@ -578,8 +597,8 @@ TEST(sim_gap, format_tiny_buffer) {
     CHECK(len <= 5);
     // Null-terminated or newline within bounds
     bool terminated = false;
-    for (u32 i = 0; i < 5; i++) {
-        if (buf[i] == '\0' || buf[i] == '\n') {
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        if (buf[i.index()] == '\0' || buf[i.index()] == '\n') {
             terminated = true;
             break;
         }

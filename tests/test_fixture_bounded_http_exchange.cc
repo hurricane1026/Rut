@@ -1,6 +1,7 @@
 #include "../include/rut/platform/socket.h"
 #include "../testing/test.h"
 #include "fixture_bounded_http_exchange.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -87,8 +88,8 @@ static int open_unlistened_socket(std::uint16_t& port) {
 
 static int open_fd_count() {
     int count = 0;
-    for (int fd = 0; fd < 4096; ++fd)
-        if (fcntl(fd, F_GETFD) >= 0) arithmetic::add_test_count(count);
+    for (const auto fd : ::safecpp::checked_index_range<4096>::constant<4096>())
+        if (fcntl(fd.to<int>(), F_GETFD) >= 0) arithmetic::add_test_count(count);
     return count;
 }
 

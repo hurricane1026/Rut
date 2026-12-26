@@ -140,9 +140,11 @@ TEST(ws_bulk, complete_payloads_span_io_slices_in_both_directions_without_trunca
                     payload[16384] = 0x82;
                     payload[16385] = 0xac;
                     payload[32770] = 0;
-                    if (binary) payload[size - 1] = 0xff;
+                    if (binary)
+                        payload[::rut::test::checked_test_difference<unsigned int>(size, 1)] = 0xff;
                     const WsOpcode kOpcode = binary ? WsOpcode::Binary : WsOpcode::Text;
-                    std::vector<u8> wire(size + kWsMaxHeaderSize);
+                    std::vector<u8> wire(
+                        ::rut::test::checked_test_sum<unsigned int>(size, kWsMaxHeaderSize));
                     const u8 kKey[] = {1, 2, 3, 4};
                     const u32 kHeader =
                         ws_write_header(wire.data(), kOpcode, true, client, kKey, size);

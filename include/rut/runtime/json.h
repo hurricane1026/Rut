@@ -6,6 +6,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/parse_integer.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::json {
 
@@ -498,6 +499,39 @@ struct Document {
 
     [[nodiscard]] bool node_cursor(i64 raw, detail::NodeCursor& out) const {
         return detail::load_node_cursor(raw, count, limits.max_nodes, &out);
+    }
+
+    // Iterates sibling IDs with the same bounds checks as the document traversal APIs.
+    struct ChildEnd {};
+    struct ChildIterator {
+        const Document* document;
+        detail::NodeCursor cursor;
+
+        [[nodiscard]] detail::ByteIndex operator*() const { return cursor.index; }
+        [[nodiscard]] bool operator!=(ChildEnd) const { return cursor.has_value; }
+        ChildIterator& operator++() {
+            detail::NodeCursor next;
+            if (!document->node_cursor(document->nodes[cursor.index.index()].next, next))
+                RUT_TRAP("Invalid JSON sibling index");
+            cursor = next;
+            return *this;
+        }
+    };
+
+    struct Children {
+        const Document* document;
+        detail::NodeCursor first;
+        [[nodiscard]] ChildIterator begin() const { return {document, first}; }
+        [[nodiscard]] ChildEnd end() const { return {}; }
+    };
+
+    [[nodiscard]] Children children(i64 parent) const {
+        detail::NodeCursor object;
+        detail::NodeCursor first;
+        if (!node_cursor(parent, object) || !object.has_value ||
+            !node_cursor(nodes[object.index.index()].child, first))
+            RUT_TRAP("Invalid JSON child index");
+        return {this, first};
     }
 
     void configure(Limits custom_limits, Node* nodes_buf, char* scratch_buf, char* other_buf) {

@@ -1,7 +1,9 @@
 #include "fixture_worker_protocol.h"
 
+#include "../testing/test.h"
 #include "fixture_wire.h"
 #include "rut/common/range_int.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -183,7 +185,7 @@ bool read_proc(pid_t pid, ProcIdentity& result, bool require_capabilities_clear)
     long ignored = 0;
     u64 start = 0;
     pid_t sid = -1;
-    for (int field = 6; field <= 22; ++field) {
+    for (::safecpp::range_int<6, 24> field; field <= 22; ++field) {
         if (field == 22) {
             unsigned long long value = 0;
             if (!(fields >> value)) return false;
@@ -363,9 +365,13 @@ bool token_from_hex(const char* text, Token& token) {
     if (text == nullptr || strlen(text) != 2 * kTokenBytes) return false;
     for (auto& byte : token.bytes) {
         const auto nibble = [](char c) -> int {
-            if (c >= '0' && c <= '9') return c - '0';
-            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            if (c >= '0' && c <= '9') return ::rut::test::checked_test_difference<int>(c, '0');
+            if (c >= 'a' && c <= 'f')
+                return ::rut::test::checked_test_sum<int>(
+                    ::rut::test::checked_test_difference<int>(c, 'a'), 10);
+            if (c >= 'A' && c <= 'F')
+                return ::rut::test::checked_test_sum<int>(
+                    ::rut::test::checked_test_difference<int>(c, 'A'), 10);
             return -1;
         };
         range_int<0, 16> high;
@@ -516,10 +522,10 @@ bool process_alive(pid_t pid) {
 
 bool same_process_identity(const ProcIdentity& a, const ProcIdentity& b) {
     return a.pid == b.pid && a.ppid == b.ppid && a.sid == b.sid && a.start == b.start &&
-           a.pgid == b.pgid && a.uid == b.uid && a.uid != static_cast<uid_t>(-1) &&
-           a.gid == b.gid && a.netns == b.netns && a.exe_dev == b.exe_dev &&
-           a.exe_ino == b.exe_ino && a.exe == b.exe && a.cmdline == b.cmdline &&
-           a.no_new_privs == b.no_new_privs && a.capabilities_clear == b.capabilities_clear &&
+           a.pgid == b.pgid && a.uid == b.uid && a.uid != ~uid_t{0} && a.gid == b.gid &&
+           a.netns == b.netns && a.exe_dev == b.exe_dev && a.exe_ino == b.exe_ino &&
+           a.exe == b.exe && a.cmdline == b.cmdline && a.no_new_privs == b.no_new_privs &&
+           a.capabilities_clear == b.capabilities_clear &&
            a.supplementary_groups == b.supplementary_groups;
 }
 

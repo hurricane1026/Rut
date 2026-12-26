@@ -151,15 +151,15 @@ private:
 
 [[nodiscard]] constexpr bool eq(Str a, const char* b, i64 n) {
     if (a.len.value() != n) return false;
-    for (i64 i = 0; i < n; i++) {
-        if (a.ptr[i] != b[i]) return false;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (a.ptr[i.index()] != b[i.index()]) return false;
     }
     return true;
 }
 
 constexpr bool contains(Str a, char needle) {
-    for (i64 i = 0; i < a.len.value(); i++) {
-        if (a.ptr[i] == needle) return true;
+    for (::safecpp::range_int<0> i; i < a.len.value(); ++i) {
+        if (a.ptr[i.index()] == needle) return true;
     }
     return false;
 }
@@ -1275,9 +1275,9 @@ private:
     static bool parse_port(Str text, u16* out) {
         if (text.len.value() == 0) return false;
         range_int<0, 65536> value;
-        for (i64 i = 0; i < text.len.value(); i++) {
-            if (text.ptr[i] < '0' || text.ptr[i] > '9') return false;
-            if (!append_decimal_digit(value, text.ptr[i])) return false;
+        for (::safecpp::range_int<0> i; i < text.len.value(); ++i) {
+            if (text.ptr[i.index()] < '0' || text.ptr[i.index()] > '9') return false;
+            if (!append_decimal_digit(value, text.ptr[i.index()])) return false;
         }
         if (value.value() == 0) return false;
         *out = value.to<u16>();
@@ -1288,14 +1288,17 @@ private:
 
     static TimeoutParseStatus parse_timeout_seconds(Str text, u32* out) {
         if (text.len.value() == 0) return TimeoutParseStatus::Invalid;
-        for (i64 i = 0; i < text.len.value(); i++) {
-            if (text.ptr[i] == '"' || text.ptr[i] == '\'' || text.ptr[i] == '\\')
+        for (::safecpp::range_int<0> i; i < text.len.value(); ++i) {
+            if (text.ptr[i.index()] == '"' || text.ptr[i.index()] == '\'' ||
+                text.ptr[i.index()] == '\\')
                 return TimeoutParseStatus::Unsupported;
         }
         if (text.ptr[0] < '0' || text.ptr[0] > '9') return TimeoutParseStatus::Invalid;
 
-        i64 pos = 0;
-        while (pos < text.len.value() && text.ptr[pos] >= '0' && text.ptr[pos] <= '9') pos++;
+        range_int<0, kI64ExclusiveEnd> pos;
+        while (pos < text.len.value() && text.ptr[pos.index()] >= '0' &&
+               text.ptr[pos.index()] <= '9')
+            ++pos;
         const auto last = text.len.max(range_constant<1>()) - range_constant<1>();
         if (pos == last.value() && text.ptr[last.index()] == 's') {
             if (text.ptr[0] == '0' && pos > 1) return TimeoutParseStatus::Unsupported;
@@ -1305,13 +1308,14 @@ private:
             }
             range_int<0, 100> seconds;
             // At most two decimal digits reach this loop.
-            for (i64 i = 0; i < pos; i++)
-                if (!append_decimal_digit(seconds, text.ptr[i])) return TimeoutParseStatus::Invalid;
+            for (::safecpp::range_int<0> i; i < pos.value(); ++i)
+                if (!append_decimal_digit(seconds, text.ptr[i.index()]))
+                    return TimeoutParseStatus::Invalid;
             *out = seconds.to<u32>();
             return TimeoutParseStatus::Ok;
         }
-        for (i64 i = pos; i < text.len.value(); i++) {
-            if (text.ptr[i] == '.') return TimeoutParseStatus::Invalid;
+        for (auto i = ::rut::checked_loop_start(pos.value()); i < text.len.value(); ++i) {
+            if (text.ptr[i.index()] == '.') return TimeoutParseStatus::Invalid;
         }
         // nginx accepts bare seconds, other units, quoted values, and compound
         // time values. They are deliberately excluded from this bounded slice.
@@ -1344,7 +1348,7 @@ private:
         };
         char byte;
         if (!peek(&byte) || byte < '0' || byte > '9') return UrlParseStatus::Unsupported;
-        for (i64 octet = 0; octet < 4; octet++) {
+        for (const auto octet : ::safecpp::checked_index_range<4>::constant<4>()) {
             if (pos.value() >= limit.value()) return UrlParseStatus::InvalidInteger;
             range_int<0, 256> value;
             u8 digits = 0;
@@ -1355,8 +1359,8 @@ private:
                 digits = (range_int(digits) + kOne).min(range_int<3, 4>{}).to<u8>();
             }
             if (digits == 0) return UrlParseStatus::InvalidInteger;
-            out.address[octet] = value.to<u8>();
-            if (octet < 3) {
+            out.address[octet.index()] = value.to<u8>();
+            if (octet.value() < 3) {
                 if (!peek(&byte)) return UrlParseStatus::InvalidInteger;
                 if (!pos.try_set((pos + kOne).value())) return UrlParseStatus::InvalidInteger;
                 if (byte != '.') return UrlParseStatus::InvalidInteger;
@@ -1400,10 +1404,11 @@ bool proxy_pass_replacement_uri_is_clean(Str uri) {
         uri.len.value() > range_constant<kMaxProxyPassUriLen>().value())
         return false;
 
-    i64 query_delimiter = 0;
-    while (query_delimiter < uri.len.value() && uri.ptr[query_delimiter] != '?') query_delimiter++;
+    range_int<0, __int128_t{kMaxProxyPassUriLen} + 1> query_delimiter;
+    while (query_delimiter < uri.len.value() && uri.ptr[query_delimiter.index()] != '?')
+        ++query_delimiter;
     return query_delimiter < uri.len.value() &&
-           proxy_pass_uri_is_clean(uri.slice(0, query_delimiter)) &&
+           proxy_pass_uri_is_clean(uri.slice(0, query_delimiter.value())) &&
            forward_target_transform_replacement_prefix(uri);
 }
 

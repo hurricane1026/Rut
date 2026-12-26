@@ -19,6 +19,7 @@
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/integer_type.h"
 #include "rut/compiler/node_pool.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -47,7 +48,7 @@ static_assert([] {
     if (index.value() != 0) return false;
     index.set(range_constant<2147483647LL>());
     if (index.value() != 2147483647LL) return false;
-    index.set(range_constant<2147483648LL>());
+    index.set(range_constant<INT32_MAX + 1LL>());
     if (index.value() != 2147483648LL) return false;
     index.set(range_constant<4294967294LL>());
     if (index.value() != 4294967294LL) return false;
@@ -610,7 +611,8 @@ struct MirFunction {
           timer_interval_ms(other.timer_interval_ms),
           timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
-        for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMaxWaits + 1; ++i)
+            resume_blocks[i.index()] = other.resume_blocks[i.index()];
         rebase_from(other);
     }
     MirFunction& operator=(const MirFunction& other) {
@@ -630,7 +632,8 @@ struct MirFunction {
         state_zero_enters_entry = other.state_zero_enters_entry;
         resume_terminal_block = other.resume_terminal_block;
         has_explicit_resume_blocks = other.has_explicit_resume_blocks;
-        for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMaxWaits + 1; ++i)
+            resume_blocks[i.index()] = other.resume_blocks[i.index()];
         error_variant_index = other.error_variant_index;
         forward_preflight_mode = other.forward_preflight_mode;
         rate_limit = other.rate_limit;
@@ -676,7 +679,8 @@ struct MirFunction {
           timer_interval_ms(other.timer_interval_ms),
           timer_one_shot(other.timer_one_shot),
           timer_shard(other.timer_shard) {
-        for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMaxWaits + 1; ++i)
+            resume_blocks[i.index()] = other.resume_blocks[i.index()];
         rebase_from(other);
     }
     MirFunction& operator=(MirFunction&& other) noexcept {
@@ -696,7 +700,8 @@ struct MirFunction {
         state_zero_enters_entry = other.state_zero_enters_entry;
         resume_terminal_block = other.resume_terminal_block;
         has_explicit_resume_blocks = other.has_explicit_resume_blocks;
-        for (u32 i = 0; i < kMaxWaits + 1; i++) resume_blocks[i] = other.resume_blocks[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kMaxWaits + 1; ++i)
+            resume_blocks[i.index()] = other.resume_blocks[i.index()];
         error_variant_index = other.error_variant_index;
         forward_preflight_mode = other.forward_preflight_mode;
         rate_limit = other.rate_limit;
@@ -730,24 +735,26 @@ private:
         }
         rebase_value_ptr(other, value.lhs);
         rebase_value_ptr(other, value.rhs);
-        for (u32 i = 0; i < value.field_inits.len; i++) {
-            rebase_value_ptr(other, value.field_inits[i].value);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.field_inits.len; ++i) {
+            rebase_value_ptr(other, value.field_inits[i.index()].value);
         }
-        for (u32 i = 0; i < value.args.len; i++) {
-            rebase_value_ptr(other, value.args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < value.args.len; ++i) {
+            rebase_value_ptr(other, value.args[i.index()]);
         }
     }
 
     void rebase_from(const MirFunction& other) {
-        for (u32 i = 0; i < values.len; i++) rebase_value(values[i], other);
-        for (u32 i = 0; i < locals.len; i++) rebase_value(locals[i].init, other);
-        for (u32 i = 0; i < blocks.len; i++) {
-            rebase_value_ptr(other, blocks[i].term.forward_path_value);
-            rebase_value_ptr(other, blocks[i].term.forward_body_value);
-            rebase_value_ptr(other, blocks[i].term.forward_hash_value);
-            rebase_value(blocks[i].term.cond, other);
-            rebase_value(blocks[i].term.lhs, other);
-            rebase_value(blocks[i].term.rhs, other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < values.len; ++i)
+            rebase_value(values[i.index()], other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < locals.len; ++i)
+            rebase_value(locals[i.index()].init, other);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < blocks.len; ++i) {
+            rebase_value_ptr(other, blocks[i.index()].term.forward_path_value);
+            rebase_value_ptr(other, blocks[i.index()].term.forward_body_value);
+            rebase_value_ptr(other, blocks[i.index()].term.forward_hash_value);
+            rebase_value(blocks[i.index()].term.cond, other);
+            rebase_value(blocks[i.index()].term.lhs, other);
+            rebase_value(blocks[i.index()].term.rhs, other);
         }
     }
 };
@@ -876,9 +883,11 @@ struct MirModule {
           variants(other.variants),
           functions(other.functions),
           type_shapes(other.type_shapes) {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
     }
     MirModule& operator=(const MirModule& other) {
@@ -888,9 +897,11 @@ struct MirModule {
         failure_policies = other.failure_policies;
         strict_local_response_policies = other.strict_local_response_policies;
         exact_strict_local_response_bindings = other.exact_strict_local_response_bindings;
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;
@@ -918,9 +929,11 @@ struct MirModule {
           variants(other.variants),
           functions(other.functions),
           type_shapes(other.type_shapes) {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
     }
     MirModule& operator=(MirModule&& other) noexcept {
@@ -930,9 +943,11 @@ struct MirModule {
         failure_policies = other.failure_policies;
         strict_local_response_policies = other.strict_local_response_policies;
         exact_strict_local_response_bindings = other.exact_strict_local_response_bindings;
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         redirect_policies = other.redirect_policies;
         caches = other.caches;

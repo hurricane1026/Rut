@@ -9,6 +9,7 @@
 #include "rut/runtime/hash.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/parse_integer.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -46,10 +47,11 @@ struct GeneratedSecret {
 #endif
         constexpr char kDigits[] = "0123456789abcdef";
         range_int<0, sizeof(random)> index;
-        for (i64 i = 0; i < range_constant<sizeof(random)>().value(); ++i) {
-            if (!index.try_set(i)) return false;
+        for (const auto i :
+             ::safecpp::checked_index_range<sizeof(random)>::constant<sizeof(random)>()) {
+            if (!index.try_set(i.value())) return false;
             const auto kOffset = index.scaled_by<2>();
-            const u64 byte = random[i];
+            const u64 byte = random[i.index()];
             kOffset.at(hex) = kDigits[byte >> 4u];
             (kOffset + range_constant<1>()).at(hex) = kDigits[byte & 0x0fu];
         }
@@ -91,9 +93,10 @@ bool sync_fd(int fd) {
     return rc == 0;
 }
 [[nodiscard]] int create_temporary_snapshot(int directory, char (&name)[64]) {
-    for (u32 attempt = 0; attempt < 32; ++attempt) {
+    for (const auto attempt : ::safecpp::checked_index_range<32>::constant<32>()) {
         const long pid = getpid();
-        const int length = snprintf(name, sizeof(name), ".rut-consumers-%ld-%u", pid, attempt);
+        const int length =
+            snprintf(name, sizeof(name), ".rut-consumers-%ld-%u", pid, attempt.to<unsigned>());
         constexpr i64 kNameSize = range_constant<sizeof(name)>().value();
         if (length < 0 || length >= kNameSize) return -1;
         const int fd =
@@ -153,9 +156,8 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
     if (!length || length >= sizeof(parent)) return false;
     const char* slash = strrchr(path, '/');
     const char* name = slash ? slash + 1 : path;
-    const size_t name_length = strlen(name);
-    if (!name_length || name_length >= sizeof(target.basename) || strcmp(name, ".") == 0 ||
-        strcmp(name, "..") == 0)
+    range_int<1, sizeof(target.basename)> name_length;
+    if (!name_length.try_set(strlen(name)) || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
         return false;
     if (slash) {
         range_int<1, sizeof(parent)> prefix = range_constant<1>();
@@ -174,7 +176,7 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
         !S_ISDIR(directory_stat.st_mode) || directory_stat.st_uid != geteuid() ||
         (directory_stat.st_mode & 0022u) != 0)
         return false;
-    __builtin_memcpy(target.basename, name, name_length + 1);
+    __builtin_memcpy(target.basename, name, (name_length + range_constant<1>()).to_u64());
     return true;
 }
 
@@ -214,9 +216,10 @@ PublishAtResult publish_at(int directory, const char* name, Str value) {
 [[nodiscard]] i64 field(json::Document& doc, i64 object, Str name) {
     if (object < 0 || object >= doc.count || doc.nodes[object].kind != json::Kind::Object)
         return json::kNone;
-    for (i64 n = doc.nodes[object].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (auto n : doc.children(object)) {
         json::Writer key{doc.scratch};
-        if (doc.string(doc.nodes[n].key, key) && name.eq({key.data, key.len})) return n;
+        if (doc.string(doc.nodes[n.index()].key, key) && name.eq({key.data, key.len}))
+            return n.value();
     }
     return json::kNone;
 }
@@ -229,14 +232,14 @@ PublishAtResult publish_at(int directory, const char* name, Str value) {
     char bytes[64];
     json::Writer value{bytes, sizeof(bytes)};
     if (!doc.string(id, value) || !value.len) return false;
-    for (i64 i = 0; i < value.len; ++i)
-        if (bytes[i] < 0x21 || bytes[i] > 0x7e) return false;
+    for (::safecpp::range_int<0> i; i < value.len; ++i)
+        if (bytes[i.index()] < 0x21 || bytes[i.index()] > 0x7e) return false;
     return true;
 }
 bool provision_id_valid(Str value) {
     if (!value.ptr || !value.len.value() || value.len.value() > 64) return false;
-    for (i64 i = 0; i < value.len.value(); ++i) {
-        const auto byte = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const auto byte = byte_value(value.ptr[i.index()]);
         if (byte < 0x21 || byte > 0x7e) return false;
     }
     return true;
@@ -247,25 +250,27 @@ bool provision_id_valid(Str value) {
     return doc.string(node, value) && value.ok && Str{bytes, value.len}.eq(expected);
 }
 [[nodiscard]] i64 bounded_argument(const char* value, i64 capacity) {
-    for (i64 length = 0; length < capacity; ++length) {
-        if (!value[length]) return length;
+    for (::safecpp::range_int<0> length; length < capacity; ++length) {
+        if (!value[length.index()]) return length.value();
     }
     return 0;
 }
 [[nodiscard]] bool contains_id(json::Document& doc, i64 array, Str id, bool records) {
     if (array < 0 || array >= doc.count || doc.nodes[array].kind != json::Kind::Array) return false;
-    for (i64 n = doc.nodes[array].child; n != json::kNone; n = doc.nodes[n].next)
-        if (field_equals(doc, records ? field(doc, n, lit_str("id")) : n, id)) return true;
+    for (auto n : doc.children(array))
+        if (field_equals(doc, records ? field(doc, n.value(), lit_str("id")) : n.value(), id))
+            return true;
     return false;
 }
 [[nodiscard]] i64 find(
     json::Document& doc, i64 array, json::Document& key_doc, i64 key, bool records) {
     if (array < 0 || array >= doc.count || doc.nodes[array].kind != json::Kind::Array)
         return json::kNone;
-    for (i64 n = doc.nodes[array].child; n != json::kNone; n = doc.nodes[n].next) {
-        if (n < 0 || n >= doc.count || n >= json::kMaxNodes) return json::kNone;
-        const i64 kId = records ? field(doc, n, lit_str("id")) : n;
-        if (equal(doc, kId, key_doc, key)) return n;
+    for (auto n : doc.children(array)) {
+        if (n.value() < 0 || n.value() >= doc.count || n.value() >= json::kMaxNodes)
+            return json::kNone;
+        const i64 kId = records ? field(doc, n.value(), lit_str("id")) : n.value();
+        if (equal(doc, kId, key_doc, key)) return n.value();
     }
     return json::kNone;
 }
@@ -283,32 +288,33 @@ bool provision_id_valid(Str value) {
         return false;
     // Every operation has exactly one target. Unknown removals and an ID in both
     // lists are mistakes, rather than silently successful partial updates.
-    for (i64 n = patch.nodes[updates].child; n != json::kNone; n = patch.nodes[n].next) {
-        const i64 kId = field(patch, n, lit_str("id"));
-        if (!id_valid(patch, kId) || find(patch, updates, patch, kId, true) != n ||
+    for (auto n : patch.children(updates)) {
+        const i64 kId = field(patch, n.value(), lit_str("id"));
+        if (!id_valid(patch, kId) || find(patch, updates, patch, kId, true) != n.value() ||
             find(patch, removals, patch, kId, false) != json::kNone)
             return false;
     }
-    for (i64 n = patch.nodes[removals].child; n != json::kNone; n = patch.nodes[n].next) {
-        if (!id_valid(patch, n) || find(patch, removals, patch, n, false) != n ||
-            find(base, original, patch, n, true) == json::kNone)
+    for (auto n : patch.children(removals)) {
+        if (!id_valid(patch, n.value()) ||
+            find(patch, removals, patch, n.value(), false) != n.value() ||
+            find(base, original, patch, n.value(), true) == json::kNone)
             return false;
     }
     output.put('[');
     bool first = true;
-    for (i64 n = base.nodes[original].child; n != json::kNone; n = base.nodes[n].next) {
-        const i64 kId = field(base, n, lit_str("id"));
+    for (auto n : base.children(original)) {
+        const i64 kId = field(base, n.value(), lit_str("id"));
         if (find(patch, removals, base, kId, false) != json::kNone ||
             find(patch, updates, base, kId, true) != json::kNone)
             continue;
         if (!first) output.put(',');
         first = false;
-        if (!base.write(n, output)) return false;
+        if (!base.write(n.value(), output)) return false;
     }
-    for (i64 n = patch.nodes[updates].child; n != json::kNone; n = patch.nodes[n].next) {
+    for (auto n : patch.children(updates)) {
         if (!first) output.put(',');
         first = false;
-        if (!patch.write(n, output)) return false;
+        if (!patch.write(n.value(), output)) return false;
     }
     output.put(']');
     return output.ok;
@@ -317,7 +323,7 @@ bool provision_id_valid(Str value) {
 bool apply(json::Document& base, json::Document& patch, json::Writer& output) {
     if (!patch.count || patch.nodes[0].kind != json::Kind::Object) return false;
     range_int<0> fields;
-    for (i64 n = patch.nodes[0].child; n != json::kNone; n = patch.nodes[n].next) ++fields;
+    for (auto n : patch.children(0)) ++fields;
     if (fields != 4) return false;
     output.text(lit_str("{\"version\":1,\"consumers\":"));
     if (!merge_records(base,
@@ -357,10 +363,10 @@ bool inspect(json::Document& doc, json::Writer& output) {
         doc.nodes[kCredentials].kind != json::Kind::Array)
         return false;
     bool first = true;
-    for (i64 n = doc.nodes[kCredentials].child; n != json::kNone; n = doc.nodes[n].next) {
+    for (auto n : doc.children(kCredentials)) {
         if (!first) output.put(',');
         first = false;
-        if (!write_redacted_credential(doc, n, output)) return false;
+        if (!write_redacted_credential(doc, n.value(), output)) return false;
     }
     output.text(lit_str("]}\n"));
     return output.ok;
@@ -391,14 +397,14 @@ bool inspect(json::Document& doc, json::Writer& output) {
     if (kind != json::Kind::Array) return before.raw(left).eq(after.raw(right));
     // The only metadata arrays are validated unique group sets.
     range_int<0> left_count, right_count;
-    for (i64 a = before.nodes[left].child; a != json::kNone; a = before.nodes[a].next) {
+    for (auto a : before.children(left)) {
         ++left_count;
         bool found = false;
-        for (i64 b = after.nodes[right].child; b != json::kNone; b = after.nodes[b].next)
-            found |= audit_string_equal(before, a, after, b);
+        for (auto b : after.children(right))
+            found |= audit_string_equal(before, a.value(), after, b.value());
         if (!found) return false;
     }
-    for (i64 b = after.nodes[right].child; b != json::kNone; b = after.nodes[b].next) ++right_count;
+    for (auto b : after.children(right)) ++right_count;
     return left_count == right_count.value();
 }
 
@@ -486,38 +492,40 @@ bool audit_records(json::Document& before,
     if (left < 0 || left >= before.count || right < 0 || right >= after.count) return false;
     output.text(lit_str("{\"added\":["));
     bool first = true;
-    for (i64 n = after.nodes[right].child; n != json::kNone; n = after.nodes[n].next) {
-        if (find(before, left, after, field(after, n, lit_str("id")), true) != json::kNone)
+    for (auto n : after.children(right)) {
+        if (find(before, left, after, field(after, n.value(), lit_str("id")), true) != json::kNone)
             continue;
         if (!first) output.put(',');
         first = false;
-        if (!audit_record(after, n, credential, output)) return false;
+        if (!audit_record(after, n.value(), credential, output)) return false;
     }
     output.text(lit_str("],\"removed\":["));
     first = true;
-    for (i64 n = before.nodes[left].child; n != json::kNone; n = before.nodes[n].next) {
-        if (find(after, right, before, field(before, n, lit_str("id")), true) != json::kNone)
+    for (auto n : before.children(left)) {
+        if (find(after, right, before, field(before, n.value(), lit_str("id")), true) !=
+            json::kNone)
             continue;
         if (!first) output.put(',');
         first = false;
-        if (!audit_record(before, n, credential, output)) return false;
+        if (!audit_record(before, n.value(), credential, output)) return false;
     }
     output.text(lit_str("],\"changed\":["));
     first = true;
-    for (i64 n = before.nodes[left].child; n != json::kNone; n = before.nodes[n].next) {
-        const i64 other = find(after, right, before, field(before, n, lit_str("id")), true);
+    for (auto n : before.children(left)) {
+        const i64 other = find(after, right, before, field(before, n.value(), lit_str("id")), true);
         if (other == json::kNone) continue;
         bool key_changed = false, representation_changed = false;
         if (credential &&
-            !audit_key_changes(before, n, after, other, &key_changed, &representation_changed))
+            !audit_key_changes(
+                before, n.value(), after, other, &key_changed, &representation_changed))
             return false;
         if (!key_changed && !representation_changed &&
-            audit_metadata_equal(before, n, after, other))
+            audit_metadata_equal(before, n.value(), after, other))
             continue;
         if (!first) output.put(',');
         first = false;
         output.text(lit_str("{\"before\":"));
-        if (!audit_record(before, n, credential, output)) return false;
+        if (!audit_record(before, n.value(), credential, output)) return false;
         output.text(lit_str(",\"after\":"));
         if (!audit_record(after, other, credential, output)) return false;
         if (credential) {
@@ -551,12 +559,11 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
     if (!doc.write(consumers, output)) return false;
     output.text(lit_str(",\"credentials\":["));
     bool first = true;
-    for (i64 record = doc.nodes[credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
+    for (auto record : doc.children(credentials)) {
         if (!first) output.put(',');
         first = false;
-        const i64 method_node = field(doc, record, lit_str("method"));
-        const bool has_hash = field(doc, record, lit_str("secretSha256")) != json::kNone;
+        const i64 method_node = field(doc, record.value(), lit_str("method"));
+        const bool has_hash = field(doc, record.value(), lit_str("secretSha256")) != json::kNone;
         char method_bytes[16];
         json::Writer method_writer{method_bytes, sizeof(method_bytes)};
         if (!doc.string(method_node, method_writer)) return false;
@@ -564,12 +571,12 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
         const bool convert =
             !has_hash && (method.eq(lit_str("bearer")) || method.eq(lit_str("header")));
         if (!convert) {
-            if (!doc.write(record, output)) return false;
+            if (!doc.write(record.value(), output)) return false;
             continue;
         }
         SensitiveKeyText secret_buffer;
         json::Writer secret_writer{secret_buffer.bytes, sizeof(secret_buffer.bytes)};
-        const i64 secret_node = field(doc, record, lit_str("secret"));
+        const i64 secret_node = field(doc, record.value(), lit_str("secret"));
         if (!doc.string(secret_node, secret_writer) || secret_writer.len != 64) {
             return false;
         }
@@ -582,19 +589,18 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
             return false;
         output.put('{');
         bool field_first = true;
-        for (i64 member = doc.nodes[record].child; member != json::kNone;
-             member = doc.nodes[member].next) {
+        for (auto member : doc.children(record.index())) {
             char key_bytes[32];
             json::Writer key_writer{key_bytes, sizeof(key_bytes)};
-            if (!doc.string(doc.nodes[member].key, key_writer)) {
+            if (!doc.string(doc.nodes[member.index()].key, key_writer)) {
                 return false;
             }
             if (Str{key_bytes, key_writer.len}.eq(lit_str("secret"))) continue;
             if (!field_first) output.put(',');
             field_first = false;
-            if (!doc.write(doc.nodes[member].key, output)) return false;
+            if (!doc.write(doc.nodes[member.index()].key, output)) return false;
             output.put(':');
-            if (!doc.write(member, output)) return false;
+            if (!doc.write(member.value(), output)) return false;
         }
         if (!field_first) output.put(',');
         output.text(lit_str("\"secretSha256\":\""));
@@ -613,17 +619,16 @@ bool hash_keys(json::Document& doc, json::Writer& output) {
         return false;
     output.text(lit_str(",{\"id\":"));
     if (!json::quote(replacement_id, output)) return false;
-    for (i64 member = doc.nodes[source].child; member != json::kNone;
-         member = doc.nodes[member].next) {
-        if (member == field(doc, source, lit_str("id")) ||
-            member == field(doc, source, lit_str("enabled")) ||
-            member == field(doc, source, lit_str("secret")) ||
-            member == field(doc, source, lit_str("secretSha256")))
+    for (auto member : doc.children(source)) {
+        if (member.value() == field(doc, source, lit_str("id")) ||
+            member.value() == field(doc, source, lit_str("enabled")) ||
+            member.value() == field(doc, source, lit_str("secret")) ||
+            member.value() == field(doc, source, lit_str("secretSha256")))
             continue;
         output.put(',');
-        if (!doc.write(doc.nodes[member].key, output)) return false;
+        if (!doc.write(doc.nodes[member.index()].key, output)) return false;
         output.put(':');
-        if (!doc.write(member, output)) return false;
+        if (!doc.write(member.value(), output)) return false;
     }
     output.text(lit_str(",\"enabled\":true,\"secretSha256\":\""));
     output.text(digest);
@@ -643,17 +648,16 @@ bool prune_credentials(json::Document& doc, i64 cutoff, json::Writer& output) {
     output.text(lit_str(",\"credentials\":["));
     const i64 credentials = field(doc, 0, lit_str("credentials"));
     bool first = true;
-    for (i64 record = doc.nodes[credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        const i64 expiry = field(doc, record, lit_str("expiresAt"));
+    for (auto record : doc.children(credentials)) {
+        const i64 expiry = field(doc, record.value(), lit_str("expiresAt"));
         i64 expires_at = 0;
         if (expiry != json::kNone && !json::integer(doc.raw(expiry), expires_at)) return false;
-        if (doc.raw(field(doc, record, lit_str("enabled"))).eq(lit_str("false")) ||
+        if (doc.raw(field(doc, record.value(), lit_str("enabled"))).eq(lit_str("false")) ||
             (expires_at > 0 && expires_at <= cutoff))
             continue;
         if (!first) output.put(',');
         first = false;
-        if (!doc.write(record, output)) return false;
+        if (!doc.write(record.value(), output)) return false;
     }
     output.text(lit_str("]}"));
     return output.ok;
@@ -698,12 +702,11 @@ struct PolicyRule {
 
 [[nodiscard]] bool policy_hashed_keys(PolicySnapshot& snapshot, i64) {
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        const i64 method = field(doc, record, lit_str("method"));
+    for (auto record : doc.children(snapshot.credentials)) {
+        const i64 method = field(doc, record.value(), lit_str("method"));
         if ((field_equals(doc, method, lit_str("bearer")) ||
              field_equals(doc, method, lit_str("header"))) &&
-            field(doc, record, lit_str("secretSha256")) == json::kNone)
+            field(doc, record.value(), lit_str("secretSha256")) == json::kNone)
             return false;
     }
     return true;
@@ -722,17 +725,15 @@ struct PolicyRule {
     if (value < 0 || value >= policy.count || policy.nodes[value].kind != json::Kind::Array)
         return false;
     u32 methods = 0;
-    for (i64 node = policy.nodes[value].child; node != json::kNone;
-         node = policy.nodes[node].next) {
-        const u32 bit = policy_method_bit(policy, node);
+    for (auto node : policy.children(value)) {
+        const unsigned bit = policy_method_bit(policy, node.value());
         if (!bit || (methods & bit)) return false;
         methods |= bit;
     }
     if (!methods) return false;
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (!(methods & policy_method_bit(doc, field(doc, record, lit_str("method")))))
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (!(methods & policy_method_bit(doc, field(doc, record.value(), lit_str("method")))))
             return false;
     }
     return true;
@@ -752,9 +753,9 @@ struct PolicyRule {
 
 [[nodiscard]] bool policy_expiry(PolicySnapshot& snapshot, i64) {
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) && !policy_time(doc, record, lit_str("expiresAt")))
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (policy_enabled(doc, record.value()) &&
+            !policy_time(doc, record.value(), lit_str("expiresAt")))
             return false;
     }
     return true;
@@ -771,12 +772,11 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &maximum)) return false;
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (!policy_enabled(doc, record)) continue;
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (!policy_enabled(doc, record.value())) continue;
         PolicySeconds start, end;
-        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) ||
-            !end.try_set(policy_time(doc, record, lit_str("expiresAt"))) || start == 0 ||
+        if (!start.try_set(policy_time(doc, record.value(), lit_str("notBefore"))) ||
+            !end.try_set(policy_time(doc, record.value(), lit_str("expiresAt"))) || start == 0 ||
             end == 0 || end - start > maximum)
             return false;
     }
@@ -789,11 +789,10 @@ using PolicySeconds = range_int<0, kI64ExclusiveEnd>;
     PolicySeconds now;
     if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (!policy_enabled(doc, record)) continue;
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (!policy_enabled(doc, record.value())) continue;
         PolicySeconds expiry;
-        if (!expiry.try_set(policy_time(doc, record, lit_str("expiresAt"))) ||
+        if (!expiry.try_set(policy_time(doc, record.value(), lit_str("expiresAt"))) ||
             expiry - now < minimum)
             return false;
     }
@@ -816,10 +815,9 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
     PolicyCredentialCount count;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (equal(doc, field(doc, record, lit_str("consumerId")), doc, kId) &&
-            policy_active(snapshot, record) &&
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (equal(doc, field(doc, record.value(), lit_str("consumerId")), doc, kId) &&
+            policy_active(snapshot, record.value()) &&
             !count.try_set((count + range_constant<1>()).value()))
             return false;
     }
@@ -831,11 +829,10 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     i64 minimum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &minimum) || minimum > 64) return false;
     auto& doc = snapshot.registry;
-    for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
-         owner = doc.nodes[owner].next) {
-        if (!policy_enabled(doc, owner)) continue;
+    for (auto owner : doc.children(snapshot.consumers)) {
+        if (!policy_enabled(doc, owner.value())) continue;
         PolicyCredentialCount active;
-        if (!policy_count_active_credentials(snapshot, owner, active) || active < minimum)
+        if (!policy_count_active_credentials(snapshot, owner.value(), active) || active < minimum)
             return false;
     }
     return true;
@@ -845,14 +842,12 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     i64 maximum = 0;
     if (!policy_quantity(snapshot.policy, value, 1, &maximum) || maximum > 64) return false;
     auto& doc = snapshot.registry;
-    for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
-         owner = doc.nodes[owner].next) {
-        const i64 id = field(doc, owner, lit_str("id"));
+    for (auto owner : doc.children(snapshot.consumers)) {
+        const i64 id = field(doc, owner.value(), lit_str("id"));
         PolicyCredentialCount enabled;
-        for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-             record = doc.nodes[record].next) {
-            if (policy_enabled(doc, record) &&
-                equal(doc, field(doc, record, lit_str("consumerId")), doc, id) &&
+        for (auto record : doc.children(snapshot.credentials)) {
+            if (policy_enabled(doc, record.value()) &&
+                equal(doc, field(doc, record.value(), lit_str("consumerId")), doc, id) &&
                 (!enabled.try_set((enabled + range_constant<1>()).value()) || enabled > maximum))
                 return false;
         }
@@ -862,10 +857,9 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
 
 [[nodiscard]] bool policy_enabled_consumer_groups(PolicySnapshot& snapshot, i64) {
     auto& doc = snapshot.registry;
-    for (i64 owner = doc.nodes[snapshot.consumers].child; owner != json::kNone;
-         owner = doc.nodes[owner].next) {
-        if (!policy_enabled(doc, owner)) continue;
-        const i64 groups = field(doc, owner, lit_str("groups"));
+    for (auto owner : doc.children(snapshot.consumers)) {
+        if (!policy_enabled(doc, owner.value())) continue;
+        const i64 groups = field(doc, owner.value(), lit_str("groups"));
         if (groups < 0 || groups >= doc.count || doc.nodes[groups].child == json::kNone)
             return false;
     }
@@ -874,9 +868,9 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
 
 [[nodiscard]] bool policy_explicit_credential_groups(PolicySnapshot& snapshot, i64) {
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (policy_enabled(doc, record) && field(doc, record, lit_str("groups")) == json::kNone)
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (policy_enabled(doc, record.value()) &&
+            field(doc, record.value(), lit_str("groups")) == json::kNone)
             return false;
     }
     return true;
@@ -888,11 +882,11 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     PolicySeconds now;
     if (!now.try_set(snapshot.now)) return false;
     auto& doc = snapshot.registry;
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (!policy_enabled(doc, record)) continue;
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (!policy_enabled(doc, record.value())) continue;
         PolicySeconds start;
-        if (!start.try_set(policy_time(doc, record, lit_str("notBefore"))) || start - now > maximum)
+        if (!start.try_set(policy_time(doc, record.value(), lit_str("notBefore"))) ||
+            start - now > maximum)
             return false;
     }
     return true;
@@ -904,11 +898,10 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     auto& doc = snapshot.registry;
     // The validated registry assigns each credential to one unique consumer.
     PolicyCredentialCount count;
-    for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
-         consumer = doc.nodes[consumer].next) {
-        if (!policy_enabled(doc, consumer)) continue;
+    for (auto consumer : doc.children(snapshot.consumers)) {
+        if (!policy_enabled(doc, consumer.value())) continue;
         PolicyCredentialCount active;
-        if (!policy_count_active_credentials(snapshot, consumer, active) ||
+        if (!policy_count_active_credentials(snapshot, consumer.value(), active) ||
             !count.try_set((count + active).value()))
             return false;
     }
@@ -917,11 +910,10 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
 
 [[nodiscard]] bool policy_each_consumer_active(PolicySnapshot& snapshot, i64) {
     auto& doc = snapshot.registry;
-    for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
-         consumer = doc.nodes[consumer].next) {
-        if (!policy_enabled(doc, consumer)) continue;
+    for (auto consumer : doc.children(snapshot.consumers)) {
+        if (!policy_enabled(doc, consumer.value())) continue;
         PolicyCredentialCount active;
-        if (!policy_count_active_credentials(snapshot, consumer, active) || active == 0)
+        if (!policy_count_active_credentials(snapshot, consumer.value(), active) || active == 0)
             return false;
     }
     return true;
@@ -939,16 +931,15 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
     range_int<0, kMaxWindows + 1> count;
     auto& doc = snapshot.registry;
     const i64 kId = field(doc, consumer, lit_str("id"));
-    for (i64 record = doc.nodes[snapshot.credentials].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (!policy_enabled(doc, record) ||
-            !equal(doc, field(doc, record, lit_str("consumerId")), doc, kId))
+    for (auto record : doc.children(snapshot.credentials)) {
+        if (!policy_enabled(doc, record.value()) ||
+            !equal(doc, field(doc, record.value(), lit_str("consumerId")), doc, kId))
             continue;
         range_int<0, kMaxWindows> slot;
         if (!slot.try_set(count.value())) return false;
         const auto next_count = slot + range_constant<1>();
-        const Window kWindow{policy_time(doc, record, lit_str("notBefore")),
-                             policy_time(doc, record, lit_str("expiresAt"))};
+        const Window kWindow{policy_time(doc, record.value(), lit_str("notBefore")),
+                             policy_time(doc, record.value(), lit_str("expiresAt"))};
         // Keep windows in activation order so one scan can find the first gap.
         while (slot > 0) {
             const auto previous = slot.max(range_constant<1>()) - range_constant<1>();
@@ -980,10 +971,9 @@ using PolicyCredentialCount = range_int<0, json::kMaxNodes + 1>;
         add_overflow(snapshot.now, seconds, &horizon))
         return false;
     auto& doc = snapshot.registry;
-    for (i64 consumer = doc.nodes[snapshot.consumers].child; consumer != json::kNone;
-         consumer = doc.nodes[consumer].next) {
-        if (policy_enabled(doc, consumer) &&
-            !policy_consumer_covers_window(snapshot, consumer, horizon))
+    for (auto consumer : doc.children(snapshot.consumers)) {
+        if (policy_enabled(doc, consumer.value()) &&
+            !policy_consumer_covers_window(snapshot, consumer.value(), horizon))
             return false;
     }
     return true;
@@ -1021,24 +1011,25 @@ int evaluate_deployment_policy(json::Document& registry, const char* policy_path
                             field(registry, 0, lit_str("consumers")),
                             field(registry, 0, lit_str("credentials"))};
     u32 seen = 0;
-    for (i64 node = policy.nodes[0].child; node != json::kNone; node = policy.nodes[node].next) {
+    for (auto node : policy.children(0)) {
         constexpr auto kRuleCount = sizeof(kPolicyRules) / sizeof(kPolicyRules[0]);
         static_assert(kRuleCount <= 32);
         range_int<0, kRuleCount + 1> index;
         for (; index < kRuleCount; ++index) {
-            if (field_equals(policy, policy.nodes[node].key, kPolicyRules[index.index()].name))
+            if (field_equals(
+                    policy, policy.nodes[node.index()].key, kPolicyRules[index.index()].name))
                 break;
         }
         range_int<0, kRuleCount> slot;
-        if (!slot.try_set(index.value()) || (seen & (1U << slot.to_u64())))
+        if (!slot.try_set(index.value()) || (seen & bit_mask_at<unsigned>(slot)))
             return failure("unknown or duplicate Consumer deployment policy rule\n");
-        seen |= 1U << slot.to_u64();
+        seen |= bit_mask_at<unsigned>(slot);
         const auto& rule = slot.at(kPolicyRules);
-        if (rule.toggle && policy.nodes[node].kind == json::Kind::Boolean &&
-            policy.raw(node).eq(lit_str("false")))
+        if (rule.toggle && policy.nodes[node.index()].kind == json::Kind::Boolean &&
+            policy.raw(node.value()).eq(lit_str("false")))
             continue;
-        if ((!rule.toggle || policy.nodes[node].kind == json::Kind::Boolean) &&
-            rule.check(snapshot, node))
+        if ((!rule.toggle || policy.nodes[node.index()].kind == json::Kind::Boolean) &&
+            rule.check(snapshot, node.value()))
             continue;
         // Report the fixed schema name only. Never include input values or paths.
         char message[128];
@@ -1071,8 +1062,8 @@ bool provision_profile(json::Document& base, json::Document& profile) {
     const i64 kCredential = field(profile, 0, lit_str("credential"));
     if (kCredential == json::kNone || profile.nodes[kCredential].kind != json::Kind::Object)
         return false;
-    for (i64 n = profile.nodes[0].child; n != json::kNone; n = profile.nodes[n].next)
-        if (n != kConsumer && n != kCredential) return false;
+    for (auto n : profile.children(0))
+        if (n.value() != kConsumer && n.value() != kCredential) return false;
     constexpr Str kFields[] = {lit_str("id"),
                                lit_str("consumerId"),
                                lit_str("method"),
@@ -1080,10 +1071,10 @@ bool provision_profile(json::Document& base, json::Document& profile) {
                                lit_str("groups"),
                                lit_str("notBefore"),
                                lit_str("expiresAt")};
-    for (i64 n = profile.nodes[kCredential].child; n != json::kNone; n = profile.nodes[n].next) {
+    for (auto n : profile.children(kCredential)) {
         bool accepted = false;
         for (const Str kName : kFields)
-            if (field(profile, kCredential, kName) == n) accepted = true;
+            if (field(profile, kCredential, kName) == n.value()) accepted = true;
         if (!accepted) return false;
     }
     const i64 kId = field(profile, kCredential, lit_str("id"));
@@ -1108,9 +1099,8 @@ bool provision_profile(json::Document& base, json::Document& profile) {
 
 [[nodiscard]] i64 record_by_id(json::Document& doc, i64 records, Str id) {
     if (records < 0 || records >= doc.count) return json::kNone;
-    for (i64 record = doc.nodes[records].child; record != json::kNone;
-         record = doc.nodes[record].next) {
-        if (field_equals(doc, field(doc, record, lit_str("id")), id)) return record;
+    for (auto record : doc.children(records)) {
+        if (field_equals(doc, field(doc, record.value(), lit_str("id")), id)) return record.value();
     }
     return json::kNone;
 }
@@ -1134,9 +1124,9 @@ int create_consumer_command(const char* source,
     Buffer result;
     json::Writer output{result.data, json::kMaxBytes};
     output.text(lit_str("{\"version\":1,\"consumers\":["));
-    for (i64 current = base.nodes[kConsumers].child; current != json::kNone;
-         current = base.nodes[current].next) {
-        if (!base.write(current, output)) return failure("cannot encode Consumer registry\n");
+    for (auto current : base.children(kConsumers)) {
+        if (!base.write(current.value(), output))
+            return failure("cannot encode Consumer registry\n");
         output.put(',');
     }
     if (!record.write(0, output)) return failure("cannot encode Consumer record\n");
@@ -1161,13 +1151,12 @@ bool write_consumer_removals(json::Document& base,
     patch.text(lit_str("],\"removeCredentials\":["));
     bool first = true;
     const i64 kRecords = field(base, 0, lit_str("credentials"));
-    for (i64 record = base.nodes[kRecords].child; record != json::kNone;
-         record = base.nodes[record].next) {
-        if (!field_equals(base, field(base, record, lit_str("consumerId")), id)) continue;
+    for (auto record : base.children(kRecords)) {
+        if (!field_equals(base, field(base, record.value(), lit_str("consumerId")), id)) continue;
         if (!include_credentials) return false;
         if (!first) patch.put(',');
         first = false;
-        if (!base.write(field(base, record, lit_str("id")), patch)) return false;
+        if (!base.write(field(base, record.value(), lit_str("id")), patch)) return false;
     }
     patch.text(lit_str("]}"));
     return patch.ok;
@@ -1269,10 +1258,10 @@ bool provision_change(json::Document& profile, Str digest, json::Writer& output)
     output.text(lit_str("{\"consumers\":["));
     if (kConsumer != json::kNone && !profile.write(kConsumer, output)) return false;
     output.text(lit_str("],\"credentials\":[{"));
-    for (i64 n = profile.nodes[kCredential].child; n != json::kNone; n = profile.nodes[n].next) {
-        if (!profile.write(profile.nodes[n].key, output)) return false;
+    for (auto n : profile.children(kCredential)) {
+        if (!profile.write(profile.nodes[n.index()].key, output)) return false;
         output.put(':');
-        if (!profile.write(n, output)) return false;
+        if (!profile.write(n.value(), output)) return false;
         output.put(',');
     }
     output.text(lit_str("\"secretSha256\":\""));
@@ -1356,10 +1345,10 @@ int metadata_command(const char* command,
         base.nodes[kRecords].kind != json::Kind::Array)
         return failure("invalid Consumer registry snapshot\n");
     i64 record = json::kNone;
-    for (i64 n = base.nodes[kRecords].child; n != json::kNone; n = base.nodes[n].next) {
-        if (n < 0 || n >= base.count || n >= json::kMaxNodes)
+    for (auto n : base.children(kRecords)) {
+        if (n.value() < 0 || n.value() >= base.count || n.value() >= json::kMaxNodes)
             return failure("invalid Consumer registry snapshot\n");
-        if (field_equals(base, field(base, n, lit_str("id")), kId)) record = n;
+        if (field_equals(base, field(base, n.value(), lit_str("id")), kId)) record = n.value();
     }
     if (record == json::kNone) return failure("registry record ID does not exist\n");
     Buffer groups;
@@ -1415,15 +1404,14 @@ int credential_groups_command(const char* source,
     object.put('{');
     const i64 kGroups = field(base, record, lit_str("groups"));
     bool first = true;
-    for (i64 member = base.nodes[record].child; member != json::kNone;
-         member = base.nodes[member].next) {
-        if (member == kGroups) continue;
+    for (auto member : base.children(record)) {
+        if (member.value() == kGroups) continue;
         if (!first) object.put(',');
         first = false;
-        if (!base.write(base.nodes[member].key, object))
+        if (!base.write(base.nodes[member.index()].key, object))
             return failure("cannot encode credential\n");
         object.put(':');
-        if (!base.write(member, object)) return failure("cannot encode credential\n");
+        if (!base.write(member.value(), object)) return failure("cannot encode credential\n");
     }
     if (groups_path) {
         object.text(lit_str(",\"groups\":"));
@@ -1460,22 +1448,23 @@ int credential_window_command(const char* source,
         return failure("invalid Consumer registry snapshot\n");
     const i64 kRecords = field(base, 0, lit_str("credentials"));
     i64 record = json::kNone;
-    for (i64 n = base.nodes[kRecords].child; n != json::kNone; n = base.nodes[n].next)
-        if (field_equals(base, field(base, n, lit_str("id")), kId)) record = n;
+    for (auto n : base.children(kRecords))
+        if (field_equals(base, field(base, n.value(), lit_str("id")), kId)) record = n.value();
     if (record == json::kNone) return failure("registry record ID does not exist\n");
     Buffer replacement;
     json::Writer object{replacement.data, json::kMaxBytes};
     object.put('{');
     bool first = true;
-    for (i64 n = base.nodes[record].child; n != json::kNone; n = base.nodes[n].next) {
-        if (n == field(base, record, lit_str("notBefore")) ||
-            n == field(base, record, lit_str("expiresAt")))
+    for (auto n : base.children(record)) {
+        if (n.value() == field(base, record, lit_str("notBefore")) ||
+            n.value() == field(base, record, lit_str("expiresAt")))
             continue;
         if (!first) object.put(',');
         first = false;
-        if (!base.write(base.nodes[n].key, object)) return failure("cannot encode credential\n");
+        if (!base.write(base.nodes[n.index()].key, object))
+            return failure("cannot encode credential\n");
         object.put(':');
-        if (!base.write(n, object)) return failure("cannot encode credential\n");
+        if (!base.write(n.value(), object)) return failure("cannot encode credential\n");
     }
     object.text(lit_str(",\"notBefore\":"));
     object.text({start_text, strlen(start_text)});
@@ -1689,9 +1678,10 @@ int main(int argc, char** argv) {
             if (!provision_id_valid(consumer_id) || !provision_id_valid(credential_id))
                 return failure("invalid old or new credential ID\n");
             range_int<0> count;
-            for (i64 n = base.nodes[credentials].child; n != json::kNone; n = base.nodes[n].next) {
+            for (auto n : base.children(credentials)) {
                 ++count;
-                if (field_equals(base, field(base, n, lit_str("id")), consumer_id)) source = n;
+                if (field_equals(base, field(base, n.value(), lit_str("id")), consumer_id))
+                    source = n.value();
             }
             if (count >= 64) return failure("rotation exceeds credential capacity\n");
             if (source == json::kNone ||

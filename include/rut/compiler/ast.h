@@ -17,6 +17,7 @@
 #include "rut/compiler/diagnostic.h"
 #include "rut/compiler/integer_type.h"
 #include "rut/runtime/http_compress.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -877,9 +878,11 @@ struct AstFile {
           response_body_entries(other.response_body_entries),
           redirect_policies(other.redirect_policies),
           redirect_policy_body_pool(other.redirect_policy_body_pool) {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         rebase_from(other);
     }
@@ -898,9 +901,11 @@ struct AstFile {
         strict_local_response_body_pool = other.strict_local_response_body_pool;
         response_body_pool = other.response_body_pool;
         response_body_entries = other.response_body_entries;
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         redirect_policies = other.redirect_policies;
         redirect_policy_body_pool = other.redirect_policy_body_pool;
@@ -922,9 +927,11 @@ struct AstFile {
           response_body_entries(other.response_body_entries),
           redirect_policies(other.redirect_policies),
           redirect_policy_body_pool(other.redirect_policy_body_pool) {
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         rebase_from(other);
     }
@@ -942,9 +949,11 @@ struct AstFile {
         strict_local_response_body_pool = other.strict_local_response_body_pool;
         response_body_pool = other.response_body_pool;
         response_body_entries = other.response_body_entries;
-        for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-            pre_route_policy_ids[i] = other.pre_route_policy_ids[i];
-            unmatched_policy_ids[i] = other.unmatched_policy_ids[i];
+        for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+             i < kStrictLocalResponseMethodSlots;
+             ++i) {
+            pre_route_policy_ids[i.index()] = other.pre_route_policy_ids[i.index()];
+            unmatched_policy_ids[i.index()] = other.unmatched_policy_ids[i.index()];
         }
         redirect_policies = other.redirect_policies;
         redirect_policy_body_pool = other.redirect_policy_body_pool;
@@ -953,9 +962,10 @@ struct AstFile {
     }
 
     u16 add_response_policy(const ForwardResponsePolicySpec& policy) {
-        for (u32 i = 0; i < response_policies.len; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_policies.len; ++i) {
             range_int<0, kMaxResponsePolicies> id;
-            if (response_policy_spec_equal(response_policies[i], policy) && id.try_set(i))
+            if (response_policy_spec_equal(response_policies[i.index()], policy) &&
+                id.try_set(i.to<unsigned>()))
                 return (id + range_constant<1>()).to<u16>();
         }
         if (!response_policies.push(policy)) return 0;
@@ -966,9 +976,10 @@ struct AstFile {
 
     u16 add_failure_policy(const ForwardFailurePolicySpec& policy) {
         if (!forward_failure_policy_table_spec_valid(policy)) return 0;
-        for (i64 i = 0; i < range_int{failure_policies.len}.value(); i++) {
+        for (::safecpp::range_int<0> i; i < range_int{failure_policies.len}.value(); ++i) {
             range_int<0, kMaxForwardFailurePolicies> id;
-            if (forward_failure_policy_spec_equal(failure_policies[i], policy) && id.try_set(i))
+            if (forward_failure_policy_spec_equal(failure_policies[i.index()], policy) &&
+                id.try_set(i.value()))
                 return (id + range_constant<1>()).to<u16>();
         }
         if (!failure_policies.push(policy)) return 0;
@@ -1033,8 +1044,8 @@ struct AstFile {
         };
         // Reuse an identical previously decoded body so repeated literals share
         // one pool entry.
-        for (u32 i = 0; i < response_body_entries.len; i++) {
-            const ResponseBodyEntry& entry = response_body_entries[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < response_body_entries.len; ++i) {
+            const ResponseBodyEntry& entry = response_body_entries[i.index()];
             if (entry.len != len) continue;
             PoolOffset start;
             if (!start.try_set(entry.offset) || start + body_len > used.value()) return false;
@@ -1073,8 +1084,9 @@ private:
     u16 add_validated_strict_local_response_policy(const StrictLocalResponsePolicySpec& policy) {
         if (strict_local_response_policies.len >= kMaxStrictLocalResponsePolicies) return 0;
         range_int<0, __int128_t{kMaxStrictLocalResponsePolicyBytes} + 1> total;
-        for (u32 i = 0; i < strict_local_response_policies.len; i++) {
-            const auto& p = strict_local_response_policies[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < strict_local_response_policies.len;
+             ++i) {
+            const auto& p = strict_local_response_policies[i.index()];
             const Str fields[] = {p.reason, p.content_type, p.server, p.body};
             for (const Str field : fields) {
                 decltype(total) length;
@@ -1128,14 +1140,15 @@ public:
 
     u16 add_redirect_policy(const RedirectPolicySpec& policy) {
         if (!redirect_policy_spec_valid(policy)) return 0;
-        for (u32 i = 0; i < redirect_policies.len; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < redirect_policies.len; ++i) {
             range_int<0, kMaxRedirectPolicies> id;
-            if (redirect_policy_spec_equal(redirect_policies[i], policy) && id.try_set(i))
+            if (redirect_policy_spec_equal(redirect_policies[i.index()], policy) &&
+                id.try_set(i.to<unsigned>()))
                 return (id + range_constant<1>()).to<u16>();
         }
         range_int<0, __int128_t{kRedirectPolicyBytes} + 1> total;
-        for (u32 i = 0; i < redirect_policies.len; i++) {
-            const auto& p = redirect_policies[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < redirect_policies.len; ++i) {
+            const auto& p = redirect_policies[i.index()];
             const Str fields[] = {
                 p.reason, p.server, p.content_type, p.static_authority, p.target_path, p.body};
             for (const Str field : fields) {
@@ -1234,11 +1247,11 @@ private:
     void rebase_type_ref(const AstFile& other, AstTypeRef& type) {
         rebase_const_expr_ptr(other, &type.range_lo);
         rebase_const_expr_ptr(other, &type.range_hi);
-        for (u32 i = 0; i < type.tuple_elem_types.len; i++) {
-            rebase_type_ptr(other, type.tuple_elem_types[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type.tuple_elem_types.len; ++i) {
+            rebase_type_ptr(other, type.tuple_elem_types[i.index()]);
         }
-        for (u32 i = 0; i < type.type_args.len; i++) {
-            rebase_type_ptr(other, type.type_args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type.type_args.len; ++i) {
+            rebase_type_ptr(other, type.type_args[i.index()]);
         }
     }
 
@@ -1247,14 +1260,14 @@ private:
         rebase_expr_ptr(other, expr.lhs);
         rebase_expr_ptr(other, expr.rhs);
         rebase_type_ptr(other, expr.range_call_type);
-        for (u32 i = 0; i < expr.type_args.len; i++) {
-            rebase_type_ref(other, expr.type_args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.type_args.len; ++i) {
+            rebase_type_ref(other, expr.type_args[i.index()]);
         }
-        for (u32 i = 0; i < expr.field_inits.len; i++) {
-            rebase_expr_ptr(other, expr.field_inits[i].value);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.field_inits.len; ++i) {
+            rebase_expr_ptr(other, expr.field_inits[i.index()].value);
         }
-        for (u32 i = 0; i < expr.args.len; i++) {
-            rebase_expr_ptr(other, expr.args[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr.args.len; ++i) {
+            rebase_expr_ptr(other, expr.args[i.index()]);
         }
     }
 
@@ -1275,43 +1288,44 @@ private:
         rebase_stmt_ptr(other, stmt.ws_close_body);
         rebase_stmt_ptr(other, stmt.then_stmt);
         rebase_stmt_ptr(other, stmt.else_stmt);
-        for (u32 i = 0; i < stmt.block_stmts.len; i++) {
-            rebase_stmt_ptr(other, stmt.block_stmts[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < stmt.block_stmts.len; ++i) {
+            rebase_stmt_ptr(other, stmt.block_stmts[i.index()]);
         }
-        for (u32 i = 0; i < stmt.match_arms.len; i++) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < stmt.match_arms.len; ++i) {
             // Patterns live in expr_pool (bulk-rebased); relocate the pointer.
-            rebase_expr_ptr(other, stmt.match_arms[i].pattern);
-            rebase_expr_ptr(other, stmt.match_arms[i].guard);
-            rebase_stmt_ptr(other, stmt.match_arms[i].stmt);
+            rebase_expr_ptr(other, stmt.match_arms[i.index()].pattern);
+            rebase_expr_ptr(other, stmt.match_arms[i.index()].guard);
+            rebase_stmt_ptr(other, stmt.match_arms[i.index()].stmt);
         }
     }
 
     void rebase_func(const AstFile& other, AstFunctionDecl& func) {
         if (func.has_return_type) rebase_type_ref(other, func.return_type);
-        for (u32 i = 0; i < func.params.len; i++) {
-            rebase_type_ref(other, func.params[i].type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < func.params.len; ++i) {
+            rebase_type_ref(other, func.params[i.index()].type);
         }
         rebase_stmt_ptr(other, func.body);
     }
 
     void rebase_struct(const AstFile& other, AstStructDecl& decl) {
-        for (u32 i = 0; i < decl.fields.len; i++) {
-            rebase_type_ref(other, decl.fields[i].type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.fields.len; ++i) {
+            rebase_type_ref(other, decl.fields[i.index()].type);
         }
     }
 
     void rebase_variant(const AstFile& other, AstVariantDecl& decl) {
-        for (u32 i = 0; i < decl.cases.len; i++) {
-            if (decl.cases[i].has_payload) rebase_type_ref(other, decl.cases[i].payload_type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.cases.len; ++i) {
+            if (decl.cases[i.index()].has_payload)
+                rebase_type_ref(other, decl.cases[i.index()].payload_type);
         }
     }
 
     void rebase_protocol(const AstFile& other, AstProtocolDecl& decl) {
-        for (u32 i = 0; i < decl.methods.len; i++) {
-            auto& method = decl.methods[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.methods.len; ++i) {
+            auto& method = decl.methods[i.index()];
             if (method.has_return_type) rebase_type_ref(other, method.return_type);
-            for (u32 pi = 0; pi < method.params.len; pi++) {
-                rebase_type_ref(other, method.params[pi].type);
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> pi; pi < method.params.len; ++pi) {
+                rebase_type_ref(other, method.params[pi.index()].type);
             }
             rebase_stmt_ptr(other, method.default_body);
         }
@@ -1319,68 +1333,74 @@ private:
 
     void rebase_impl(const AstFile& other, AstImplDecl& decl) {
         rebase_type_ref(other, decl.target);
-        for (u32 i = 0; i < decl.associated_types.len; i++) {
-            rebase_type_ref(other, decl.associated_types[i].type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.associated_types.len; ++i) {
+            rebase_type_ref(other, decl.associated_types[i.index()].type);
         }
-        for (u32 i = 0; i < decl.methods.len; i++) {
-            rebase_func(other, decl.methods[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.methods.len; ++i) {
+            rebase_func(other, decl.methods[i.index()]);
         }
     }
 
     void rebase_type_alias(const AstFile& other, AstTypeAliasDecl& decl) {
         rebase_type_ref(other, decl.target);
-        for (u32 i = 0; i < decl.arms.len; i++) {
-            rebase_type_ref(other, decl.arms[i].type);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.arms.len; ++i) {
+            rebase_type_ref(other, decl.arms[i.index()].type);
         }
     }
 
     void rebase_chain(const AstFile& other, AstChainDecl& decl) {
-        for (u32 i = 0; i < decl.steps.len; i++) {
-            rebase_expr(other, decl.steps[i].call);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < decl.steps.len; ++i) {
+            rebase_expr(other, decl.steps[i.index()].call);
         }
     }
 
     void rebase_from(const AstFile& other) {
-        for (u32 i = 0; i < failure_policies.len; i++)
-            rebase_failure_policy(other, failure_policies[i]);
-        for (u32 i = 0; i < strict_local_response_policies.len; i++)
-            rebase_strict_local_response_policy(other, strict_local_response_policies[i]);
-        for (u32 i = 0; i < redirect_policies.len; i++)
-            rebase_redirect_policy(other, redirect_policies[i]);
-        for (u32 i = 0; i < type_pool.len; i++) rebase_type_ref(other, type_pool[i]);
-        for (u32 i = 0; i < expr_pool.len; i++) rebase_expr(other, expr_pool[i]);
-        for (u32 i = 0; i < stmt_pool.len; i++) rebase_stmt(other, stmt_pool[i]);
-        for (u32 i = 0; i < items.len; i++) {
-            switch (items[i].kind) {
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < failure_policies.len; ++i)
+            rebase_failure_policy(other, failure_policies[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < strict_local_response_policies.len;
+             ++i)
+            rebase_strict_local_response_policy(other, strict_local_response_policies[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < redirect_policies.len; ++i)
+            rebase_redirect_policy(other, redirect_policies[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < type_pool.len; ++i)
+            rebase_type_ref(other, type_pool[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expr_pool.len; ++i)
+            rebase_expr(other, expr_pool[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < stmt_pool.len; ++i)
+            rebase_stmt(other, stmt_pool[i.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < items.len; ++i) {
+            switch (items[i.index()].kind) {
                 case AstItemKind::Listen:
                 case AstItemKind::AccessLog:
                     break;
                 case AstItemKind::Func:
-                    rebase_func(other, items[i].func);
+                    rebase_func(other, items[i.index()].func);
                     break;
                 case AstItemKind::Struct:
-                    rebase_struct(other, items[i].struct_decl);
+                    rebase_struct(other, items[i.index()].struct_decl);
                     break;
                 case AstItemKind::Variant:
-                    rebase_variant(other, items[i].variant);
+                    rebase_variant(other, items[i.index()].variant);
                     break;
                 case AstItemKind::Protocol:
-                    rebase_protocol(other, items[i].protocol);
+                    rebase_protocol(other, items[i.index()].protocol);
                     break;
                 case AstItemKind::TypeAlias:
-                    rebase_type_alias(other, items[i].type_alias);
+                    rebase_type_alias(other, items[i.index()].type_alias);
                     break;
                 case AstItemKind::Impl:
-                    rebase_impl(other, items[i].impl_decl);
+                    rebase_impl(other, items[i.index()].impl_decl);
                     break;
                 case AstItemKind::Chain:
-                    rebase_chain(other, items[i].chain);
+                    rebase_chain(other, items[i.index()].chain);
                     break;
                 case AstItemKind::Route:
                     // Route statements live in stmt_pool (bulk-rebased above);
                     // only the pointers themselves need relocation here.
-                    for (u32 j = 0; j < items[i].route.statements.len; j++) {
-                        rebase_stmt_ptr(other, items[i].route.statements[j]);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+                         j < items[i.index()].route.statements.len;
+                         ++j) {
+                        rebase_stmt_ptr(other, items[i.index()].route.statements[j.index()]);
                     }
                     break;
                 case AstItemKind::ExactStrictLocalResponse:
@@ -1389,14 +1409,16 @@ private:
                     break;
                 case AstItemKind::Timer:
                     // Timer body statements are pooled like route statements.
-                    for (u32 j = 0; j < items[i].timer.statements.len; j++) {
-                        rebase_stmt_ptr(other, items[i].timer.statements[j]);
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+                         j < items[i.index()].timer.statements.len;
+                         ++j) {
+                        rebase_stmt_ptr(other, items[i.index()].timer.statements[j.index()]);
                     }
                     break;
                 case AstItemKind::State:
                     // The init expression is pooled (bulk-rebased above);
                     // only the pointer itself needs relocation.
-                    rebase_expr_ptr(other, items[i].state.init);
+                    rebase_expr_ptr(other, items[i.index()].state.init);
                     break;
                 default:
                     break;

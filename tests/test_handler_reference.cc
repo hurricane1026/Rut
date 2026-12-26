@@ -5,6 +5,7 @@
 #include "rut/compiler/mir_build.h"
 #include "rut/compiler/parser.h"
 #include "rut/compiler/verifier.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <stdio.h>
@@ -112,12 +113,12 @@ struct Fixture {
             peer.actions = actions;
             environment.model = &peer;
             environment.bindings = bindings;
-            for (u32 i = 0; i < automaton.node_count; ++i) {
-                const auto& node = automaton.nodes[i];
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < automaton.node_count; ++i) {
+                const auto& node = automaton.nodes[i.index()];
                 if (node.kind != VerifyHandlerNodeKind::Yield) continue;
                 if (environment.binding_count == 3) return false;
                 auto& binding = test::append_test_byte(bindings, environment.binding_count);
-                binding.block_index = i;
+                binding.block_index = i.to<unsigned>();
                 if (exchange) {
                     if (node.wait_arm_mask == kWaitEventArmUpstreamSend)
                         binding.submit_set = 1;

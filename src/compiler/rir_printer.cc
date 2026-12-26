@@ -4,6 +4,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/format_integer.h"
 #include "rut/runtime/route_method.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <unistd.h>
@@ -768,8 +769,8 @@ static void print_value_ref(PrintBuf& buf, ValueId vid) {
 
 static void print_quoted_str(PrintBuf& buf, Str s) {
     buf.put('"');
-    for (i64 i = 0; i < s.len.value(); i++) {
-        auto c = byte_value(s.ptr[i]);
+    for (::safecpp::range_int<0> i; i < s.len.value(); ++i) {
+        auto c = byte_value(s.ptr[i.index()]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -803,8 +804,8 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
 
 static void print_redirect_body(PrintBuf& buf, Str body) {
     buf.put_cstr("b\"");
-    for (i64 i = 0; i < body.len.value(); i++) {
-        const u8 c = byte_value(body.ptr[i]);
+    for (::safecpp::range_int<0> i; i < body.len.value(); ++i) {
+        const u8 c = byte_value(body.ptr[i.index()]);
         switch (c) {
             case '\\':
                 buf.put_cstr("\\\\");
@@ -1019,9 +1020,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::JsonOp:
             buf.put(' ');
             buf.put_i64(inst.imm.i32_val);
-            for (u32 i = 0; i < inst.operand_count; ++i) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
                 buf.put_cstr(", ");
-                print_value_ref(buf, inst.operand(i));
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::CtxLoadSlotScalar:
@@ -1111,33 +1112,33 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::HttpOriginListAllows:
         case Opcode::HttpTokenListAllows:
-            for (u32 i = 0; i < 3; ++i) {
-                buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(i));
+            for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+                buf.put_cstr(i.to<unsigned>() == 0 ? " " : ", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::StandardWebhookValid:
-            for (u32 i = 0; i < 5; ++i) {
-                buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(i));
+            for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+                buf.put_cstr(i.to<unsigned>() == 0 ? " " : ", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::SignedRequestValid:
-            for (u32 i = 0; i < 8; ++i) {
-                buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(i));
+            for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+                buf.put_cstr(i.to<unsigned>() == 0 ? " " : ", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::JwtClaimsValidWithLifetime:
-            for (u32 i = 0; i < 5; ++i) {
-                buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(i));
+            for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+                buf.put_cstr(i.to<unsigned>() == 0 ? " " : ", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::HmacSha256Matches:
-            for (u32 i = 0; i < 4; ++i) {
-                buf.put_cstr(i == 0 ? " " : ", ");
-                print_value_ref(buf, inst.operand(i));
+            for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+                buf.put_cstr(i.to<unsigned>() == 0 ? " " : ", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::BearerMatches:
@@ -1199,18 +1200,18 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::StrTransform:
             buf.put(' ');
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                if (i) buf.put_cstr(", ");
-                print_value_ref(buf, inst.operand(i));
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                if (i.to<unsigned>()) buf.put_cstr(", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             buf.put_cstr(", mode=");
             buf.put_u32(low32_bits(inst.imm.i32_val));
             break;
         case Opcode::StrInterpolate:
             buf.put_cstr(" [");
-            for (u32 i = 0; i < inst.operand_count; i++) {
-                if (i > 0) buf.put_cstr(", ");
-                print_value_ref(buf, inst.operand(i));
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                if (i.to<unsigned>() > 0) buf.put_cstr(", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             buf.put(']');
             break;
@@ -1236,12 +1237,12 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         case Opcode::Phi:
             buf.put(' ');
-            for (u32 i = 0; i < 2; ++i) {
-                if (i != 0) buf.put_cstr(", ");
+            for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+                if (i.to<unsigned>() != 0) buf.put_cstr(", ");
                 buf.put('[');
-                print_value_ref(buf, inst.operands[i]);
+                print_value_ref(buf, inst.operands[i.index()]);
                 buf.put_cstr(", bb");
-                buf.put_u32(inst.imm.block_targets[i].id);
+                buf.put_u32(inst.imm.block_targets[i.index()].id);
                 buf.put(']');
             }
             break;
@@ -1264,9 +1265,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             }
             if (inst.operand_count > 0) {
                 buf.put_cstr(" { ");
-                for (u32 i = 0; i < inst.operand_count; i++) {
-                    if (i > 0) buf.put_cstr(", ");
-                    print_value_ref(buf, inst.operand(i));
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                    if (i.to<unsigned>() > 0) buf.put_cstr(", ");
+                    print_value_ref(buf, inst.operand(i.to<unsigned>()));
                 }
                 buf.put_cstr(" }");
             }
@@ -1296,9 +1297,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::SetRemove:
         case Opcode::SetCount:
             buf.put(' ');
-            for (u32 i = 0; i < inst.operand_count; ++i) {
-                if (i != 0) buf.put_cstr(", ");
-                print_value_ref(buf, inst.operand(i));
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                if (i.to<unsigned>() != 0) buf.put_cstr(", ");
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             buf.put_cstr(", inst=");
             buf.put_i64(range_int{inst.imm.i32_val}.to<i64>());
@@ -1377,9 +1378,9 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         case Opcode::YieldHttpPost:
             buf.put(' ');
             print_quoted_str(buf, inst.imm.str_val);
-            for (u32 i = 0; i < inst.operand_count; i++) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
                 buf.put_cstr(", ");
-                print_value_ref(buf, inst.operand(i));
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
         case Opcode::YieldForward:
@@ -1395,10 +1396,11 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         }
         case Opcode::YieldHttpRace: {
-            for (i64 i = 0; i < range_int{inst.operand_count}.value(); i++) {
-                buf.put_cstr(i == 0 ? " " : ", ");
+            for (::safecpp::range_int<0> i; i < range_int{inst.operand_count}.value(); ++i) {
+                buf.put_cstr(i.value() == 0 ? " " : ", ");
                 decltype(inst.operand_count) operand_idx = 0;
-                if (range_int{i}.to(&operand_idx)) print_value_ref(buf, inst.operand(operand_idx));
+                if (range_int{i.value()}.to(&operand_idx))
+                    print_value_ref(buf, inst.operand(operand_idx));
             }
             range_int<0, kI64ExclusiveEnd> checked;
             if (checked.try_set(inst.imm.i64_val)) {
@@ -1424,10 +1426,11 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             break;
         }
         case Opcode::HttpFanout: {
-            for (i64 i = 0; i < range_int{inst.operand_count}.value(); i++) {
-                buf.put_cstr(i == 0 ? " " : ", ");
+            for (::safecpp::range_int<0> i; i < range_int{inst.operand_count}.value(); ++i) {
+                buf.put_cstr(i.value() == 0 ? " " : ", ");
                 decltype(inst.operand_count) operand_idx = 0;
-                if (range_int{i}.to(&operand_idx)) print_value_ref(buf, inst.operand(operand_idx));
+                if (range_int{i.value()}.to(&operand_idx))
+                    print_value_ref(buf, inst.operand(operand_idx));
             }
             buf.put_cstr(", arms ");
             buf.put_i64(inst.imm.i32_val);
@@ -1445,13 +1448,13 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
         default:
             // Fallback: print all operands comma-separated for opcodes
             // without specialized formatting (StructCreate, ArrayLen, etc.).
-            for (u32 i = 0; i < inst.operand_count; i++) {
-                if (i == 0) {
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+                if (i.to<unsigned>() == 0) {
                     buf.put(' ');
                 } else {
                     buf.put_cstr(", ");
                 }
-                print_value_ref(buf, inst.operand(i));
+                print_value_ref(buf, inst.operand(i.to<unsigned>()));
             }
             break;
     }
@@ -1468,8 +1471,8 @@ void print_block(PrintBuf& buf, const Block& block, const Function& fn) {
     buf.put(':');
     buf.newline();
 
-    for (u32 i = 0; i < block.inst_count; i++) {
-        print_instruction(buf, block.insts[i], fn);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+        print_instruction(buf, block.insts[i.index()], fn);
     }
 }
 
@@ -1551,8 +1554,8 @@ void print_function(PrintBuf& buf, const Function& fn) {
     buf.newline();
 
     // Blocks.
-    for (u32 i = 0; i < fn.block_count; i++) {
-        print_block(buf, fn.blocks[i], fn);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.block_count; ++i) {
+        print_block(buf, fn.blocks[i.index()], fn);
     }
     buf.flush();
 }
@@ -1617,8 +1620,8 @@ static const char* response_policy_date_name(ResponsePolicyDate date) {
 // section starts printing `server`. Mirror that safety contract here.
 static bool printable_response_policy_table(const Module& mod) {
     if (mod.response_policy_count > kMaxResponsePolicies) return false;
-    for (u32 i = 0; i < mod.response_policy_count; i++) {
-        if (!response_policy_spec_valid(mod.response_policies[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.response_policy_count; ++i) {
+        if (!response_policy_spec_valid(mod.response_policies[i.index()])) return false;
     }
     return true;
 }
@@ -1707,9 +1710,11 @@ static const char* unmatched_method_name(u32 slot) {
 
 static bool has_strict_local_response_metadata(const Module& mod) {
     if (mod.strict_local_response_policy_count != 0) return true;
-    for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-        if (mod.pre_route_policy_ids[slot] != 0) return true;
-        if (mod.unmatched_policy_ids[slot] != 0) return true;
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+         slot < kStrictLocalResponseMethodSlots;
+         ++slot) {
+        if (mod.pre_route_policy_ids[slot.index()] != 0) return true;
+        if (mod.unmatched_policy_ids[slot.index()] != 0) return true;
     }
     return exact_strict_local_response_inventory_present(
         mod.exact_strict_local_response_bindings, mod.exact_strict_local_response_binding_count);
@@ -1742,17 +1747,17 @@ static bool printable_strict_local_response_table(const Module& mod, bool intern
 // entry's scalar and string fields before any of its views are printed.
 static bool printable_failure_policy_table(const Module& mod) {
     if (mod.failure_policy_count > kMaxForwardFailurePolicies) return false;
-    for (u32 i = 0; i < mod.failure_policy_count; i++) {
-        if (!forward_failure_policy_table_spec_valid(mod.failure_policies[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.failure_policy_count; ++i) {
+        if (!forward_failure_policy_table_spec_valid(mod.failure_policies[i.index()])) return false;
     }
     return true;
 }
 
 static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_propagation) {
     const bool has_unmatched_metadata = has_strict_local_response_metadata(mod);
-    for (u32 i = 0; i < mod.func_count; i++) {
-        if (i > 0) buf.newline();
-        print_function(buf, mod.functions[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mod.func_count; ++i) {
+        if (i.to<unsigned>() > 0) buf.newline();
+        print_function(buf, mod.functions[i.index()]);
     }
     if (mod.response_policy_count != 0) {
         if (mod.func_count != 0) buf.newline();
@@ -1870,35 +1875,43 @@ static void print_module_impl(PrintBuf& buf, const Module& mod, bool internal_pr
                 buf.newline();
             }
             bool has_pre_route = false;
-            for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++)
-                has_pre_route |= mod.pre_route_policy_ids[slot] != 0;
+            for (::safecpp::range_int<1, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+                 slot < kStrictLocalResponseMethodSlots;
+                 ++slot)
+                has_pre_route |= mod.pre_route_policy_ids[slot.index()] != 0;
             if (has_pre_route) {
                 buf.put_cstr("pre_route:");
                 buf.newline();
-                for (u32 slot = 1; slot < kStrictLocalResponseMethodSlots; slot++) {
-                    if (mod.pre_route_policy_ids[slot] == 0) continue;
+                for (::safecpp::range_int<1, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+                     slot < kStrictLocalResponseMethodSlots;
+                     ++slot) {
+                    if (mod.pre_route_policy_ids[slot.index()] == 0) continue;
                     buf.put_cstr("  ");
-                    buf.put_cstr(unmatched_method_name(slot));
+                    buf.put_cstr(unmatched_method_name(slot.to<unsigned>()));
                     buf.put_cstr(" -> local_response#");
-                    buf.put_u32(mod.pre_route_policy_ids[slot]);
+                    buf.put_u32(mod.pre_route_policy_ids[slot.index()]);
                     buf.newline();
                 }
             }
             buf.put_cstr("unmatched:");
             buf.newline();
-            for (u32 slot = 0; slot < kStrictLocalResponseMethodSlots; slot++) {
-                if (mod.unmatched_policy_ids[slot] == 0) continue;
+            for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> slot;
+                 slot < kStrictLocalResponseMethodSlots;
+                 ++slot) {
+                if (mod.unmatched_policy_ids[slot.index()] == 0) continue;
                 buf.put_cstr("  ");
-                buf.put_cstr(unmatched_method_name(slot));
+                buf.put_cstr(unmatched_method_name(slot.to<unsigned>()));
                 buf.put_cstr(" -> local_response#");
-                buf.put_u32(mod.unmatched_policy_ids[slot]);
+                buf.put_u32(mod.unmatched_policy_ids[slot.index()]);
                 buf.newline();
             }
             if (mod.exact_strict_local_response_binding_count != 0) {
                 buf.put_cstr("exact:");
                 buf.newline();
-                for (u32 i = 0; i < mod.exact_strict_local_response_binding_count; i++) {
-                    const auto& binding = mod.exact_strict_local_response_bindings[i];
+                for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+                     i < mod.exact_strict_local_response_binding_count;
+                     ++i) {
+                    const auto& binding = mod.exact_strict_local_response_bindings[i.index()];
                     buf.put_cstr("  ");
                     buf.put_cstr(unmatched_method_name(binding.method));
                     buf.put_cstr(" ");

@@ -4,6 +4,7 @@
 #include "rut/runtime/http_call.h"
 #include "rut/runtime/jwt_sign_config.h"
 #include "rut/runtime/net_client.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 namespace rut::rir {
@@ -29,10 +30,10 @@ inline bool is_http_call(const Instruction& inst) {
 }
 [[nodiscard]] inline bool function_uses_http_race(const Function& fn) {
     if (!fn.blocks) return false;
-    for (i64 b = 0; b < range_int{fn.block_count}.value(); ++b) {
-        if (!fn.blocks[b].insts) continue;
-        for (i64 i = 0; i < range_int{fn.blocks[b].inst_count}.value(); ++i)
-            if (is_http_race(fn.blocks[b].insts[i])) return true;
+    for (::safecpp::range_int<0> b; b < range_int{fn.block_count}.value(); ++b) {
+        if (!fn.blocks[b.index()].insts) continue;
+        for (::safecpp::range_int<0> i; i < range_int{fn.blocks[b.index()].inst_count}.value(); ++i)
+            if (is_http_race(fn.blocks[b.index()].insts[i.index()])) return true;
     }
     return false;
 }
@@ -57,19 +58,21 @@ inline bool net_call_profile_valid(const Function& fn, const Instruction& inst) 
                type->inner->inner || type->inner->struct_def)
         return false;
     const Instruction* definitions[3]{};
-    for (u32 i = 0; i < inst.operand_count; ++i) {
-        const auto id = inst.operand(i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < inst.operand_count; ++i) {
+        const auto id = inst.operand(i.to<unsigned>());
         if (id == kNoValue || id.id >= fn.value_count) return false;
         const auto& value = fn.values[id.id];
         const auto wanted =
-            (open && i == 0) || (op == json::Op::NetSend && i == 1) ? TypeKind::Str : TypeKind::I32;
+            (open && i.to<unsigned>() == 0) || (op == json::Op::NetSend && i.to<unsigned>() == 1)
+                ? TypeKind::Str
+                : TypeKind::I32;
         if (!value.type || value.type->kind != wanted || value.type->inner ||
             value.type->struct_def || value.def_block.id >= fn.block_count ||
             !fn.blocks[value.def_block.id].insts ||
             value.def_inst >= fn.blocks[value.def_block.id].inst_count)
             return false;
-        definitions[i] = &fn.blocks[value.def_block.id].insts[value.def_inst];
-        if (definitions[i]->result != id) return false;
+        definitions[i.index()] = &fn.blocks[value.def_block.id].insts[value.def_inst];
+        if (definitions[i.index()]->result != id) return false;
     }
     if (open) {
         NetEndpoint endpoint;
@@ -87,10 +90,10 @@ inline bool net_call_profile_valid(const Function& fn, const Instruction& inst) 
 }
 inline bool function_uses_http_call(const Function& fn) {
     if (!fn.blocks) return false;
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        if (!fn.blocks[b].insts) continue;
-        for (u32 i = 0; i < fn.blocks[b].inst_count; ++i)
-            if (is_http_call(fn.blocks[b].insts[i])) return true;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b) {
+        if (!fn.blocks[b.index()].insts) continue;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn.blocks[b.index()].inst_count; ++i)
+            if (is_http_call(fn.blocks[b.index()].insts[i.index()])) return true;
     }
     return false;
 }
@@ -100,11 +103,11 @@ inline bool http_call_profile_valid(const Function& fn) {
         function_uses_password(fn) || !fn.values || fn.value_count > 1048576)
         return false;
     range_int<0, 18> calls;
-    for (u32 b = 0; b < fn.block_count; ++b) {
-        const auto& block = fn.blocks[b];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> b; b < fn.block_count; ++b) {
+        const auto& block = fn.blocks[b.index()];
         if (!block.insts && block.inst_count) return false;
-        for (u32 i = 0; i < block.inst_count; ++i) {
-            const auto& inst = block.insts[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < block.inst_count; ++i) {
+            const auto& inst = block.insts[i.index()];
             // Slot zero belongs exclusively to the callout continuation frame.
             // Forged RIR must not combine it with the explicit-wait ABI.
             if (inst.is_yield() || inst.op == Opcode::CtxStoreSlotI32 ||
@@ -119,8 +122,8 @@ inline bool http_call_profile_valid(const Function& fn) {
             if (is_http_fanout(inst)) {
                 range_int<2, HttpCallWorker::kMaxBatchArms + 1> arms;
                 if (!arms.try_set(inst.imm.i32_val)) return false;
-                const auto next_calls = calls.value() + arms.value();
-                if (next_calls > 16 || !calls.try_set(next_calls)) return false;
+                const auto next_calls = calls + arms;
+                if (next_calls > 16 || !calls.try_set(next_calls.value())) return false;
                 if (range_int{inst.operand_count}.value() != arms.scaled_by<3>().value() ||
                     inst.result == kNoValue || inst.result.id >= fn.value_count)
                     return false;
@@ -128,32 +131,33 @@ inline bool http_call_profile_valid(const Function& fn) {
                 if (!result || result->kind != TypeKind::Struct || !result->struct_def ||
                     range_int{result->struct_def->field_count}.value() != arms.value())
                     return false;
-                for (i64 k = 0; k < arms.value(); ++k) {
-                    const auto* fty = result->struct_def->fields()[k].type;
+                for (::safecpp::range_int<0> k; k < arms.value(); ++k) {
+                    const auto* fty = result->struct_def->fields()[k.index()].type;
                     if (!fty || fty->kind != TypeKind::Optional || !fty->inner || fty->struct_def ||
                         fty->inner->kind != TypeKind::Str || fty->inner->inner ||
                         fty->inner->struct_def)
                         return false;
                     const Instruction* arm_args[3]{};
-                    for (i64 a = 0; a < 3; ++a) {
+                    for (const auto a : ::safecpp::checked_index_range<3>::constant<3>()) {
                         range_int<0, HttpCallWorker::kMaxBatchArms> arm_idx;
                         range_int<0, 3> arg_idx;
-                        if (!arm_idx.try_set(k) || !arg_idx.try_set(a)) return false;
+                        if (!arm_idx.try_set(k.value()) || !arg_idx.try_set(a.value()))
+                            return false;
                         const auto operand_index = arm_idx.scaled_by<3>() + arg_idx;
                         const auto id =
                             inst.operand(operand_index.to<decltype(inst.operand_count)>());
                         if (id == kNoValue || id.id >= fn.value_count) return false;
                         const auto& value = fn.values[id.id];
                         if (!value.type ||
-                            value.type->kind != (a == 2 ? TypeKind::I32 : TypeKind::Str) ||
+                            value.type->kind != (a.value() == 2 ? TypeKind::I32 : TypeKind::Str) ||
                             value.type->inner || value.type->struct_def)
                             return false;
                         if (value.def_block.id >= fn.block_count ||
                             !fn.blocks[value.def_block.id].insts ||
                             value.def_inst >= fn.blocks[value.def_block.id].inst_count)
                             return false;
-                        arm_args[a] = &fn.blocks[value.def_block.id].insts[value.def_inst];
-                        if (arm_args[a]->result != id) return false;
+                        arm_args[a.index()] = &fn.blocks[value.def_block.id].insts[value.def_inst];
+                        if (arm_args[a.index()]->result != id) return false;
                     }
                     if (arm_args[0]->op != Opcode::ConstStr ||
                         arm_args[2]->op != Opcode::ConstI32 || arm_args[2]->imm.i32_val < 1 ||
@@ -173,18 +177,19 @@ inline bool http_call_profile_valid(const Function& fn) {
                 result->inner->inner || result->inner->struct_def)
                 return false;
             const Instruction* args[3]{};
-            for (u32 a = 0; a < 3; ++a) {
-                const auto id = inst.operand(a);
+            for (const auto a : ::safecpp::checked_index_range<3>::constant<3>()) {
+                const auto id = inst.operand(a.to<unsigned>());
                 if (id == kNoValue || id.id >= fn.value_count) return false;
                 const auto& value = fn.values[id.id];
-                if (!value.type || value.type->kind != (a == 2 ? TypeKind::I32 : TypeKind::Str) ||
+                if (!value.type ||
+                    value.type->kind != (a.to<unsigned>() == 2 ? TypeKind::I32 : TypeKind::Str) ||
                     value.type->inner || value.type->struct_def)
                     return false;
                 if (value.def_block.id >= fn.block_count || !fn.blocks[value.def_block.id].insts ||
                     value.def_inst >= fn.blocks[value.def_block.id].inst_count)
                     return false;
-                args[a] = &fn.blocks[value.def_block.id].insts[value.def_inst];
-                if (args[a]->result != id) return false;
+                args[a.index()] = &fn.blocks[value.def_block.id].insts[value.def_inst];
+                if (args[a.index()]->result != id) return false;
             }
             if (args[0]->op != Opcode::ConstStr || args[2]->op != Opcode::ConstI32 ||
                 args[2]->imm.i32_val < 1 || args[2]->imm.i32_val > 60000)

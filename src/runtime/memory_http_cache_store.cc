@@ -1,5 +1,6 @@
 #include "rut/runtime/memory_http_cache_store.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 
 namespace rut {
@@ -17,8 +18,8 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     constexpr auto kBucketWidth = range_int<kWays, __int128_t{kWays} + 1>::constant<kWays>();
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
-    for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& item = entry(i);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kStart); i < kEnd; ++i) {
+        const auto& item = entry(i.to<decltype(Token::slot)>());
         if (item.ready && matches(item, key)) {
             record = {View::borrowed(item.response, item.response_len),
                       item.stored_us,
@@ -44,14 +45,14 @@ bool MemoryHttpCacheStore::find(KeyView key, Record& record) const {
     const u32 kStart = start.to<u32>();
     const u32 kEnd = (start + kBucketWidth).to<u32>();
     u32 victim = kStart;
-    for (u32 i = kStart; i < kEnd; ++i) {
-        const auto& item = entry(i);
+    for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(kStart); i < kEnd; ++i) {
+        const auto& item = entry(i.to<decltype(Token::slot)>());
         if (item.ready && matches(item, key)) {
-            victim = i;
+            victim = i.to<decltype(Token::slot)>();
             break;
         }
         if ((!item.ready && !item.pending) || item.generation < entry(victim).generation)
-            victim = i;
+            victim = i.to<decltype(Token::slot)>();
     }
     auto& entry = this->entry(victim);
     entry.ready = entry.ready && matches(entry, key);

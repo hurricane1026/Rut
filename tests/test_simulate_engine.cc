@@ -13,6 +13,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/sim/simulate_engine.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_buffer.h"
 
@@ -83,7 +84,7 @@ static bool init_engine(const Manifest& manifest, ModuleContext& ctx, Engine& en
 static Str arena_copy(MmapArena& arena, const char* src, u32 len) {
     char* mem = arena.alloc_array<char>((range_int{len} + range_constant<1>()).value());
     if (!mem) RUT_TRAP("Simulator test arena allocation failed");
-    for (u32 i = 0; i < len; i++) mem[i] = src[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i) mem[i.index()] = src[i.index()];
     mem[len] = '\0';
     return {mem, len};
 }
@@ -274,8 +275,8 @@ static bool write_capture_file(i32 fd,
     capture_file_header_init(&hdr);
     hdr.entry_count = declared_count;
     if (write(fd, &hdr, sizeof(hdr)) != static_cast<ssize_t>(sizeof(hdr))) return false;
-    for (u32 i = 0; i < entry_count; i++) {
-        if (capture_write_entry(fd, entries[i]) != 0) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < entry_count; ++i) {
+        if (capture_write_entry(fd, entries[i.index()]) != 0) return false;
     }
     if (partial_entry && partial_len > 0) {
         if (partial_len > sizeof(CaptureEntry)) return false;
@@ -369,16 +370,16 @@ TEST(simulate_engine, host_scopes_precede_path_match_and_fall_back_to_global) {
     Engine engine;
     REQUIRE(engine.init(rir.module, nullptr, 0));
     u32 scoped_routes = 0;
-    for (u32 i = 0; i < engine.route_count; i++) {
-        if (engine.routes[i].host_len == 0) continue;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < engine.route_count; ++i) {
+        if (engine.routes[i.index()].host_len == 0) continue;
         test::add_test_count(scoped_routes);
-        CHECK(engine.routes[i].host != rir.module.functions[i].route_host.ptr);
+        CHECK(engine.routes[i.index()].host != rir.module.functions[i.index()].route_host.ptr);
     }
     CHECK_EQ(scoped_routes, 7u);
 
     RouteConfig production_config{};
-    for (u32 i = 0; i < engine.route_count; i++) {
-        const auto& route = engine.routes[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < engine.route_count; ++i) {
+        const auto& route = engine.routes[i.index()];
         REQUIRE(production_config.add_jit_handler(route.pattern,
                                                   route.method,
                                                   route.fn,
@@ -484,7 +485,8 @@ TEST(simulate_engine, routes_using_uncaptured_transport_metadata_are_unsupported
     Engine engine;
     REQUIRE(engine.init(rir.module, nullptr, 0));
     REQUIRE_EQ(engine.route_count, 6u);
-    for (u32 i = 0; i < 4; i++) CHECK(engine.routes[i].needs_uncaptured_transport_metadata);
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        CHECK(engine.routes[i.index()].needs_uncaptured_transport_metadata);
     CHECK_FALSE(engine.routes[4].needs_uncaptured_transport_metadata);
     CHECK_FALSE(engine.routes[5].needs_uncaptured_transport_metadata);
 
@@ -801,25 +803,25 @@ TEST(simulate_engine, maximum_bounded_yields_complete) {
 
     constexpr u32 kYieldCount = rir::Function::kMaxResumeBlocks - 1;
     rir::BlockId resume_blocks[rir::Function::kMaxResumeBlocks]{};
-    for (u32 i = 0; i <= kYieldCount; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kYieldCount} + 2> i; i <= kYieldCount; ++i) {
         auto block_res = b.create_block(fn, {"step", 4});
         REQUIRE(block_res);
-        resume_blocks[i] = block_res.value();
+        resume_blocks[i.index()] = block_res.value();
     }
 
     u32 payloads[kYieldCount]{};
     u8 kinds[kYieldCount]{};
-    for (u32 i = 0; i < kYieldCount; ++i) {
-        payloads[i] = 1;
-        kinds[i] = static_cast<u8>(jit::YieldKind::Timer);
+    for (::safecpp::range_int<0, __int128_t{kYieldCount} + 1> i; i < kYieldCount; ++i) {
+        payloads[i.index()] = 1;
+        kinds[i.index()] = std::to_underlying(jit::YieldKind::Timer);
     }
     REQUIRE(b.set_yield_payload(fn, payloads, kYieldCount, kinds));
     REQUIRE(b.set_explicit_resume_blocks(fn, resume_blocks, kYieldCount + 1));
 
-    for (u32 i = 0; i < kYieldCount; ++i) {
-        b.set_insert_point(fn, resume_blocks[i]);
+    for (::safecpp::range_int<0, __int128_t{kYieldCount} + 1> i; i < kYieldCount; ++i) {
+        b.set_insert_point(fn, resume_blocks[i.index()]);
         u16 state = 0;
-        REQUIRE(!add_overflow(i, 1, &state));
+        REQUIRE(!add_overflow(i.to<unsigned>(), 1, &state));
         REQUIRE(b.emit_yield_event(std::to_underlying(jit::YieldKind::Timer), 1, state));
     }
     b.set_insert_point(fn, resume_blocks[kYieldCount]);
@@ -1729,7 +1731,8 @@ TEST(simulate_engine, engine_init_accepts_codegen_truncated_handler_symbol_names
     REQUIRE(build_module_from_manifest(manifest, ctx));
 
     char long_name[248];
-    for (u32 i = 0; i < 247; i++) long_name[i] = 'a';
+    for (const auto i : ::safecpp::checked_index_range<247>::constant<247>())
+        long_name[i.index()] = 'a';
     long_name[247] = '\0';
     ctx.module.functions[0].name = arena_copy(ctx.arena, long_name, 247);
 
@@ -1757,7 +1760,7 @@ TEST(simulate_engine, engine_init_rejects_overlong_compiled_route_patterns) {
 
     char pattern[129];
     pattern[0] = '/';
-    for (u32 i = 1; i < 128; i++) pattern[i] = 'p';
+    for (::safecpp::range_int<1, 129> i; i < 128; ++i) pattern[i.index()] = 'p';
     pattern[128] = '\0';
     ctx.module.functions[0].route_pattern = arena_copy(ctx.arena, pattern, 128);
 
@@ -2104,7 +2107,8 @@ TEST(simulate_engine, read_all_fd_drains_bytes_beyond_output_buffer) {
     REQUIRE(pipe(pipefd) == 0);
 
     char payload[512];
-    for (u32 i = 0; i < sizeof(payload); i++) payload[i] = 'a';
+    for (::safecpp::range_int<0, __int128_t{sizeof(payload)} + 1> i; i < sizeof(payload); ++i)
+        payload[i.index()] = 'a';
     REQUIRE(write(pipefd[1], payload, sizeof(payload)) == static_cast<ssize_t>(sizeof(payload)));
     close(pipefd[1]);
 

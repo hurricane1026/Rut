@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/hash.h"
+#include "safecpp/checked_index_range.h"
 
 #include <openssl/crypto.h>
 #include <stddef.h>
@@ -40,8 +41,11 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
     u32 length = 0;
     bool ok = hash_digest_parts(HashAlgorithm::Sha256, kParts, 2, password, true, u, 32, length);
     if (ok) {
-        for (i64 j = 0; j < 32; ++j) result[j] = u[j];
-        for (u32 i = 1; i < kPasswordIterations; ++i) {
+        for (const auto j : ::safecpp::checked_index_range<32>::constant<32>())
+            result[j.index()] = u[j.index()];
+        for (::safecpp::range_int<1, __int128_t{kPasswordIterations} + 1> i;
+             i < kPasswordIterations;
+             ++i) {
             // hash_digest stages its result before writing output, allowing the
             // previous U value to be consumed before replacement.
             if (!hash_digest(HashAlgorithm::Sha256,
@@ -54,7 +58,8 @@ bool derive(Str password, Str salt, u8 (&result)[32]) {
                 ok = false;
                 break;
             }
-            for (i64 j = 0; j < 32; ++j) result[j] ^= u[j];
+            for (const auto j : ::safecpp::checked_index_range<32>::constant<32>())
+                result[j.index()] ^= u[j.index()];
         }
     }
     OPENSSL_cleanse(u, sizeof(u));
@@ -117,10 +122,12 @@ bool password_hash(Str password, Str salt, char* output, u32 capacity, u32& outp
                          record + kPrefixBytes.index()) &&
                      hex(key, 32, record + (kPrefixBytes + range_int<33, 34>{}).index());
     if (kOk) {
-        for (i64 i = 0; i < kPrefix.len.value(); ++i) record[i] = kPrefix.ptr[i];
+        for (::safecpp::range_int<0> i; i < kPrefix.len.value(); ++i)
+            record[i.index()] = kPrefix.ptr[i.index()];
         record[(kPrefixBytes + range_int<32, 33>{}).index()] = '$';
         constexpr i64 kRecordBytes = range_constant<kPasswordRecordBytes>().value();
-        for (i64 i = 0; i < kRecordBytes; ++i) output[i] = record[i];
+        for (::safecpp::range_int<0, __int128_t{kRecordBytes} + 1> i; i < kRecordBytes; ++i)
+            output[i.index()] = record[i.index()];
         output_len = kPasswordRecordBytes;
     }
     OPENSSL_cleanse(key, sizeof(key));

@@ -8,6 +8,7 @@
 #include "rut/runtime/response_body_chain.h"
 #include "rut/runtime/slab_pool.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 using namespace rut;
@@ -180,7 +181,7 @@ struct TotalOverflowBackend {
 TEST(arena, total_overflow_releases_block_without_publication) {
     Arena<TotalOverflowBackend> arena;
     REQUIRE(arena.init().has_value());
-    for (u32 i = 1; i < 127; ++i) {
+    for (::safecpp::range_int<1, 128> i; i < 127; ++i) {
         REQUIRE(arena.current->used.try_set(arena.current->capacity()));
         REQUIRE(arena.alloc(8) != nullptr);
     }
@@ -506,8 +507,8 @@ TEST(arena, alignment_8byte) {
 TEST(arena, alignment_various_sizes) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
-    for (u64 sz = 1; sz <= 64; sz++) {
-        void* p = a.alloc(sz);
+    for (::safecpp::range_int<1, 66> sz; sz <= 64; ++sz) {
+        void* p = a.alloc(sz.to_u64());
         CHECK_EQ(reinterpret_cast<u64>(p) % 8, 0u);
     }
     a.destroy();
@@ -587,7 +588,8 @@ TEST(arena, large_alloc_gets_own_block) {
 TEST(arena, many_blocks) {
     MmapArena a;
     REQUIRE(a.init(256).has_value());
-    for (int i = 0; i < 100; i++) CHECK(a.alloc(200) != nullptr);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<100>::constant<100>())
+        CHECK(a.alloc(200) != nullptr);
     int blocks = 0;
     for (MmapArena::Block* b = a.current; b; b = b->prev) test::add_test_count(blocks);
     CHECK_GT(blocks, 1);
@@ -641,7 +643,8 @@ TEST(arena, reset_frees_extra_blocks) {
     MmapArena a;
     REQUIRE(a.init(256).has_value());
     u64 initial = a.space_allocated();
-    for (int i = 0; i < 10; i++) a.alloc(4000);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        a.alloc(4000);
     CHECK_GT(a.space_allocated(), initial);
     a.reset();
     CHECK_EQ(a.space_allocated(), initial);
@@ -654,7 +657,7 @@ TEST(arena, reset_total_allocated_tracking) {
     REQUIRE(a.init(256).has_value());
     u64 initial = a.space_allocated();
     // Create 3 extra blocks
-    for (int i = 0; i < 3; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         a.alloc(a.current->capacity());
         a.alloc(64);
     }
@@ -668,8 +671,9 @@ TEST(arena, reset_total_allocated_tracking) {
 TEST(arena, reset_then_alloc_10_cycles) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
-    for (int cycle = 0; cycle < 10; cycle++) {
-        for (int i = 0; i < 20; i++) CHECK(a.alloc(100) != nullptr);
+    for ([[maybe_unused]] const auto cycle : ::safecpp::checked_index_range<10>::constant<10>()) {
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<20>::constant<20>())
+            CHECK(a.alloc(100) != nullptr);
         a.reset();
         CHECK_EQ(a.space_used(), 0u);
     }
@@ -718,8 +722,10 @@ TEST(arena, alloc_t_large_struct) {
     auto* l = a.alloc_t<Large>();
     CHECK(l != nullptr);
     // Write pattern and verify
-    for (int i = 0; i < 512; i++) l->data[i] = static_cast<u8>(i & 0xFF);
-    for (int i = 0; i < 512; i++) CHECK_EQ(l->data[i], static_cast<u8>(i & 0xFF));
+    for (::safecpp::range_int<0, 513> i; i < 512; ++i)
+        l->data[i.index()] = ::rut::test::checked_test_integer<u8>(i.to<int>() & 0xFF);
+    for (::safecpp::range_int<0, 513> i; i < 512; ++i)
+        CHECK_EQ(l->data[i.index()], ::rut::test::checked_test_integer<u8>(i.to<int>() & 0xFF));
     a.destroy();
 }
 
@@ -740,7 +746,8 @@ TEST(arena, alloc_array_int) {
     REQUIRE(a.init(4096).has_value());
     auto* arr = a.alloc_array<i32>(10);
     CHECK(arr != nullptr);
-    for (int i = 0; i < 10; i++) CHECK_EQ(arr[i], 0);
+    for (const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+        CHECK_EQ(arr[i.index()], 0);
     for (auto i : checked_index_range<10>::constant<10>())
         arr[i.index()] = i.scaled_by<10>().to<std::remove_reference_t<decltype(*arr)>>();
     for (auto i : checked_index_range<10>::constant<10>())
@@ -753,9 +760,9 @@ TEST(arena, alloc_array_struct) {
     REQUIRE(a.init(4096).has_value());
     auto* arr = a.alloc_array<Point>(5);
     CHECK(arr != nullptr);
-    for (int i = 0; i < 5; i++) {
-        CHECK_EQ(arr[i].x, 0);
-        CHECK_EQ(arr[i].y, 0);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        CHECK_EQ(arr[i.index()].x, 0);
+        CHECK_EQ(arr[i.index()].y, 0);
     }
     a.destroy();
 }
@@ -775,7 +782,8 @@ TEST(arena, alloc_array_zero_count) {
 TEST(arena, destroy_frees_all) {
     MmapArena a;
     REQUIRE(a.init(256).has_value());
-    for (int i = 0; i < 20; i++) a.alloc(200);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<20>::constant<20>())
+        a.alloc(200);
     a.destroy();
     CHECK(a.current == nullptr);
     CHECK_EQ(a.space_allocated(), 0);
@@ -885,7 +893,8 @@ TEST(arena, space_used_zero_after_reset) {
 TEST(arena, stress_10k_small_allocs) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
-    for (int i = 0; i < 10000; i++) CHECK(a.alloc(8) != nullptr);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10000>::constant<10000>())
+        CHECK(a.alloc(8) != nullptr);
     CHECK_EQ(a.space_used(), 80000u);
     a.destroy();
 }
@@ -893,10 +902,10 @@ TEST(arena, stress_10k_small_allocs) {
 TEST(arena, stress_mixed_sizes) {
     MmapArena a;
     REQUIRE(a.init(1024).has_value());
-    for (int i = 0; i < 1000; i++) {
-        const auto sz =
-            (bounded_remainder<7>(test::checked_test_integer<u64>(i)) + range_constant<1>())
-                .scaled_by<8>();  // 8,16,24,32,40,48,56
+    for (const auto i : ::safecpp::checked_index_range<1000>::constant<1000>()) {
+        const auto sz = (bounded_remainder<7>(test::checked_test_integer<u64>(i.to<int>())) +
+                         range_constant<1>())
+                            .scaled_by<8>();  // 8,16,24,32,40,48,56
         CHECK(a.alloc(sz) != nullptr);
     }
     a.destroy();
@@ -905,7 +914,8 @@ TEST(arena, stress_mixed_sizes) {
 TEST(arena, stress_alloc_reset_1000_cycles) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
-    for (int cycle = 0; cycle < 1000; cycle++) {
+    for ([[maybe_unused]] const auto cycle :
+         ::safecpp::checked_index_range<1000>::constant<1000>()) {
         a.alloc(128);
         a.alloc(256);
         a.alloc(64);
@@ -919,7 +929,8 @@ TEST(arena, stress_large_allocs_across_blocks) {
     MmapArena a;
     REQUIRE(a.init(256).has_value());
     // Each alloc forces a new block
-    for (int i = 0; i < 50; i++) CHECK(a.alloc(4000) != nullptr);
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<50>::constant<50>())
+        CHECK(a.alloc(4000) != nullptr);
     int blocks = 0;
     for (MmapArena::Block* b = a.current; b; b = b->prev) test::add_test_count(blocks);
     CHECK_GE(blocks, 50);
@@ -930,8 +941,9 @@ TEST(arena, stress_reset_preserves_first_block_across_cycles) {
     MmapArena a;
     REQUIRE(a.init(4096).has_value());
     MmapArena::Block* first = a.current;
-    for (int cycle = 0; cycle < 100; cycle++) {
-        for (int i = 0; i < 10; i++) a.alloc(100);
+    for ([[maybe_unused]] const auto cycle : ::safecpp::checked_index_range<100>::constant<100>()) {
+        for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<10>::constant<10>())
+            a.alloc(100);
         a.reset();
         CHECK_EQ(a.current, first);
     }
@@ -947,8 +959,10 @@ TEST(arena, data_integrity_after_alloc) {
     REQUIRE(a.init(4096).has_value());
     auto* buf = static_cast<u8*>(a.alloc(256));
     REQUIRE(buf != nullptr);
-    for (int i = 0; i < 256; i++) buf[i] = static_cast<u8>(i);
-    for (int i = 0; i < 256; i++) CHECK_EQ(buf[i], static_cast<u8>(i));
+    for (const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+        buf[i.index()] = ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
+    for (const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+        CHECK_EQ(buf[i.index()], ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>());
     a.destroy();
 }
 
@@ -958,14 +972,16 @@ TEST(arena, data_integrity_across_blocks) {
     // Fill first block, force second
     u64 cap = a.current->capacity();
     auto* buf1 = static_cast<u8*>(a.alloc(cap));
-    for (u64 i = 0; i < cap; i++) buf1[i] = static_cast<u8>(i & 0xFF);
+    for (::safecpp::range_int<0> i; i < cap; ++i)
+        buf1[i.index()] = ::rut::test::checked_test_integer<u8>(i.to_u64() & 0xFF);
 
     auto* buf2 = static_cast<u8*>(a.alloc(128));
     for (auto i : checked_index_range<128>::constant<128>())
         buf2[i.index()] = (i + range_constant<100>()).to<u8>();
 
     // Verify first block data still intact
-    for (u64 i = 0; i < cap; i++) CHECK_EQ(buf1[i], static_cast<u8>(i & 0xFF));
+    for (::safecpp::range_int<0> i; i < cap; ++i)
+        CHECK_EQ(buf1[i.index()], ::rut::test::checked_test_integer<u8>(i.to_u64() & 0xFF));
     // Verify second block
     for (auto i : checked_index_range<128>::constant<128>())
         CHECK_EQ(buf2[i.index()], (i + range_constant<100>()).value());
@@ -1094,7 +1110,8 @@ TEST_F(SliceArenaF, alloc_array) {
 
     auto* arr = self.a.alloc_array<u64>(100);
     REQUIRE(arr != nullptr);
-    for (u32 i = 0; i < 100; i++) CHECK_EQ(arr[i], 0ull);
+    for (const auto i : ::safecpp::checked_index_range<100>::constant<100>())
+        CHECK_EQ(arr[i.index()], 0ull);
 
     arr[0] = 42;
     arr[99] = 99;
@@ -1149,10 +1166,11 @@ TEST_F(SliceArenaF, reset_then_reuse) {
     REQUIRE(self.ok);
 
     // Alloc, reset, alloc again — simulates request cycle
-    for (int cycle = 0; cycle < 10; cycle++) {
-        auto* v = self.a.alloc_t<u32>(static_cast<u32>(cycle));
+    for (const auto cycle : ::safecpp::checked_index_range<10>::constant<10>()) {
+        auto* v =
+            self.a.alloc_t<unsigned>(::rut::test::checked_test_integer<unsigned>(cycle.to<int>()));
         REQUIRE(v != nullptr);
-        CHECK_EQ(*v, static_cast<u32>(cycle));
+        CHECK_EQ(*v, ::rut::test::checked_test_integer<unsigned>(cycle.to<int>()));
         self.a.reset();
     }
 }
@@ -1187,7 +1205,8 @@ TEST(slice_arena, overflow_pool_grow_failure_keeps_existing_slice_usable) {
     const u64 initial_allocated = a.space_allocated();
     const u64 cap = first->capacity();
 
-    for (u32 i = 0; i < SlicePool::kGrowStep; i++) {
+    for (::safecpp::range_int<0, __int128_t{SlicePool::kGrowStep} + 1> i; i < SlicePool::kGrowStep;
+         ++i) {
         REQUIRE(a.alloc(cap) != nullptr);
     }
     CHECK_EQ(pool.available(), 0u);
@@ -1342,7 +1361,8 @@ TEST(slice_pool, overwrite_loans_preserve_zeroed_normal_borrowers) {
     u8* ordinary_loan = pool.alloc_bulk();
     REQUIRE_EQ(ordinary_loan, old);
     bool all_zero = true;
-    for (u32 i = 0; i < kLarge; ++i) all_zero &= ordinary_loan[i] == 0;
+    for (::safecpp::range_int<0, __int128_t{kLarge} + 1> i; i < kLarge; ++i)
+        all_zero &= ordinary_loan[i.index()] == 0;
     CHECK(all_zero);
     pool.free(ordinary_loan);
     CHECK_EQ(pool.study_bulk_borrowed, 0u);
@@ -1358,7 +1378,9 @@ TEST(response_body_chain, bulk_overwrite_keeps_committed_payload_exact) {
     REQUIRE(pool.init(8, 0, SlicePool::kMaxCachedSlices, 4).has_value());
     ResponseBodyChain chain;
     REQUIRE(chain.reserve_tail(pool, 0));
-    CHECK_EQ(chain.write_avail(pool), pool.bulk_buffer_size() - ResponseBodyChain::header_size());
+    CHECK_EQ(chain.write_avail(pool),
+             ::rut::test::checked_test_difference<unsigned int>(pool.bulk_buffer_size(),
+                                                                ResponseBodyChain::header_size()));
     u8* bytes = chain.write_ptr(pool);
     __builtin_memset(bytes, 0x5A, 200u * 1024u);
     REQUIRE(chain.record_direct_write(bytes, 200u * 1024u, pool));
@@ -1413,7 +1435,8 @@ TEST(slice_pool, study_adaptive_bulk_cache_shrinks_only_unborrowed_idle_slots) {
         for (auto j : previous) CHECK(loan != j.at(loans));
     }
     for (auto* loan : loans) pool.free_written(loan, 0);
-    for (size_t i = 0; i < 8; ++i) pool.study_trim_bulk_idle_cache();
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<8>::constant<8>())
+        pool.study_trim_bulk_idle_cache();
     CHECK_EQ(pool.bulk_cached_count, 64u);
     pool.destroy();
 }
@@ -1440,7 +1463,10 @@ TEST(response_body_chain, private_dirty_prefix_preserves_public_zero) {
     chain.release();
     u8* ordinary = pool.alloc_bulk();
     REQUIRE(ordinary != nullptr);
-    for (size_t i = 0; i < SlicePool::kBulkSliceSize; ++i) CHECK_EQ(ordinary[i], 0u);
+    for (::safecpp::range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> i;
+         i < SlicePool::kBulkSliceSize;
+         ++i)
+        CHECK_EQ(ordinary[i.index()], 0u);
     pool.free(ordinary);
     pool.destroy();
 }
@@ -1501,7 +1527,10 @@ TEST(response_body_chain, response_owned_bulk_reuse_preserves_dirty_high_water) 
     u8* reused = pool.alloc_bulk();
     REQUIRE_EQ(reused, raw);
     bool zero = true;
-    for (u32 i = 0; i < SlicePool::kBulkSliceSize; ++i) zero &= reused[i] == 0;
+    for (::safecpp::range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> i;
+         i < SlicePool::kBulkSliceSize;
+         ++i)
+        zero &= reused[i.index()] == 0;
     CHECK(zero);
     pool.free(reused);
     pool.destroy();
@@ -1586,7 +1615,8 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     __builtin_memset(next.write_ptr(pool), 0x3c, 7);
     REQUIRE(next.commit(7));
     REQUIRE_EQ(next.front_size(), 7u);
-    for (size_t i = 0; i < 7; ++i) CHECK_EQ(next.data()[i], 0x3c);
+    for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
+        CHECK_EQ(next.data()[i.index()], 0x3c);
     __builtin_memset(next.write_ptr(pool), 0x19, 11);
     REQUIRE(next.record_direct_write(next.write_ptr(pool), 11, pool));
     next.release();
@@ -1594,7 +1624,10 @@ TEST(response_body_chain, body_cache_reuse_exposes_only_the_new_prefix) {
     u8* const ordinary = pool.alloc_bulk();
     REQUIRE_EQ(ordinary, raw);
     bool zero = true;
-    for (u32 i = 0; i < SlicePool::kBulkSliceSize; ++i) zero &= ordinary[i] == 0;
+    for (::safecpp::range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> i;
+         i < SlicePool::kBulkSliceSize;
+         ++i)
+        zero &= ordinary[i.index()] == 0;
     CHECK(zero);
     pool.free(ordinary);
     pool.destroy();
@@ -1618,7 +1651,10 @@ TEST(response_body_chain, dirty_body_append_rollback_preserves_the_full_old_high
     u8* const ordinary = pool.alloc_bulk();
     REQUIRE(ordinary != nullptr);
     bool zero = true;
-    for (u32 i = 0; i < SlicePool::kBulkSliceSize; ++i) zero &= ordinary[i] == 0;
+    for (::safecpp::range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> i;
+         i < SlicePool::kBulkSliceSize;
+         ++i)
+        zero &= ordinary[i.index()] == 0;
     CHECK(zero);
     pool.free(ordinary);
     pool.destroy();
@@ -1630,19 +1666,20 @@ TEST(response_body_chain, body_cache_keeps_the_existing_idle_budget_and_index_bi
     pool.study_body_pool_reuse = true;
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, count).has_value());
     ResponseBodyChain chains[count];
-    for (u32 i = 0; i < count; ++i) {
-        REQUIRE(chains[i].reserve_tail(pool, 0));
-        __builtin_memset(chains[i].write_ptr(pool), 0xa5, 37);
-        REQUIRE(chains[i].commit(37));
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        REQUIRE(chains[i.index()].reserve_tail(pool, 0));
+        __builtin_memset(chains[i.index()].write_ptr(pool), 0xa5, 37);
+        REQUIRE(chains[i.index()].commit(37));
     }
     for (auto& chain : chains) chain.release();
     CHECK_EQ(pool.bulk_available(), count);
     CHECK_EQ(pool.bulk_cached_count, SlicePool::kMaxCachedBulk);
     u8* borrowed[count];
-    for (u32 i = 0; i < count; ++i) {
-        borrowed[i] = pool.alloc_bulk();
-        REQUIRE(borrowed[i] != nullptr);
-        for (u32 j = 0; j < 128; ++j) CHECK_EQ(borrowed[i][j], 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
+        borrowed[i.index()] = pool.alloc_bulk();
+        REQUIRE(borrowed[i.index()] != nullptr);
+        for (const auto j : ::safecpp::checked_index_range<128>::constant<128>())
+            CHECK_EQ(borrowed[i.index()][j.index()], 0u);
     }
     CHECK_EQ(pool.bulk_available(), 0u);
     CHECK_EQ(pool.bulk_cached_count, 0u);
@@ -1667,7 +1704,10 @@ TEST(response_body_chain, malformed_body_cache_marker_scrubs_the_entire_ordinary
         u8* const ordinary = pool.alloc_bulk();
         REQUIRE_EQ(ordinary, raw);
         bool zero = true;
-        for (u32 i = 0; i < SlicePool::kBulkSliceSize; ++i) zero &= ordinary[i] == 0;
+        for (::safecpp::range_int<0, __int128_t{SlicePool::kBulkSliceSize} + 1> i;
+             i < SlicePool::kBulkSliceSize;
+             ++i)
+            zero &= ordinary[i.index()] == 0;
         CHECK(zero);
         pool.free(ordinary);
         pool.destroy();
@@ -1684,7 +1724,8 @@ TEST(response_body_chain, fragmented_bytes_drain_without_copying_live_nodes) {
     ResponseBodyChain chain;
     u8 bytes[SlicePool::kSliceSize];
     fill_test_body_pattern<17, 251>(bytes);
-    for (u32 i = 0; i < 64; ++i) REQUIRE(chain.append(pool, bytes, sizeof(bytes)));
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<64>::constant<64>())
+        REQUIRE(chain.append(pool, bytes, sizeof(bytes)));
     CHECK_EQ(chain.size, ResponseBodyChain::kMaxBody);
     CHECK(!chain.append(pool, bytes, 1));
     u32 offset = 0;
@@ -1692,9 +1733,9 @@ TEST(response_body_chain, fragmented_bytes_drain_without_copying_live_nodes) {
         const u8* address = chain.data();
         const u32 available = chain.front_size();
         const u32 n = available > 137 ? 137 : available;
-        for (decltype(chain.front_size()) i = 0; i < n; ++i) {
-            const auto position = test::checked_test_sum<u64>(offset, i);
-            CHECK_EQ(address[i], bounded_remainder<sizeof(bytes)>(position).at(bytes));
+        for (::safecpp::range_int<0> i; i < n; ++i) {
+            const auto position = test::checked_test_sum<u64>(offset, i.value());
+            CHECK_EQ(address[i.index()], bounded_remainder<sizeof(bytes)>(position).at(bytes));
         }
         chain.consume(n);
         if (n < available) CHECK(chain.data() == address + n);
@@ -1966,7 +2007,8 @@ TEST(response_body_chain, direct_dirty_extent_is_zeroed_without_logical_commit) 
 
     u8* reused = pool.alloc_bulk();
     REQUIRE(reused != nullptr);
-    for (u32 i = 0; i < ResponseBodyChain::kHeader + kDirty; ++i) CHECK_EQ(reused[i], 0u);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ResponseBodyChain::kHeader + kDirty; ++i)
+        CHECK_EQ(reused[i.index()], 0u);
     pool.free(reused);
     pool.destroy();
 }

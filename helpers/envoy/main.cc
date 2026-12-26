@@ -1,6 +1,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/envoy/converter.h"
 #include "rut/envoy/parser.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -345,8 +346,8 @@ int main(int argc, char** argv) {
     // `clusters[0]` -- a config with a second cluster whose `connect_timeout`
     // silently went unmentioned would contradict the documented contract of
     // naming every ignored value on stderr.
-    for (rut::u32 i = 0; i < parsed.value().clusters.len; i++)
-        warn_connect_timeout(parsed.value().clusters[i].connect_timeout.text);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < parsed.value().clusters.len; ++i)
+        warn_connect_timeout(parsed.value().clusters[i.index()].connect_timeout.text);
     if (rut::envoy::needs_h2c_preface_warning(parsed.value())) warn_h2c_preface();
 
     const rut::Str view = lowered.value().view();

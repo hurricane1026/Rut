@@ -1,4 +1,5 @@
 #pragma once
+#include "safecpp/checked_index_range.h"
 #include "ws_callback_probe.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/jit/runtime_helpers.h"
@@ -76,9 +77,9 @@ void check(TestCase* _tc, const Config& config, const Config& reordered, Activat
     call(0, true, lit_str("skip"), WsFrameAction::Drop);
     value_at(0, false, 0);
     call(3, true, lit_str("read"), WsFrameAction::ForwardText, lit_str("missing"));
-    for (u32 attempt = 0; attempt < 4; ++attempt)
+    for (::safecpp::range_int<0, 5> attempt; attempt < 4; ++attempt)
         call(0,
-             attempt % 2 == 0,
+             attempt.to<unsigned>() % 2 == 0,
              lit_str("count"),
              attempt < 2 ? WsFrameAction::Forward : WsFrameAction::Drop);
     value_at(0, true, 4);

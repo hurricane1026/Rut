@@ -5,6 +5,7 @@
 #include "rut/compiler/mir_build.h"
 #include "rut/compiler/parser.h"
 #include "rut/compiler/verifier.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <string>
 #include <utility>
@@ -63,16 +64,16 @@ void check_hooks(test::TestCase* _tc, const HirModule& module, u32 route_count =
     const auto& route = module.routes[0];
     const u32 roots[] = {route.ws_handler.open_body_expr, route.ws_handler.close_body_expr};
     const WsCallbackPhase phases[] = {WsCallbackPhase::Open, WsCallbackPhase::Close};
-    for (u32 i = 0; i < 2; ++i) {
-        REQUIRE(roots[i] < route.exprs.len);
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        REQUIRE(roots[i.index()] < route.exprs.len);
         auto callback = rut::make_mapped<HirRoute>();
         callback->is_ws_callback = true;
-        callback->ws_callback_phase = phases[i];
+        callback->ws_callback_phase = phases[i.index()];
         HirLocal result{};
         result.type = HirTypeKind::I32;
         result.ref_index = 0;
         result.is_runtime_synthetic = true;
-        result.init = route.exprs[roots[i]];
+        result.init = route.exprs[roots[i.index()]];
         REQUIRE(callback->locals.push(result));
         callback->control.kind = HirControlKind::Direct;
         callback->control.direct_term.kind = HirTerminatorKind::ReturnStatus;
@@ -88,7 +89,7 @@ void check_hooks(test::TestCase* _tc, const HirModule& module, u32 route_count =
         copy = rut::make_mapped<HirRoute>();
         *copy = std::move(*moved);
         moved.reset();
-        REQUIRE(copy->ws_callback_phase == phases[i]);
+        REQUIRE(copy->ws_callback_phase == phases[i.index()]);
         auto built = build_mir_route(module, *copy);
         REQUIRE(built);
         auto& mir = built.value();
@@ -133,7 +134,7 @@ TEST(ws_lifecycle, sequential_conditions_keep_bounded_shared_control_flow) {
     std::string source =
         "let counts = Cache<IP, i64>(capacity: 64)\nupstream ws\nroute GET \"/\" { return "
         "websocket(ws) { msg in msg.forward() } onOpen: { c in let key = c.remoteAddr\n";
-    for (u32 i = 0; i < 7; ++i)
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<7>::constant<7>())
         source +=
             "if c.remotePort > 0 { let next = counts.get(key).or(0) + 1 "
             "if !next.overflow { counts.set(key, next.value) } }\n";

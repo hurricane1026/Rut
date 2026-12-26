@@ -7,6 +7,7 @@
 #include "rut/compiler/rir_builder.h"
 #include "rut/compiler/rir_printer.h"
 #include "rut/compiler/verifier.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <string>
 #include <string_view>
@@ -87,7 +88,7 @@ struct TestContext {
 };
 
 TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
-    for (i64 op = 0; op < 2; ++op) {
+    for (const auto op : ::safecpp::checked_index_range<2>::constant<2>()) {
         TestContext tc;
         REQUIRE(tc.init());
         Builder b;
@@ -99,7 +100,7 @@ TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
         auto num = V(b.emit_const_i32(7));
         CHECK_FALSE(b.emit_fnv32(num).has_value());
         CHECK_FALSE(b.emit_fnv64(num).has_value());
-        if (op == 0)
+        if (op.value() == 0)
             V(b.emit_fnv32(text));
         else
             V(b.emit_fnv64(text));
@@ -108,12 +109,12 @@ TEST(RirVerifier, Fnv32AndFnv64VerifyOperandAndResultTypes) {
 
         auto& inst = fn->entry()->insts[2];
         const auto saved = inst;
-        for (i64 forgery = 0; forgery < 4; ++forgery) {
+        for (const auto forgery : ::safecpp::checked_index_range<4>::constant<4>()) {
             inst = saved;
-            if (forgery == 0) inst.operand_count = 0;
-            if (forgery == 1) inst.operands[0] = num;
-            if (forgery == 2) inst.operands[0] = kNoValue;
-            if (forgery == 3) inst.result = text;
+            if (forgery.value() == 0) inst.operand_count = 0;
+            if (forgery.value() == 1) inst.operands[0] = num;
+            if (forgery.value() == 2) inst.operands[0] = kNoValue;
+            if (forgery.value() == 3) inst.result = text;
             CHECK_FALSE(verify_function(fn).ok);
         }
         inst = saved;
@@ -1935,7 +1936,7 @@ TEST(RirVerifier, ConcurrentSearchLimitIsNotVerificationSuccess) {
 }
 
 TEST(RirVerifier, PeerContractDetectsReceiveBeforeSendInGeneratedHandler) {
-    for (u32 recv_first = 0; recv_first < 2; ++recv_first) {
+    for (const auto recv_first : ::safecpp::checked_index_range<2>::constant<2>()) {
         TestContext ctx;
         REQUIRE(ctx.init());
         Builder b;
@@ -1947,15 +1948,16 @@ TEST(RirVerifier, PeerContractDetectsReceiveBeforeSendInGeneratedHandler) {
                             V(b.create_block(fn, lit("done")))};
         u32 payloads[] = {1, 1, 1};
         u8 kinds[] = {static_cast<u8>(jit::YieldKind::UpstreamConnect),
-                      static_cast<u8>(recv_first ? jit::YieldKind::UpstreamRecv
-                                                 : jit::YieldKind::UpstreamSend),
-                      static_cast<u8>(recv_first ? jit::YieldKind::UpstreamSend
-                                                 : jit::YieldKind::UpstreamRecv)};
+                      std::to_underlying(recv_first.to<unsigned>() ? jit::YieldKind::UpstreamRecv
+                                                                   : jit::YieldKind::UpstreamSend),
+                      std::to_underlying(recv_first.to<unsigned>() ? jit::YieldKind::UpstreamSend
+                                                                   : jit::YieldKind::UpstreamRecv)};
         VOK(b.set_yield_payload(fn, payloads, 3, kinds));
         VOK(b.set_explicit_resume_blocks(fn, blocks, 4));
-        for (u32 i = 0; i < 3; ++i) {
-            b.set_insert_point(fn, blocks[i]);
-            VOK(b.emit_yield_event(kinds[i], 1, test::checked_test_sum<u16>(i, 1u)));
+        for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
+            b.set_insert_point(fn, blocks[i.index()]);
+            VOK(b.emit_yield_event(
+                kinds[i.index()], 1, test::checked_test_sum<u16>(i.to<unsigned>(), 1u)));
         }
         b.set_insert_point(fn, blocks[3]);
         VOK(b.emit_ret_status(204));
@@ -1978,13 +1980,13 @@ TEST(RirVerifier, PeerContractDetectsReceiveBeforeSendInGeneratedHandler) {
         peer.action_count = 2;
         peer.terminal_clear = 3;
         VerifyPeerBinding bindings[] = {{blocks[0].id, 0, 0, 0},
-                                        {blocks[recv_first ? 2 : 1].id, 1, 0, 0},
-                                        {blocks[recv_first ? 1 : 2].id, 0, 2, 2}};
+                                        {blocks[recv_first.to<unsigned>() ? 2 : 1].id, 1, 0, 0},
+                                        {blocks[recv_first.to<unsigned>() ? 1 : 2].id, 0, 2, 2}};
         VerifyPeerEnvironment environment{0, &peer, bindings, 3};
         VerifyOptions options{};
         options.environment = &environment;
         const auto result = verify_function(fn, 0, options);
-        if (recv_first) {
+        if (recv_first.to<unsigned>()) {
             CHECK_FALSE(result.ok);
             CHECK_EQ(result.issue.code, VerifyIssueCode::HandlerDeadlock);
             CHECK_EQ(result.issue.block_index, blocks[1].id);
@@ -2321,8 +2323,8 @@ TEST(RirBuilder, InstructionOverflow) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
 
-    for (u32 i = 0; i < 40; i++) {
-        auto vid = V(b.emit_const_i32(static_cast<i32>(i)));
+    for (const auto i : ::safecpp::checked_index_range<40>::constant<40>()) {
+        auto vid = V(b.emit_const_i32(::rut::test::checked_test_integer<int>(i.to<unsigned>())));
         CHECK(vid != kNoValue);
     }
 
@@ -2349,13 +2351,13 @@ TEST(RirBuilder, ValueOverflow) {
 
     const char* labels[] = {
         "blk_0", "blk_1", "blk_2", "blk_3", "blk_4", "blk_5", "blk_6", "blk_7", "blk_8"};
-    for (u32 blk_idx = 0; blk_idx < 9; blk_idx++) {
-        auto bid = V(b.create_block(fn, lit(labels[blk_idx])));
+    for (const auto blk_idx : ::safecpp::checked_index_range<9>::constant<9>()) {
+        auto bid = V(b.create_block(fn, lit(labels[blk_idx.index()])));
         b.set_insert_point(fn, bid);
 
-        for (u32 i = 0; i < 32; i++) {
-            auto vid = V(b.emit_const_i32(
-                test::checked_test_sum(test::checked_test_product<i64>(blk_idx, 32), i)));
+        for (const auto i : ::safecpp::checked_index_range<32>::constant<32>()) {
+            auto vid = V(b.emit_const_i32(test::checked_test_sum(
+                test::checked_test_product<i64>(blk_idx.to<unsigned>(), 32), i.to<unsigned>())));
             CHECK(vid != kNoValue);
         }
     }
@@ -2679,8 +2681,10 @@ TEST(RirVerifier, ExactStrictLocalResponseRejectsForgedInventory) {
     non_fixed.exact_strict_local_response_bindings[1].path[1] = '/';
     rejects(non_fixed);
     non_fixed = mod;
-    for (u32 i = 1; i < sizeof(non_fixed.exact_strict_local_response_bindings[1].path); i++)
-        non_fixed.exact_strict_local_response_bindings[1].path[i] = 0;
+    for (::safecpp::range_int<1, UINT32_MAX + 1LL> i;
+         i < sizeof(non_fixed.exact_strict_local_response_bindings[1].path);
+         ++i)
+        non_fixed.exact_strict_local_response_bindings[1].path[i.index()] = 0;
     non_fixed.exact_strict_local_response_bindings[1].path_len = 1;
     rejects(non_fixed);
 
@@ -3173,13 +3177,15 @@ TEST(RirBuilder, StandardWebhookFiveOperands) {
     b.set_insert_point(fn, entry);
     ValueId args[5];
     const char* inputs[] = {"id", "1", "signature", "body", "key"};
-    for (u32 i = 0; i < 5; ++i) args[i] = V(b.emit_const_str(lit(inputs[i])));
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        args[i.index()] = V(b.emit_const_str(lit(inputs[i.index()])));
     auto result = V(b.emit_standard_webhook_valid(args[0], args[1], args[2], args[3], args[4]));
     CHECK(fn->values[result.id].type->kind == TypeKind::Bool);
     const auto& inst = fn->entry()->insts[5];
     CHECK(inst.op == Opcode::StandardWebhookValid);
     CHECK_EQ(inst.operand_count, 5u);
-    for (u32 i = 0; i < 5; ++i) CHECK_EQ(inst.operand(i).id, args[i].id);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        CHECK_EQ(inst.operand(i.to<unsigned>()).id, args[i.index()].id);
     auto integer = V(b.emit_const_i32(1));
     CHECK(!b.emit_standard_webhook_valid(args[0], args[1], args[2], args[3], integer));
     VOK(b.emit_ret_status(204));
@@ -3200,8 +3206,9 @@ TEST(RirVerifier, WebSocketMessageFieldsCheckIdentityArityAndResultType) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     CHECK_FALSE(b.emit_ws_message_field(static_cast<WsMessageFieldId>(255)));
-    for (i64 field = 0; ws_message_field_valid(field); test::add_test_count(field))
-        V(b.emit_ws_message_field(static_cast<WsMessageFieldId>(field)));
+    for (::safecpp::range_int<0> field; ws_message_field_valid(field.value()); ++field)
+        V(b.emit_ws_message_field(
+            WsMessageFieldId{::rut::test::checked_test_integer<u8>(field.value())}));
     VOK(b.emit_ret_status(200));
     REQUIRE(verify_function(fn).ok);
     Instruction& op = fn->entry()->insts[0];
@@ -3239,8 +3246,9 @@ TEST(RirVerifier, StrLengthChecksCarrierArityAndResultType) {
     VOK(b.emit_ret_status(204));
     REQUIRE(verify_function(fn).ok);
     Instruction* op = nullptr;
-    for (u32 i = 0; i < fn->entry()->inst_count; ++i)
-        if (fn->entry()->insts[i].op == Opcode::StrLength) op = &fn->entry()->insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn->entry()->inst_count; ++i)
+        if (fn->entry()->insts[i.index()].op == Opcode::StrLength)
+            op = &fn->entry()->insts[i.index()];
     REQUIRE(op);
     for (u32 count : {0u, 2u}) {
         op->operand_count = count;
@@ -3281,9 +3289,9 @@ TEST(RirVerifier, JwtClaimsLifetimeChecksArityAndTypes) {
     VOK(b.emit_ret_status(204));
     REQUIRE(verify_function(fn).ok);
     Instruction* op = nullptr;
-    for (u32 i = 0; i < fn->entry()->inst_count; ++i) {
-        if (fn->entry()->insts[i].op == Opcode::JwtClaimsValidWithLifetime)
-            op = &fn->entry()->insts[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < fn->entry()->inst_count; ++i) {
+        if (fn->entry()->insts[i.index()].op == Opcode::JwtClaimsValidWithLifetime)
+            op = &fn->entry()->insts[i.index()];
     }
     REQUIRE(op != nullptr);
     const u32 original_count = op->operand_count;
@@ -3324,14 +3332,16 @@ TEST(RirBuilder, JwtIssueHs256FiveOperandsUseOverflowStorageAndPrintSafely) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     ValueId args[5];
-    for (u32 i = 0; i < 4; ++i) args[i] = V(b.emit_const_str(lit("value")));
+    for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+        args[i.index()] = V(b.emit_const_str(lit("value")));
     args[4] = V(b.emit_const_i32(60));
     auto result =
         V(b.emit_json(static_cast<u32>(json::Op::JwtIssueHs256), TypeKind::Str, true, args, 5));
     CHECK(fn->values[result.id].type->kind == TypeKind::Optional);
     const auto& inst = fn->entry()->insts[5];
     CHECK_EQ(inst.operand_count, 5u);
-    for (u32 i = 0; i < 5; ++i) CHECK_EQ(inst.operand(i).id, args[i].id);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        CHECK_EQ(inst.operand(i.to<unsigned>()).id, args[i.index()].id);
     CHECK_FALSE(
         b.emit_json(static_cast<u32>(json::Op::JwtIssueHs256), TypeKind::Str, true, args, 4));
     CHECK_FALSE(
@@ -3359,14 +3369,16 @@ TEST(RirBuilder, JwtIssueHs256WithIdUsesSixOperandsAndValidatesTypes) {
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     ValueId args[6];
-    for (u32 i = 0; i < 5; ++i) args[i] = V(b.emit_const_str(lit("value")));
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>())
+        args[i.index()] = V(b.emit_const_str(lit("value")));
     args[5] = V(b.emit_const_i32(60));
     auto result = V(
         b.emit_json(static_cast<u32>(json::Op::JwtIssueHs256WithId), TypeKind::Str, true, args, 6));
     CHECK(fn->values[result.id].type->kind == TypeKind::Optional);
     const auto& inst = fn->entry()->insts[6];
     CHECK_EQ(inst.operand_count, 6u);
-    for (u32 i = 0; i < 6; ++i) CHECK_EQ(inst.operand(i).id, args[i].id);
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+        CHECK_EQ(inst.operand(i.to<unsigned>()).id, args[i.index()].id);
     CHECK_FALSE(
         b.emit_json(static_cast<u32>(json::Op::JwtIssueHs256WithId), TypeKind::Str, true, args, 5));
     CHECK_FALSE(b.emit_json(
@@ -3389,14 +3401,16 @@ TEST(RirBuilder, JwtIssueHs256WithIdAndScopeUsesSevenOperandsAndValidatesTypes) 
     auto entry = V(b.create_block(fn, lit("entry")));
     b.set_insert_point(fn, entry);
     ValueId args[7];
-    for (u32 i = 0; i < 6; ++i) args[i] = V(b.emit_const_str(lit("value")));
+    for (const auto i : ::safecpp::checked_index_range<6>::constant<6>())
+        args[i.index()] = V(b.emit_const_str(lit("value")));
     args[6] = V(b.emit_const_i32(60));
     auto result = V(b.emit_json(
         static_cast<u32>(json::Op::JwtIssueHs256WithIdAndScope), TypeKind::Str, true, args, 7));
     CHECK(fn->values[result.id].type->kind == TypeKind::Optional);
     const auto& inst = fn->entry()->insts[7];
     CHECK_EQ(inst.operand_count, 7u);
-    for (u32 i = 0; i < 7; ++i) CHECK_EQ(inst.operand(i).id, args[i].id);
+    for (const auto i : ::safecpp::checked_index_range<7>::constant<7>())
+        CHECK_EQ(inst.operand(i.to<unsigned>()).id, args[i.index()].id);
     CHECK_FALSE(b.emit_json(
         static_cast<u32>(json::Op::JwtIssueHs256WithIdAndScope), TypeKind::Str, true, args, 6));
     CHECK_FALSE(b.emit_json(
@@ -3514,13 +3528,13 @@ TEST(RirVerifier, WebSocketOutputChecksCarrierOpcodeArityAndResultType) {
     REQUIRE(verify_function(fn).ok);
     Instruction& output = fn->entry()->insts[2];
     const Instruction saved = output;
-    for (u32 mode = 0; mode < 5; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<5>::constant<5>()) {
         output = saved;
-        if (mode == 0) output.imm.i32_val = 3;
-        if (mode == 1) output.operand_count = 0;
-        if (mode == 2) output.operands[0] = code;
-        if (mode == 3) output.result = payload;
-        if (mode == 4) output.extra_operands = &code;
+        if (mode.to<unsigned>() == 0) output.imm.i32_val = 3;
+        if (mode.to<unsigned>() == 1) output.operand_count = 0;
+        if (mode.to<unsigned>() == 2) output.operands[0] = code;
+        if (mode.to<unsigned>() == 3) output.result = payload;
+        if (mode.to<unsigned>() == 4) output.extra_operands = &code;
         CHECK(verify_function(fn).issue.code == VerifyIssueCode::InvalidWsOutput);
     }
     output = saved;
@@ -3569,13 +3583,13 @@ TEST(RirVerifier, StringOperationsRejectForgedCarriersArityAndPredicateIds) {
     for (u32 index : {2u, 3u, 4u}) {
         auto& instruction = fn->entry()->insts[index];
         const Instruction saved = instruction;
-        for (u32 mode = 0; mode < 6; ++mode) {
+        for (const auto mode : ::safecpp::checked_index_range<6>::constant<6>()) {
             instruction = saved;
-            if (mode == 0) instruction.operand_count = 0;
-            if (mode == 1) instruction.operand_count = 65;
-            if (mode == 2) instruction.operands[0] = number;
-            if (mode == 3) instruction.result = number;
-            if (mode == 4) {
+            if (mode.to<unsigned>() == 0) instruction.operand_count = 0;
+            if (mode.to<unsigned>() == 1) instruction.operand_count = 65;
+            if (mode.to<unsigned>() == 2) instruction.operands[0] = number;
+            if (mode.to<unsigned>() == 3) instruction.result = number;
+            if (mode.to<unsigned>() == 4) {
                 if (index == 2)
                     instruction.imm.i32_val = 4;
                 else if (index == 3)
@@ -3583,14 +3597,14 @@ TEST(RirVerifier, StringOperationsRejectForgedCarriersArityAndPredicateIds) {
                 else
                     instruction.extra_operands = nullptr;
             }
-            if (mode == 5) {
+            if (mode.to<unsigned>() == 5) {
                 if (index == 4)
                     instruction.extra_operands[0] = number;
                 else
                     instruction.extra_operands = &number;
             }
             CHECK(verify_function(fn).issue.code == VerifyIssueCode::InvalidStringOperation);
-            if (mode == 5 && index == 4) instruction.extra_operands[0] = text;
+            if (mode.to<unsigned>() == 5 && index == 4) instruction.extra_operands[0] = text;
         }
         instruction = saved;
         REQUIRE(verify_function(fn).ok);
@@ -3617,12 +3631,12 @@ TEST(RirVerifier, StringTrimRequiresTwoUnwrappedStrings) {
     for (u32 index : {2u, 3u}) {
         auto& inst = fn->entry()->insts[index];
         const Instruction saved = inst;
-        for (u32 mode = 0; mode < 4; ++mode) {
+        for (const auto mode : ::safecpp::checked_index_range<4>::constant<4>()) {
             inst = saved;
-            if (mode == 0) inst.operand_count = 1;
-            if (mode == 1) inst.operands[0] = number;
-            if (mode == 2) inst.operands[1] = number;
-            if (mode == 3) inst.result = number;
+            if (mode.to<unsigned>() == 0) inst.operand_count = 1;
+            if (mode.to<unsigned>() == 1) inst.operands[0] = number;
+            if (mode.to<unsigned>() == 2) inst.operands[1] = number;
+            if (mode.to<unsigned>() == 3) inst.result = number;
             CHECK_FALSE(verify_function(fn).ok);
         }
         inst = saved;
@@ -3679,12 +3693,12 @@ TEST(RirVerifier, IpParseRequiresAStringAndOptionalIpCarrier) {
     REQUIRE(verify_function(fn).ok);
     auto& inst = fn->entry()->insts[2];
     const auto saved = inst;
-    for (u32 mode = 0; mode < 4; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<4>::constant<4>()) {
         inst = saved;
-        if (mode == 0) inst.operand_count = 0;
-        if (mode == 1) inst.operands[0] = number;
-        if (mode == 2) inst.result = number;
-        if (mode == 3) inst.operands[0] = kNoValue;
+        if (mode.to<unsigned>() == 0) inst.operand_count = 0;
+        if (mode.to<unsigned>() == 1) inst.operands[0] = number;
+        if (mode.to<unsigned>() == 2) inst.result = number;
+        if (mode.to<unsigned>() == 3) inst.operands[0] = kNoValue;
         CHECK_FALSE(verify_function(fn).ok);
     }
     inst = saved;
@@ -3710,12 +3724,12 @@ TEST(RirVerifier, IpInCidrRequiresIpAndCidrCarrier) {
     REQUIRE(verify_function(fn).ok);
     auto& inst = fn->entry()->insts[3];
     const auto saved = inst;
-    for (u32 mode = 0; mode < 4; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<4>::constant<4>()) {
         inst = saved;
-        if (mode == 0) inst.operand_count = 0;
-        if (mode == 1) inst.operands[0] = number;
-        if (mode == 2) inst.operands[1] = number;
-        if (mode == 3) inst.result = number;
+        if (mode.to<unsigned>() == 0) inst.operand_count = 0;
+        if (mode.to<unsigned>() == 1) inst.operands[0] = number;
+        if (mode.to<unsigned>() == 2) inst.operands[1] = number;
+        if (mode.to<unsigned>() == 3) inst.result = number;
         CHECK_FALSE(verify_function(fn).ok);
     }
     inst = saved;
@@ -3737,11 +3751,11 @@ TEST(RirVerifier, TimeNowUnixRequiresOptionalI64CarrierAndZeroOperands) {
     REQUIRE(verify_function(fn).ok);
     auto& inst = fn->entry()->insts[0];
     const auto saved = inst;
-    for (i64 mode = 0; mode < 3; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<3>::constant<3>()) {
         inst = saved;
-        if (mode == 0) inst.operand_count = 1;
-        if (mode == 1) inst.result = number;
-        if (mode == 2) inst.result = kNoValue;
+        if (mode.value() == 0) inst.operand_count = 1;
+        if (mode.value() == 1) inst.result = number;
+        if (mode.value() == 2) inst.result = kNoValue;
         CHECK_FALSE(verify_function(fn).ok);
     }
     inst = saved;
@@ -3765,12 +3779,12 @@ TEST(RirVerifier, RandomBytesRequiresI32CountAndOptionalStrCarrier) {
     REQUIRE(verify_function(fn).ok);
     auto& inst = fn->entry()->insts[2];
     const auto saved = inst;
-    for (i64 mode = 0; mode < 4; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<4>::constant<4>()) {
         inst = saved;
-        if (mode == 0) inst.operand_count = 0;
-        if (mode == 1) inst.operands[0] = str_val;
-        if (mode == 2) inst.result = count;
-        if (mode == 3) inst.operands[0] = kNoValue;
+        if (mode.value() == 0) inst.operand_count = 0;
+        if (mode.value() == 1) inst.operands[0] = str_val;
+        if (mode.value() == 2) inst.result = count;
+        if (mode.value() == 3) inst.operands[0] = kNoValue;
         CHECK_FALSE(verify_function(fn).ok);
     }
     inst = saved;
@@ -3796,14 +3810,14 @@ TEST(RirVerifier, StringSplitRejectsForgedOperandAndResultCarriers) {
     auto& inst = fn->entry()->insts[2];
     REQUIRE_EQ(inst.op, Opcode::StrSplit);
     const auto original = inst;
-    for (u32 mode = 0; mode < 6; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<6>::constant<6>()) {
         inst = original;
-        if (mode == 0) inst.operand_count = 1;
-        if (mode == 1) inst.operand_count = 3;
-        if (mode == 2) inst.operands[0] = number;
-        if (mode == 3) inst.operands[1] = number;
-        if (mode == 4) inst.result = number;
-        if (mode == 5) inst.operands[1] = kNoValue;
+        if (mode.to<unsigned>() == 0) inst.operand_count = 1;
+        if (mode.to<unsigned>() == 1) inst.operand_count = 3;
+        if (mode.to<unsigned>() == 2) inst.operands[0] = number;
+        if (mode.to<unsigned>() == 3) inst.operands[1] = number;
+        if (mode.to<unsigned>() == 4) inst.result = number;
+        if (mode.to<unsigned>() == 5) inst.operands[1] = kNoValue;
         CHECK_FALSE(verify_function(fn).ok);
     }
     inst = original;
@@ -3827,7 +3841,7 @@ TEST(RirVerifier, StringSplitRejectsForgedOperandAndResultCarriers) {
 }
 
 TEST(RirVerifier, StringCoreRejectsForgedShapesAndModes) {
-    for (u32 op = 0; op < 3; ++op) {
+    for (const auto op : ::safecpp::checked_index_range<3>::constant<3>()) {
         TestContext tc;
         REQUIRE(tc.init());
         Builder b;
@@ -3845,24 +3859,24 @@ TEST(RirVerifier, StringCoreRejectsForgedShapesAndModes) {
         CHECK_FALSE(b.emit_str_regex_replace(text, number, lit("a")));
         CHECK_FALSE(b.emit_str_regex_replace(text, text, {}));
         CHECK_FALSE(b.emit_str_trim_ascii(number));
-        if (op == 0) V(b.emit_str_trim_ascii(text));
-        if (op == 1) V(b.emit_str_transform(text, text, text, 2));
-        if (op == 2) V(b.emit_str_regex_replace(text, text, lit("a")));
+        if (op.to<unsigned>() == 0) V(b.emit_str_trim_ascii(text));
+        if (op.to<unsigned>() == 1) V(b.emit_str_transform(text, text, text, 2));
+        if (op.to<unsigned>() == 2) V(b.emit_str_regex_replace(text, text, lit("a")));
         VOK(b.emit_ret_status(204));
         REQUIRE(verify_function(fn).ok);
         auto& inst = fn->entry()->insts[2];
         const auto saved = inst;
-        for (u32 forgery = 0; forgery < 6; ++forgery) {
+        for (const auto forgery : ::safecpp::checked_index_range<6>::constant<6>()) {
             inst = saved;
-            if (forgery == 0) inst.operand_count = 0;
-            if (forgery == 1) inst.operands[0] = number;
-            if (forgery == 2) inst.operands[0] = kNoValue;
-            if (forgery == 3) inst.result = number;
-            if (forgery == 4) inst.extra_operands = inst.operands;
-            if (forgery == 5) {
-                if (op == 0) inst.operand_count = 2;
-                if (op == 1) inst.imm.i32_val = 3;
-                if (op == 2) inst.imm.str_val = {};
+            if (forgery.to<unsigned>() == 0) inst.operand_count = 0;
+            if (forgery.to<unsigned>() == 1) inst.operands[0] = number;
+            if (forgery.to<unsigned>() == 2) inst.operands[0] = kNoValue;
+            if (forgery.to<unsigned>() == 3) inst.result = number;
+            if (forgery.to<unsigned>() == 4) inst.extra_operands = inst.operands;
+            if (forgery.to<unsigned>() == 5) {
+                if (op.to<unsigned>() == 0) inst.operand_count = 2;
+                if (op.to<unsigned>() == 1) inst.imm.i32_val = 3;
+                if (op.to<unsigned>() == 2) inst.imm.str_val = {};
             }
             CHECK_FALSE(verify_function(fn).ok);
         }
@@ -4253,7 +4267,8 @@ TEST(RirBuilder, BlockGrowthKeepsInsertionPointAndInstructionData) {
     b.set_insert_point(fn, entry);
     auto first = V(b.emit_const_i32(17));
     auto* old_blocks = fn->blocks;
-    for (i64 i = 0; i < 32; ++i) V(b.create_block(fn, lit("extra")));
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<32>::constant<32>())
+        V(b.create_block(fn, lit("extra")));
     CHECK(fn->blocks != old_blocks);
     CHECK(b.cur_block == &fn->blocks[entry.id]);
     CHECK_EQ(fn->block_count, 33u);
@@ -4269,8 +4284,8 @@ TEST(RirBuilder, BlockGrowthKeepsInsertionPointAndInstructionData) {
 TEST(RirBuilder, GrowthRejectsInvalidCapacitiesAndCountsBeforeAllocation) {
     using NativeCount = decltype(Function::value_count);
     const NativeCount invalid_caps[] = {0, Builder::kMaxCap + 1, UINT32_MAX};
-    for (i64 kind = 0; kind < 3; ++kind) {
-        for (i64 scenario = 0; scenario < 5; ++scenario) {
+    for (const auto kind : ::safecpp::checked_index_range<3>::constant<3>()) {
+        for (const auto scenario : ::safecpp::checked_index_range<5>::constant<5>()) {
             TestContext ctx;
             REQUIRE(ctx.init());
             Builder b;
@@ -4278,28 +4293,28 @@ TEST(RirBuilder, GrowthRejectsInvalidCapacitiesAndCountsBeforeAllocation) {
             auto* fn = V(b.create_function(lit("growth"), lit("/"), 1));
             auto entry = V(b.create_block(fn, lit("entry")));
             b.set_insert_point(fn, entry);
-            auto& cap = kind == 0   ? fn->value_cap
-                        : kind == 1 ? b.cur_block->inst_cap
-                                    : fn->block_cap;
-            auto& count = kind == 0   ? fn->value_count
-                          : kind == 1 ? b.cur_block->inst_count
-                                      : fn->block_count;
-            cap = scenario < 3 ? invalid_caps[scenario] : 1;
-            count = scenario == 3 ? 2 : 0;
+            auto& cap = kind.value() == 0   ? fn->value_cap
+                        : kind.value() == 1 ? b.cur_block->inst_cap
+                                            : fn->block_cap;
+            auto& count = kind.value() == 0   ? fn->value_count
+                          : kind.value() == 1 ? b.cur_block->inst_count
+                                              : fn->block_count;
+            cap = scenario.value() < 3 ? invalid_caps[scenario.index()] : 1;
+            count = scenario.value() == 3 ? 2 : 0;
             auto* values = fn->values;
             auto* insts = b.cur_block->insts;
             auto* blocks = fn->blocks;
             const auto used = ctx.arena.space_used();
             auto* current = ctx.arena.current;
-            if (scenario == 4) ctx.arena.current = nullptr;
-            auto result = kind == 0   ? b.grow_values(fn)
-                          : kind == 1 ? b.grow_insts(b.cur_block)
-                                      : b.grow_blocks(fn);
+            if (scenario.value() == 4) ctx.arena.current = nullptr;
+            auto result = kind.value() == 0   ? b.grow_values(fn)
+                          : kind.value() == 1 ? b.grow_insts(b.cur_block)
+                                              : b.grow_blocks(fn);
             CHECK_FALSE(result.has_value());
             CHECK(result.error() ==
-                  (scenario == 4 ? RirError::OutOfMemory : RirError::CapacityFull));
-            CHECK_EQ(cap, scenario < 3 ? invalid_caps[scenario] : 1u);
-            CHECK_EQ(count, scenario == 3 ? 2u : 0u);
+                  (scenario.value() == 4 ? RirError::OutOfMemory : RirError::CapacityFull));
+            CHECK_EQ(cap, scenario.value() < 3 ? invalid_caps[scenario.index()] : 1u);
+            CHECK_EQ(count, scenario.value() == 3 ? 2u : 0u);
             CHECK(fn->values == values);
             CHECK(b.cur_block->insts == insts);
             CHECK(fn->blocks == blocks);
@@ -4322,8 +4337,10 @@ TEST(RirBuilder, RollbackAdmitsPositiveNativeCountsIncludingMax) {
         fn.value_count = count;
         block.inst_count = count;
         b.rollback_emit({nullptr, {0}});
-        CHECK_EQ(fn.value_count, count ? count - 1 : 0);
-        CHECK_EQ(block.inst_count, count ? count - 1 : 0);
+        CHECK_EQ(fn.value_count,
+                 count ? ::rut::test::checked_test_difference<unsigned int>(count, 1) : 0);
+        CHECK_EQ(block.inst_count,
+                 count ? ::rut::test::checked_test_difference<unsigned int>(count, 1) : 0);
         fn.value_count = count;
         b.rollback_emit({nullptr, kNoValue});
         CHECK_EQ(fn.value_count, count);
@@ -4341,19 +4358,20 @@ TEST(RirBuilder, StructOperandsKeepInlineAndSpillOrder) {
     auto* type = V(b.make_type(TypeKind::I32));
     FieldDef fields[8]{};
     ValueId values[8]{};
-    for (i64 i = 0; i < 8; ++i) {
-        fields[i] = {lit("field"), type};
+    for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
+        fields[i.index()] = {lit("field"), type};
         range_int<0, 8> value;
-        REQUIRE(value.try_set(i));
-        values[i] = V(b.emit_const_i32(value.to<decltype(Instruction{}.imm.i32_val)>()));
+        REQUIRE(value.try_set(i.value()));
+        values[i.index()] = V(b.emit_const_i32(value.to<decltype(Instruction{}.imm.i32_val)>()));
     }
-    for (decltype(StructDef::field_count) count = 0; count <= 8; test::add_test_count(count)) {
-        auto* sd = V(b.create_struct(lit("shape"), fields, count));
-        auto value = V(b.emit_struct_create(sd, values, count));
+    for (::safecpp::range_int<0, 10> count; count <= 8; ++count) {
+        auto* sd = V(b.create_struct(lit("shape"), fields, count.to<unsigned>()));
+        auto value = V(b.emit_struct_create(sd, values, count.to<unsigned>()));
         auto& inst = b.cur_block->insts[fn->values[value.id].def_inst];
         CHECK_EQ(inst.operand_count, count);
         CHECK_EQ(sd->field_count, count);
-        for (decltype(count) i = 0; i < count; ++i) CHECK_EQ(inst.operand(i), values[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count.value(); ++i)
+            CHECK_EQ(inst.operand(i.to<unsigned>()), values[i.index()]);
     }
     Instruction failed{};
     failed.operand_count = 7;

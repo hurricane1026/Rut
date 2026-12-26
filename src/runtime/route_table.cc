@@ -28,6 +28,7 @@
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 
 #include <errno.h>
@@ -329,8 +330,8 @@ bool RouteConfig::refresh_timer_generation() {
 bool RouteConfig::is_routable_path(const char* path) {
     if (path == nullptr || path[0] != '/') return false;
     constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();
-    for (i64 i = 0; i < kMaxPathLen; i++) {
-        const char ch = path[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxPathLen} + 1> i; i < kMaxPathLen; ++i) {
+        const char ch = path[i.index()];
         if (ch == '\0') return true;
         if (ch == '?' || ch == '#') return false;
     }
@@ -574,15 +575,20 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
     strict_local_response_bytes_used = used.to<decltype(strict_local_response_bytes_used)>();
     strict_local_response_policy_count =
         policies.size().to<decltype(strict_local_response_policy_count)>();
-    for (u32 i = 0; i < kStrictLocalResponseMethodSlots; i++) {
-        pre_route_policy_ids[i] = source.pre_route_policy_ids[i];
-        unmatched_policy_ids[i] = source.unmatched_policy_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kStrictLocalResponseMethodSlots} + 1> i;
+         i < kStrictLocalResponseMethodSlots;
+         ++i) {
+        pre_route_policy_ids[i.index()] = source.pre_route_policy_ids[i.index()];
+        unmatched_policy_ids[i.index()] = source.unmatched_policy_ids[i.index()];
     }
-    for (u32 i = 0; i < kMaxExactStrictLocalResponseBindings; i++) {
-        const auto& src = source.exact_strict_local_response_bindings[i];
-        auto& dst = exact_strict_local_response_bindings[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxExactStrictLocalResponseBindings} + 1> i;
+         i < kMaxExactStrictLocalResponseBindings;
+         ++i) {
+        const auto& src = source.exact_strict_local_response_bindings[i.index()];
+        auto& dst = exact_strict_local_response_bindings[i.index()];
         constexpr i64 kPathBytes = sizeof(dst.path);
-        for (i64 byte = 0; byte < kPathBytes; byte++) dst.path[byte] = src.path[byte];
+        for (::safecpp::range_int<0, __int128_t{kPathBytes} + 1> byte; byte < kPathBytes; ++byte)
+            dst.path[byte.index()] = src.path[byte.index()];
         dst.path_len = src.path_len;
         dst.method = src.method;
         dst.path_view = src.path_view;
@@ -595,8 +601,10 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
 
 bool RouteConfig::copy_strict_local_response_table_from_owned(const RouteConfig& source) {
     if (!source.strict_local_response_table_is_valid()) return false;
-    for (u32 i = 0; i < source.strict_local_response_policy_count; i++)
-        if (!strict_local_response_policy_spec_valid(source.strict_local_response_policies[i]))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < source.strict_local_response_policy_count;
+         ++i)
+        if (!strict_local_response_policy_spec_valid(
+                source.strict_local_response_policies[i.index()]))
             return false;
     return copy_validated_strict_local_response_table_from_owned(source);
 }
@@ -781,13 +789,13 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
         route.method != method_key || route.ws_terminate || route.ws_frame_handler != nullptr)
         return false;
     constexpr i64 kMaxPathLen = range_constant<RouteEntry::kMaxPathLen>().value();
-    i64 path_len = 0;
-    while (path_len < kMaxPathLen && path[path_len]) path_len++;
+    range_int<0, kMaxPathLen + 1> path_len;
+    while (path_len < kMaxPathLen && path[path_len.index()]) ++path_len;
     if (path_len >= kMaxPathLen || path_len != range_int{route.path_len}.value() ||
-        path[path_len] != '\0')
+        path[path_len.index()] != '\0')
         return false;
-    for (i64 i = 0; i < path_len; i++)
-        if (route.path[i] != path[i]) return false;
+    for (::safecpp::range_int<0> i; i < path_len.value(); ++i)
+        if (route.path[i.index()] != path[i.index()]) return false;
     range_int<1, kWsMaxMessageCapacity + 1> size;
     if (!size.try_set(max_message_size)) return false;
     route.upstream_id = upstream_id;
@@ -815,12 +823,14 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     RouteEntry& route = routes[idx];
     const RateLimitRuleSet previous_rules = route.rate_limit;
     u64 previous_ids[kMaxRateLimitRules];
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) previous_ids[i] = route.rate_limit_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        previous_ids[i.index()] = route.rate_limit_ids[i.index()];
     route.rate_limit = replacement;
     if (refresh_route_rate_limit_ids(idx)) return true;
 
     route.rate_limit = previous_rules;
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = previous_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        route.rate_limit_ids[i.index()] = previous_ids[i.index()];
     return false;
 }
 
@@ -830,11 +840,13 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     RouteEntry& route = routes[idx];
     const RateLimitRuleSet previous_rules = route.rate_limit;
     u64 previous_ids[kMaxRateLimitRules];
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) previous_ids[i] = route.rate_limit_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        previous_ids[i.index()] = route.rate_limit_ids[i.index()];
     if (route.rate_limit.add_rule(max, window_sec, burst, scope) < 0) return false;
     if (refresh_route_rate_limit_ids(idx)) return true;
     route.rate_limit = previous_rules;
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) route.rate_limit_ids[i] = previous_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        route.rate_limit_ids[i.index()] = previous_ids[i.index()];
     return false;
 }
 
@@ -848,12 +860,14 @@ bool RouteConfig::add_proxy(const char* path, u8 method, u16 upstream_id) {
     if (!rule_count.try_set(rs.count)) return false;
     const RateLimitRuleSet previous_rules = rs;
     u64 previous_ids[kMaxRateLimitRules];
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) previous_ids[i] = routes[idx].rate_limit_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        previous_ids[i.index()] = routes[idx].rate_limit_ids[i.index()];
     auto& last_rule = (rule_count - range_constant<1>()).at(rs.rules);
     if (!last_rule.key.add(kind, name, name_len)) return false;
     if (refresh_route_rate_limit_ids(idx)) return true;
     rs = previous_rules;
-    for (u32 i = 0; i < kMaxRateLimitRules; i++) routes[idx].rate_limit_ids[i] = previous_ids[i];
+    for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules; ++i)
+        routes[idx].rate_limit_ids[i.index()] = previous_ids[i.index()];
     return false;
 }
 
@@ -889,8 +903,8 @@ bool RouteConfig::refresh_route_rate_limit_ids(u32 idx) {
 }
 
 bool RouteConfig::refresh_all_rate_limit_ids() {
-    for (u32 i = 0; i < route_count; i++)
-        if (!refresh_route_rate_limit_ids(i)) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < route_count; ++i)
+        if (!refresh_route_rate_limit_ids(i.to<unsigned>())) return false;
     return true;
 }
 
@@ -1052,12 +1066,12 @@ bool RouteConfig::add_static(const char* path, u8 method, u16 status) {
         (close_policy_count != 0 && close_policies == nullptr) ||
         (forward_text_count != 0 && forward_texts == nullptr))
         return false;
-    for (i64 i = 0; i < close_policy_count.value(); i++)
-        if (!ws_valid_close_code(close_policies[i].code) ||
-            !ws_valid_close_reason(close_policies[i].reason))
+    for (::safecpp::range_int<0> i; i < close_policy_count.value(); ++i)
+        if (!ws_valid_close_code(close_policies[i.index()].code) ||
+            !ws_valid_close_reason(close_policies[i.index()].reason))
             return false;
-    for (i64 i = 0; i < forward_text_count.value(); i++)
-        if (!ws_valid_text_rewrite(forward_texts[i], size.to_u64())) return false;
+    for (::safecpp::range_int<0> i; i < forward_text_count.value(); ++i)
+        if (!ws_valid_text_rewrite(forward_texts[i.index()], size.to_u64())) return false;
     return true;
 }
 
@@ -1079,12 +1093,12 @@ void RouteConfig::set_ws_terminate_metadata(RouteEntry& route,
     route.ws_close_code = close_code;
     route.ws_close_reason = close_reason;
     route.ws_close_policy_count = close_policy_count.to<RouteEntry::NativeWsPolicyCount>();
-    for (i64 i = 0; i < close_policy_count.value(); i++)
-        route.ws_close_policies[i] = close_policies[i];
+    for (::safecpp::range_int<0> i; i < close_policy_count.value(); ++i)
+        route.ws_close_policies[i.index()] = close_policies[i.index()];
     route.ws_forward_text = forward_text;
     route.ws_forward_text_count = forward_text_count.to<RouteEntry::NativeWsPolicyCount>();
-    for (i64 i = 0; i < forward_text_count.value(); i++)
-        route.ws_forward_texts[i] = forward_texts[i];
+    for (::safecpp::range_int<0> i; i < forward_text_count.value(); ++i)
+        route.ws_forward_texts[i.index()] = forward_texts[i.index()];
 }
 
 bool RouteConfig::add_verified_jit_handler(const char* path,
@@ -1104,7 +1118,7 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
     if (forward_preflight_mode_can_own_runtime_deadline(forward_preflight_mode) &&
         (!policy_bundle_id_is_valid(preflight_forward_policy_bundle_id) ||
          !response_read_timeout_seconds_valid(
-             policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+             policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                  .response_read_timeout_seconds)))
         return false;
     if (!is_routable_path(path)) return false;
@@ -1116,18 +1130,18 @@ bool RouteConfig::add_verified_jit_handler(const char* path,
         (needs_req_body || method_key == kRouteMethodAny ||
          !complete_content_length_route_method_is_admitted(method_key) ||
          !forward_response_buffering_uses_content_length_machinery(
-             policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+             policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                  .response_buffering)))
         return false;
     if (forward_preflight_mode == ForwardPreflightMode::AfterRequestFramingSelection &&
         (needs_req_body ||
          ((method_key != kRouteMethodHead && method_key != kRouteMethodGet) ||
           (method_key == kRouteMethodHead &&
-           policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+           policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                    .response_buffering != ForwardResponseBufferingMode::None) ||
           (method_key == kRouteMethodGet &&
            !forward_response_buffering_uses_content_length_machinery(
-               policy_bundles[range_int{preflight_forward_policy_bundle_id}.template to<i64>() - 1]
+               policy_bundles[::rut::one_based_index(preflight_forward_policy_bundle_id)]
                    .response_buffering)))))
         return false;
     auto& r = index.at(routes);
@@ -1405,7 +1419,7 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
         // RouteConfig directly (bypassing RIR compilation) cannot publish
         // a bundle the deadline/buffering helpers assume never exists.
         (response_policy_id != 0 &&
-         response_policies[range_int{response_policy_id}.template to<i64>() - 1].header_order ==
+         response_policies[::rut::one_based_index(response_policy_id)].header_order ==
              ResponsePolicyHeaderOrder::Upstream &&
          (response_read_timeout_seconds != 0 ||
           response_buffering != ForwardResponseBufferingMode::None ||
@@ -1417,7 +1431,7 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
         // be 502 and closes the downstream connection on mismatch, so
         // repeat that invariant here too.
         (failure_policy_id != 0 &&
-         failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].header_order ==
+         failure_policies[::rut::one_based_index(failure_policy_id)].header_order ==
              FailurePolicyHeaderOrder::LengthTypeDateServer &&
          response_read_timeout_seconds != 0))
         return 0;
@@ -1426,14 +1440,14 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
             !timeout_failure_policy_id_is_valid(timeout_failure_policy_id))
             return 0;
         const bool response_suppress =
-            response_policies[range_int{response_policy_id}.template to<i64>() - 1].head_mode ==
+            response_policies[::rut::one_based_index(response_policy_id)].head_mode ==
             ResponsePolicyHeadMode::SuppressBody;
         const bool failure_suppress =
-            failure_policies[range_int{failure_policy_id}.template to<i64>() - 1].head_mode ==
+            failure_policies[::rut::one_based_index(failure_policy_id)].head_mode ==
             FailurePolicyHeadMode::SuppressBody;
         const bool timeout_suppress =
-            failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1]
-                .head_mode == FailurePolicyHeadMode::SuppressBody;
+            failure_policies[::rut::one_based_index(timeout_failure_policy_id)].head_mode ==
+            FailurePolicyHeadMode::SuppressBody;
         if (response_suppress != failure_suppress || failure_suppress != timeout_suppress) return 0;
     }
     if (response_buffering != ForwardResponseBufferingMode::None &&
@@ -1441,9 +1455,9 @@ u16 RouteConfig::add_policy_bundle(u16 response_policy_id,
          !response_read_timeout_seconds_valid(response_read_timeout_seconds) ||
          response_policy_id == 0 || failure_policy_id == 0 || timeout_failure_policy_id == 0 ||
          !complete_content_length_buffering_policies_valid(
-             response_policies[range_int{response_policy_id}.template to<i64>() - 1],
-             failure_policies[range_int{failure_policy_id}.template to<i64>() - 1],
-             failure_policies[range_int{timeout_failure_policy_id}.template to<i64>() - 1])))
+             response_policies[::rut::one_based_index(response_policy_id)],
+             failure_policies[::rut::one_based_index(failure_policy_id)],
+             failure_policies[::rut::one_based_index(timeout_failure_policy_id)])))
         return 0;
     range_int<0, __int128_t{kMaxForwardPolicyBundles} + 1> count;
     if (!count.try_set(policy_bundle_count)) return 0;

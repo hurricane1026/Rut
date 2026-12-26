@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/response_policy.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut {
 
@@ -112,8 +113,8 @@ inline bool response_read_timeout_seconds_valid(u8 seconds) {
     if (cap < 0 || (value.ptr == nullptr && !(allow_empty && value.len.value() == 0)) ||
         value.len.value() > cap || (!allow_empty && value.len.value() == 0))
         return false;
-    for (i64 i = 0; i < value.len.value(); i++) {
-        const u8 c = byte_value(value.ptr[i]);
+    for (::safecpp::range_int<0> i; i < value.len.value(); ++i) {
+        const u8 c = byte_value(value.ptr[i.index()]);
         if (c < 0x20 || c == 0x7f) return false;
     }
     return true;

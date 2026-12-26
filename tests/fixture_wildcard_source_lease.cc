@@ -1,6 +1,7 @@
 #include "fixture_wildcard_source_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -837,7 +838,9 @@ bool WildcardAttemptSourceLease::quarantine_and_remove(BoundaryHookForTesting ho
     const std::string source_name = owned_basename_;
     std::string quarantine_name;
     int rename_error = EEXIST;
-    for (unsigned attempt = 0u; attempt < kQuarantineAttempts; ++attempt) {
+    for (::safecpp::range_int<0, __int128_t{kQuarantineAttempts} + 1> attempt;
+         attempt < kQuarantineAttempts;
+         ++attempt) {
         if (!random_quarantine_name(quarantine_name)) {
             fail(diagnostic, FailurePhase::Quarantine, errno == 0 ? EIO : errno);
             return false;

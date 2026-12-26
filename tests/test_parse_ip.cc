@@ -1,5 +1,6 @@
 #include "rut/common/types.h"
 #include "rut/runtime/parse_ip.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <stdio.h>
@@ -10,10 +11,10 @@
 using namespace rut;
 
 TEST(parse_ip, canonical_ipv4_preserves_network_bytes) {
-    for (u32 part = 0; part < 4; ++part) {
-        for (u32 value = 0; value < 256; ++value) {
+    for (const auto part : ::safecpp::checked_index_range<4>::constant<4>()) {
+        for (const auto value : ::safecpp::checked_index_range<256>::constant<256>()) {
             u8 octets[] = {1, 2, 3, 4};
-            octets[part] = static_cast<u8>(value);
+            octets[part.index()] = ::safecpp::bounded_remainder<256>(value.to_u64()).to<u8>();
             char text[16];
             const auto kLength = snprintf(
                 text, sizeof(text), "%u.%u.%u.%u", octets[0], octets[1], octets[2], octets[3]);

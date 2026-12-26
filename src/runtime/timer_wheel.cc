@@ -2,6 +2,7 @@
 
 #include "rut/common/range_int.h"
 #include "rut/runtime/connection.h"
+#include "safecpp/checked_index_range.h"
 
 #include <stddef.h>  // offsetof
 
@@ -42,7 +43,9 @@ static_assert(TimerWheel::remaining_ticks(3, 1) == 2 && TimerWheel::remaining_ti
 [[nodiscard]] consteval bool yield_fallback_contract() {
     if (TimerWheel::yield_fallback_seconds(0) != 1) return false;
     static_assert(TimerWheel::kSlots <= UINT16_MAX);
-    for (u16 seconds = 1; seconds < TimerWheel::kSlots; ++seconds) {
+    for (::safecpp::range_int<1, __int128_t{TimerWheel::kSlots} + 1> seconds;
+         seconds < TimerWheel::kSlots;
+         ++seconds) {
         const auto last_ms = range_int(seconds).scaled_by<1000>();
         const auto first_ms = (last_ms - range_int<999, 1000>{}).max(range_int<0, 1>{});
         if (TimerWheel::yield_fallback_seconds(first_ms.to<u32>()) != seconds ||

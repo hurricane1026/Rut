@@ -9,6 +9,7 @@
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/shard.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -92,15 +93,18 @@ static_assert([] {
 }());
 
 TEST(grpc_proxy, stream_slot_visits_all_positions) {
-    for (i64 cursor = 0; cursor < GrpcProxyState::kStreamSlots; ++cursor) {
+    for (::safecpp::range_int<0, __int128_t{GrpcProxyState::kStreamSlots} + 1> cursor;
+         cursor < GrpcProxyState::kStreamSlots;
+         ++cursor) {
         GrpcProxyState::Slot start;
-        REQUIRE(start.try_set(cursor));
+        REQUIRE(start.try_set(cursor.value()));
         GrpcProxyState::Slot step;
         i64 visits = 0;
         do {
             const auto slot = grpc_stream_slot(start, step);
-            CHECK_EQ(slot.value(),
-                     test::checked_test_sum<i64>(cursor, visits) % GrpcProxyState::kStreamSlots);
+            CHECK_EQ(
+                slot.value(),
+                test::checked_test_sum<i64>(cursor.value(), visits) % GrpcProxyState::kStreamSlots);
             step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
             test::add_test_count(visits);
         } while (step.value() != 0);
@@ -264,9 +268,13 @@ struct GrpcBackendHealthReset {
     GrpcBackendHealthReset() { reset(); }
     ~GrpcBackendHealthReset() { reset(); }
     static void reset() {
-        for (u16 uid = 0; uid < RouteConfig::kMaxUpstreams; uid++)
-            for (u32 bid = 0; bid < UpstreamTarget::kMaxBackends; bid++) {
-                auto* h = backend_health(uid, bid);
+        for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxUpstreams} + 1> uid;
+             uid < RouteConfig::kMaxUpstreams;
+             ++uid)
+            for (::safecpp::range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> bid;
+                 bid < UpstreamTarget::kMaxBackends;
+                 ++bid) {
+                auto* h = backend_health(uid.to<::safecpp::u16>(), bid.to<unsigned>());
                 h->fails = 0;
                 h->eject_until_us = 0;
                 h->active_down = false;
@@ -895,9 +903,9 @@ struct Client {
     static bool parse_status(const uint8_t* digits, size_t length, decltype(Rpc::status)& result) {
         decltype(Rpc::status) parsed = 0;
         if (length == 0) return false;
-        for (size_t i = 0; i < length; ++i) {
+        for (::safecpp::range_int<0> i; i < length; ++i) {
             u8 digit = 0;
-            if (sub_overflow(digits[i], '0', &digit) || digit > 9 ||
+            if (sub_overflow(digits[i.index()], '0', &digit) || digit > 9 ||
                 mul_overflow(parsed, 10u, &parsed) || !try_add_to(&parsed, digit))
                 return false;
         }
@@ -921,8 +929,8 @@ struct Client {
         if (add_overflow(rpc->sent, n, &end) || (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
         auto position = rpc->sent;
-        for (size_t i = 0; i < n; i++) {
-            out[i] = rpc->wire_message ? wire[position] : byte_at(position);
+        for (::safecpp::range_int<0> i; i < n; ++i) {
+            out[i.index()] = rpc->wire_message ? wire[position] : byte_at(position);
             test::add_test_count(position);
         }
         rpc->sent = end;
@@ -946,8 +954,8 @@ struct Client {
             (rpc->wire_message && end > sizeof(wire)))
             return NGHTTP2_ERR_CALLBACK_FAILURE;
         auto position = rpc->received;
-        for (size_t i = 0; i < len; i++) {
-            if (data[i] != (rpc->wire_message ? wire[position] : byte_at(position)))
+        for (::safecpp::range_int<0> i; i < len; ++i) {
+            if (data[i.index()] != (rpc->wire_message ? wire[position] : byte_at(position)))
                 return NGHTTP2_ERR_CALLBACK_FAILURE;
             test::add_test_count(position);
         }
@@ -1379,9 +1387,9 @@ void websocket_h2_case(rut::test::TestCase* _tc,
                     CHECK_EQ(client.rpcs[11].http_status, 400u);
                     CHECK_EQ(server->requests.load(), before_missing_offer);
                     if (http1) {
-                        for (u32 mode = 9; mode <= 11; ++mode) {
-                            const auto index = test::checked_test_sum(mode, 3u);
-                            server->reply_mode = mode;
+                        for (::safecpp::range_int<9, 13> mode; mode <= 11; ++mode) {
+                            const auto index = test::checked_test_sum(mode.to<unsigned>(), 3u);
+                            server->reply_mode = mode.to<unsigned>();
                             CHECK_EQ(
                                 client.websocket_request(index, 3),
                                 test::checked_test_integer<decltype(nghttp2_frame_hd::stream_id)>(
@@ -1880,7 +1888,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
                 CHECK(sibling.body(echoed, sizeof(echoed)));
                 CHECK_EQ(server->requests.load(), 2u);
                 CHECK_EQ(server->bad_websocket_headers.load(), 0u);
-                for (u32 mode = 0; mode < 3; ++mode) {
+                for (const auto mode : ::safecpp::checked_index_range<3>::constant<3>()) {
                     H1WebSocketClient rejected;
                     CHECK(rejected.init(get_port(lfd), tls));
                     char denied[512];
@@ -1890,16 +1898,16 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
                                  "GET %s HTTP/1.1\r\nHost: ws.test\r\nConnection: "
                                  "Upgrade\r\nUpgrade: websocket\r\n"
                                  "Sec-WebSocket-Version: %s\r\nSec-WebSocket-Key: %s\r\n\r\n",
-                                 mode == 0 ? "/deny" : "/ws",
-                                 mode == 2 ? "12" : "13",
-                                 mode == 1 ? "invalid" : "dGhlIHNhbXBsZSBub25jZQ==");
+                                 mode.to<unsigned>() == 0 ? "/deny" : "/ws",
+                                 mode.to<unsigned>() == 2 ? "12" : "13",
+                                 mode.to<unsigned>() == 1 ? "invalid" : "dGhlIHNhbXBsZSBub25jZQ==");
                     CHECK(rejected.send_bytes(reinterpret_cast<const u8*>(denied), size));
                     ParsedResponse rejected_response{};
                     CHECK(rejected.header(&rejected_response));
                     CHECK_EQ(rejected_response.status_code,
-                             mode == 0   ? 403u
-                             : mode == 1 ? 400u
-                                         : 426u);
+                             mode.to<unsigned>() == 0   ? 403u
+                             : mode.to<unsigned>() == 1 ? 400u
+                                                        : 426u);
                     CHECK_EQ(server->requests.load(), 2u);
                 }
                 server->reply_mode = 1;
@@ -2268,7 +2276,8 @@ TEST(grpc_proxy, echo_reference_backpressures_upload_until_response_window_opens
         return n == 0;
     };
     auto pump = [&]() {
-        for (u32 round = 0; round < 128; ++round) {
+        for ([[maybe_unused]] const auto round :
+             ::safecpp::checked_index_range<128>::constant<128>()) {
             bool progress = false;
             if (!transfer(client.session, upstream.get(), progress) ||
                 !transfer(upstream.get(), client.session, progress))
@@ -2348,11 +2357,11 @@ struct GrpcDriveFixture {
     void bind_h2(Connection& conn, Http2Conn* h2) {
         unbind_h2(conn);
         if (!h2) return;
-        for (i64 i = 0; i < kMaxTrackedH2; ++i) {
-            if (!tracked_h2[i]) {
-                tracked_h2[i] = h2;
-                test::add_test_count(tracked_h2_gens[i]);
-                conn.h2.slot_handle = H2Handle{i, tracked_h2_gens[i]};
+        for (::safecpp::range_int<0, __int128_t{kMaxTrackedH2} + 1> i; i < kMaxTrackedH2; ++i) {
+            if (!tracked_h2[i.index()]) {
+                tracked_h2[i.index()] = h2;
+                test::add_test_count(tracked_h2_gens[i.index()]);
+                conn.h2.slot_handle = H2Handle{i.value(), tracked_h2_gens[i.index()]};
                 return;
             }
         }
@@ -2378,23 +2387,27 @@ struct GrpcDriveFixture {
         return resolve_h2(conn.h2.handle());
     }
     ConnHandle conn_handle_of(const Connection& conn) {
-        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
-            if (tracked_conns[i] == &conn) return ConnHandle{i, tracked_gens[i]};
+        for (::safecpp::range_int<0, __int128_t{kMaxTrackedConns} + 1> i; i < kMaxTrackedConns;
+             ++i) {
+            if (tracked_conns[i.index()] == &conn)
+                return ConnHandle{i.value(), tracked_gens[i.index()]};
         }
-        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
-            if (!tracked_conns[i]) {
-                tracked_conns[i] = const_cast<Connection*>(&conn);
-                test::add_test_count(tracked_gens[i]);
-                return ConnHandle{i, tracked_gens[i]};
+        for (::safecpp::range_int<0, __int128_t{kMaxTrackedConns} + 1> i; i < kMaxTrackedConns;
+             ++i) {
+            if (!tracked_conns[i.index()]) {
+                tracked_conns[i.index()] = const_cast<Connection*>(&conn);
+                test::add_test_count(tracked_gens[i.index()]);
+                return ConnHandle{i.value(), tracked_gens[i.index()]};
             }
         }
         return ConnHandle::invalid();
     }
     void unregister_conn(const Connection& conn) {
-        for (i64 i = 0; i < kMaxTrackedConns; ++i) {
-            if (tracked_conns[i] == &conn) {
-                tracked_conns[i] = nullptr;
-                test::add_test_count(tracked_gens[i]);
+        for (::safecpp::range_int<0, __int128_t{kMaxTrackedConns} + 1> i; i < kMaxTrackedConns;
+             ++i) {
+            if (tracked_conns[i.index()] == &conn) {
+                tracked_conns[i.index()] = nullptr;
+                test::add_test_count(tracked_gens[i.index()]);
             }
         }
     }
@@ -2691,8 +2704,9 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
     Connection down;
     down.reset();
     loop.bind_h2(down, h2.get());
-    for (u32 round = 0; round < Http2Conn::kMaxStreams * 3; ++round) {
-        const auto sid = client_stream_id(round);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> round; round < Http2Conn::kMaxStreams * 3;
+         ++round) {
+        const auto sid = client_stream_id(round.to<unsigned>());
         auto* stream = h2->open_stream(sid);
         REQUIRE(stream != nullptr);
         stream->manual_window = true;
@@ -2714,7 +2728,7 @@ TEST(http2_websocket, reset_releases_stream_slot_and_all_buffered_credit) {
         CHECK(stream->state == Http2StreamState::Closed);
         CHECK_EQ(h2->grpc.active, 0u);
         CHECK_EQ(h2->conn_recv_credit,
-                 test::checked_test_product(test::checked_test_sum(round, 1u), 23u));
+                 test::checked_test_product(test::checked_test_sum(round.to<unsigned>(), 1u), 23u));
         CHECK_EQ(h2->nstreams, 1u);
     }
 }
@@ -2888,10 +2902,12 @@ TEST(grpc_proxy, client_reset_restores_keepalive_after_grpc_release) {
         CHECK_FALSE(downstream.yield_armed);
         CHECK(downstream.timer_node.next != &downstream.timer_node);
         u32 timer_slot = TimerWheel::kSlots;
-        for (u32 i = 0; i < TimerWheel::kSlots; i++)
-            for (auto* node = loop.timer.slots[i].next; node != &loop.timer.slots[i];
+        for (::safecpp::range_int<0, __int128_t{TimerWheel::kSlots} + 1> i; i < TimerWheel::kSlots;
+             ++i)
+            for (auto* node = loop.timer.slots[i.index()].next;
+                 node != &loop.timer.slots[i.index()];
                  node = node->next)
-                if (node == &downstream.timer_node) timer_slot = i;
+                if (node == &downstream.timer_node) timer_slot = i.to<unsigned>();
         CHECK_EQ(timer_slot, loop.timer.slot_after(loop.keepalive_timeout));
         loop.timer.remove(&downstream);
     };
@@ -3182,9 +3198,9 @@ TEST(grpc_proxy, timer_resume_forward_uses_http2_exchange_and_replays_buffered_d
     CHECK_EQ(down_h2->grpc.active, 1u);
     CHECK(loop.grpc_upstreams.valid());
     GrpcExchange* exchange = nullptr;
-    for (u32 i = 0; i < 64; i++)
-        if (down_h2->grpc.streams[i])
-            exchange = grpc_resolve_exchange(loop.pool, down_h2->grpc.streams[i]);
+    for (const auto i : ::safecpp::checked_index_range<64>::constant<64>())
+        if (down_h2->grpc.streams[i.index()])
+            exchange = grpc_resolve_exchange(loop.pool, down_h2->grpc.streams[i.index()]);
     REQUIRE(exchange != nullptr);
     Connection* resolved_up = loop.resolve_conn(exchange->upstream);
     REQUIRE(resolved_up != nullptr);
@@ -3327,7 +3343,7 @@ TEST(grpc_proxy, resumed_jit_forward_snapshots_response_mutations) {
 }
 
 TEST(http2_websocket, upstream_failure_after_response_half_close_releases_live_upload) {
-    for (u32 mode = 0; mode < 3; ++mode) {
+    for (const auto mode : ::safecpp::checked_index_range<3>::constant<3>()) {
         GrpcDriveFixture loop;
         REQUIRE(loop.pool_ready);
         auto upstream = rut::make_mapped<Connection>();
@@ -3344,14 +3360,14 @@ TEST(http2_websocket, upstream_failure_after_response_half_close_releases_live_u
         x->upstream = loop.conn_handle_of(*upstream);
         x->upstream_stream = 1;
         x->slot_held = true;
-        x->request_end_sent = mode == 2;
+        x->request_end_sent = mode.to<unsigned>() == 2;
         REQUIRE(grpc_attach(*h2, x));
-        if (mode == 0) {
+        if (mode.to<unsigned>() == 0) {
             GrpcClientDispatch<GrpcDriveFixture> dispatch{&loop, loop.conn_handle_of(*upstream)};
             grpc_response_reset<GrpcDriveFixture>(&dispatch, *h2, 1, Http2Error::Cancel);
         } else
             grpc_connection_closed<GrpcDriveFixture>(&loop, *upstream);
-        CHECK_EQ(x->failure, mode == 0 ? 1u : mode == 1 ? 14u : 0u);
+        CHECK_EQ(x->failure, mode.to<unsigned>() == 0 ? 1u : mode.to<unsigned>() == 1 ? 14u : 0u);
         CHECK_FALSE(x->upstream.valid());
         CHECK(!x->slot_held);
         CHECK_EQ(h2->grpc.active, 0u);
@@ -3385,16 +3401,17 @@ TEST(grpc_proxy, upstream_session_close_releases_slots_with_blocked_downstream) 
     REQUIRE(upstream_h2.open_stream(1) != nullptr);
     REQUIRE(upstream_h2.open_stream(3) != nullptr);
     GrpcExchange* exchanges[2];
-    for (u32 i = 0; i < 2; i++) {
-        exchanges[i] = grpc_allocate_exchange(loop.pool);
-        REQUIRE(exchanges[i] != nullptr);
-        exchanges[i]->downstream = loop.conn_handle_of(downstream);
-        exchanges[i]->upstream = loop.conn_handle_of(upstream);
-        exchanges[i]->downstream_stream = exchanges[i]->upstream_stream = client_stream_id(i);
-        exchanges[i]->slot_held = true;
-        exchanges[i]->upstream_id = test::checked_test_sum<u16>(7u, i);
-        downstream_h2.grpc.streams[i] = exchanges[i]->handle;
-        upstream_h2.grpc.streams[i] = exchanges[i]->handle;
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        exchanges[i.index()] = grpc_allocate_exchange(loop.pool);
+        REQUIRE(exchanges[i.index()] != nullptr);
+        exchanges[i.index()]->downstream = loop.conn_handle_of(downstream);
+        exchanges[i.index()]->upstream = loop.conn_handle_of(upstream);
+        exchanges[i.index()]->downstream_stream = exchanges[i.index()]->upstream_stream =
+            client_stream_id(i.to<unsigned>());
+        exchanges[i.index()]->slot_held = true;
+        exchanges[i.index()]->upstream_id = test::checked_test_sum<u16>(7u, i.to<unsigned>());
+        downstream_h2.grpc.streams[i.index()] = exchanges[i.index()]->handle;
+        upstream_h2.grpc.streams[i.index()] = exchanges[i.index()]->handle;
     }
     downstream_h2.grpc.active = upstream_h2.grpc.active = 2;
     grpc_connection_closed<GrpcDriveFixture>(&loop, upstream);
@@ -3764,7 +3781,9 @@ TEST(grpc_proxy, h2_receive_promotion_replaces_full_ordinary_slice) {
     REQUIRE(conn != nullptr);
     const u32 ordinary = conn->recv_buf.capacity();
     REQUIRE(ordinary < kDefaultMaxFrameSize + kFrameHeaderSize);
-    for (u32 i = 0; i < ordinary; i++) conn->recv_buf.write_ptr()[i] = static_cast<u8>(i);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < ordinary; ++i)
+        conn->recv_buf.write_ptr()[i.index()] =
+            ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
     conn->recv_buf.commit(ordinary);
     u8* old = conn->recv_slice.data();
     REQUIRE(grpc_grow_recv(&loop, *conn));
@@ -3794,7 +3813,9 @@ TEST(grpc_proxy, failed_connect_ejects_selected_backend) {
     auto* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
     const u64 now = monotonic_us();
-    for (u32 i = 0; i < kBackendFailThreshold; i++) {
+    for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> i;
+         i < kBackendFailThreshold;
+         ++i) {
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
         conn->upstream_idx = 0;
@@ -3812,7 +3833,7 @@ TEST(grpc_proxy, successful_rpc_clears_consecutive_failures) {
     REQUIRE(loop->init(0, -1).has_value());
     auto* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
-    for (u32 i = 0; i < 2; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         Connection* conn = loop->alloc_conn();
         REQUIRE(conn != nullptr);
         conn->upstream_idx = 0;
@@ -4027,18 +4048,19 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     Connection downs[2];
     Http2Conn down_h2[2];
     u8 down_send[2][512]{};
-    for (u32 i = 0; i < 2; i++) {
-        downs[i].reset();
-        downs[i].send_slice = SliceSlot::from_raw(down_send[i], SlicePool::kSliceSize);
-        downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        downs[i.index()].reset();
+        downs[i.index()].send_slice =
+            SliceSlot::from_raw(down_send[i.index()], SlicePool::kSliceSize);
+        downs[i.index()].send_buf.bind(down_send[i.index()], sizeof(down_send[i.index()]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
-        bind_test_receive_buffer(downs[i], recv, SlicePool::kSliceSize);
-        down_h2[i].init_client();
-        loop.bind_h2(downs[i], &down_h2[i]);
-        downs[i].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
-        REQUIRE(down_h2[i].open_stream(1) != nullptr);
-        if (i == 0) REQUIRE(down_h2[i].open_stream(3) != nullptr);
+        bind_test_receive_buffer(downs[i.index()], recv, SlicePool::kSliceSize);
+        down_h2[i.index()].init_client();
+        loop.bind_h2(downs[i.index()], &down_h2[i.index()]);
+        downs[i.index()].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
+        REQUIRE(down_h2[i.index()].open_stream(1) != nullptr);
+        if (i.to<unsigned>() == 0) REQUIRE(down_h2[i.index()].open_stream(3) != nullptr);
     }
     REQUIRE(upstream_h2.open_stream(1) != nullptr);
     REQUIRE(upstream_h2.open_stream(3) != nullptr);
@@ -4047,13 +4069,13 @@ TEST(grpc_proxy, deadline_cascade_handles_upstream_sync_close_safely) {
     REQUIRE(expired != nullptr);
     REQUIRE(active != nullptr);
     GrpcExchange* exchanges[] = {expired, active};
-    for (u32 i = 0; i < 2; i++) {
-        auto* x = exchanges[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        auto* x = exchanges[i.index()];
         x->upstream = loop.conn_handle_of(upstream);
         x->downstream = loop.conn_handle_of(downs[0]);
-        x->upstream_stream = i ? 3 : 1;
-        x->downstream_stream = i ? 3 : 1;
-        x->upstream_id = i;
+        x->upstream_stream = i.to<unsigned>() ? 3 : 1;
+        x->downstream_stream = i.to<unsigned>() ? 3 : 1;
+        x->upstream_id = i.to<unsigned>();
         x->slot_held = true;
         x->request_headers_sent = true;
         REQUIRE(grpc_attach(upstream_h2, x));
@@ -4088,18 +4110,19 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     Connection downs[2];
     Http2Conn down_h2[2];
     u8 down_send[2][512]{};
-    for (u32 i = 0; i < 2; i++) {
-        downs[i].reset();
-        downs[i].send_slice = SliceSlot::from_raw(down_send[i], SlicePool::kSliceSize);
-        downs[i].send_buf.bind(down_send[i], sizeof(down_send[i]));
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
+        downs[i.index()].reset();
+        downs[i.index()].send_slice =
+            SliceSlot::from_raw(down_send[i.index()], SlicePool::kSliceSize);
+        downs[i.index()].send_buf.bind(down_send[i.index()], sizeof(down_send[i.index()]));
         auto* recv = loop.pool.alloc();
         REQUIRE(recv != nullptr);
-        bind_test_receive_buffer(downs[i], recv, SlicePool::kSliceSize);
-        down_h2[i].init_client();
-        loop.bind_h2(downs[i], &down_h2[i]);
-        downs[i].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
-        REQUIRE(down_h2[i].open_stream(1) != nullptr);
-        if (i == 0) REQUIRE(down_h2[i].open_stream(3) != nullptr);
+        bind_test_receive_buffer(downs[i.index()], recv, SlicePool::kSliceSize);
+        down_h2[i.index()].init_client();
+        loop.bind_h2(downs[i.index()], &down_h2[i.index()]);
+        downs[i.index()].on_close = &grpc_connection_closed<SyncCloseGrpcDriveFixture>;
+        REQUIRE(down_h2[i.index()].open_stream(1) != nullptr);
+        if (i.to<unsigned>() == 0) REQUIRE(down_h2[i.index()].open_stream(3) != nullptr);
     }
     REQUIRE(upstream_h2.open_stream(1) != nullptr);
     REQUIRE(upstream_h2.open_stream(3) != nullptr);
@@ -4108,13 +4131,13 @@ TEST(grpc_proxy, timer_arm_failure_cascade_handles_upstream_sync_close_safely) {
     REQUIRE(expired != nullptr);
     REQUIRE(active != nullptr);
     GrpcExchange* exchanges[] = {expired, active};
-    for (u32 i = 0; i < 2; i++) {
-        auto* x = exchanges[i];
+    for (::safecpp::range_int<0, 3> i; i < 2; ++i) {
+        auto* x = exchanges[i.index()];
         x->upstream = loop.conn_handle_of(upstream);
         x->downstream = loop.conn_handle_of(downs[0]);
-        x->upstream_stream = i ? 3 : 1;
-        x->downstream_stream = i ? 3 : 1;
-        x->upstream_id = i;
+        x->upstream_stream = i.to<unsigned>() ? 3 : 1;
+        x->downstream_stream = i.to<unsigned>() ? 3 : 1;
+        x->upstream_id = i.to<unsigned>();
         x->slot_held = true;
         x->request_headers_sent = true;
         REQUIRE(grpc_attach(upstream_h2, x));
@@ -4165,7 +4188,9 @@ TEST(grpc_proxy, repeated_settings_success_does_not_clear_active_rpc_failures) {
     loop.bind_h2(conn, &h2);
     conn.upstream_idx = 0;
     conn.upstream_backend_idx = 0;
-    for (u32 i = 0; i < kBackendFailThreshold; i++) {
+    for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> i;
+         i < kBackendFailThreshold;
+         ++i) {
         h2.grpc.session_failure_recorded = false;
         h2.peer_settings_seen = false;
         h2.grpc.connected_at_us = 1;
@@ -4185,7 +4210,9 @@ TEST(grpc_proxy, upstream_send_failure_records_handshake_health_once) {
     auto* health = backend_health(0, 0);
     REQUIRE(health != nullptr);
     GrpcDriveFixture loop;
-    for (u32 i = 0; i < kBackendFailThreshold; i++) {
+    for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> i;
+         i < kBackendFailThreshold;
+         ++i) {
         Connection conn;
         conn.reset();
         Http2Conn h2;
@@ -4200,12 +4227,12 @@ TEST(grpc_proxy, upstream_send_failure_records_handshake_health_once) {
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, test::checked_test_sum(i, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(i.to<unsigned>(), 1u));
         CHECK(backend_ejected(0, 0, monotonic_us()) ==
-              (test::checked_test_sum(i, 1u) >= kBackendFailThreshold));
+              (test::checked_test_sum(i.to<unsigned>(), 1u) >= kBackendFailThreshold));
         grpc_on_upstream_sent<GrpcDriveFixture>(
             &loop, conn, {conn.id, -EPIPE, 0, 0, IoEventType::Send, 0});
-        CHECK_EQ(health->fails, test::checked_test_sum(i, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(i.to<unsigned>(), 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -4719,7 +4746,8 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         u8 recv[512]{};
         u8 send[512]{};
         REQUIRE(len <= sizeof(recv));
-        for (u32 i = 0; i < len; i++) recv[i] = bytes[i];
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < len; ++i)
+            recv[i.index()] = bytes[i.index()];
         bind_test_receive_buffer(conn, recv, sizeof(recv));
         conn.send_slice = SliceSlot::from_raw(send, SlicePool::kSliceSize);
         conn.send_buf.bind(send, sizeof(send));
@@ -4737,7 +4765,8 @@ TEST(grpc_proxy, upstream_settings_health_uses_actual_h2_processing_order) {
         loop.closed = false;
         grpc_on_upstream_data<GrpcDriveFixture>(
             &loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 1});
-        for (u32 pass = 0; pass < 2 && conn.recv_buf.len() && !loop.closed; pass++)
+        for (::safecpp::range_int<0, 3> pass; pass < 2 && conn.recv_buf.len() && !loop.closed;
+             ++pass)
             grpc_on_upstream_data<GrpcDriveFixture>(
                 &loop, conn, {conn.id, 1, 0, 0, IoEventType::Recv, 1});
         CHECK_EQ(loop.closed, expect_close);
@@ -4790,7 +4819,9 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
     Http2Settings settings;
     settings.set_defaults();
 
-    for (u32 attempt = 0; attempt < kBackendFailThreshold; attempt++) {
+    for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> attempt;
+         attempt < kBackendFailThreshold;
+         ++attempt) {
         Connection conn;
         conn.reset();
         u8 recv[128]{};
@@ -4824,7 +4855,7 @@ TEST(grpc_proxy, accepted_unfinished_rpc_eof_ejects_fresh_sessions) {
         grpc_on_upstream_data<GrpcDriveFixture>(
             &loop, conn, {conn.id, 0, 0, 0, IoEventType::Recv, 0});
         CHECK(loop.closed);
-        CHECK_EQ(health->fails, test::checked_test_sum(attempt, 1u));
+        CHECK_EQ(health->fails, test::checked_test_sum(attempt.to<unsigned>(), 1u));
     }
     CHECK_EQ(health->fails, kBackendFailThreshold);
     CHECK(backend_ejected(0, 0, monotonic_us()));
@@ -5094,7 +5125,9 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     REQUIRE(conn != nullptr);
     REQUIRE(conn->tls_in_slice.map_anonymous(17408));
     conn->tls_in_buf.bind(conn->tls_in_slice.data(), 17408);
-    for (u32 i = 0; i < 64; i++) conn->tls_in_buf.write_ptr()[i] = static_cast<u8>(i ^ 0x5a);
+    for (::safecpp::range_int<0, 65> i; i < 64; ++i)
+        conn->tls_in_buf.write_ptr()[i.index()] =
+            ::rut::test::checked_test_integer<u8>(i.to<unsigned>() ^ 0x5a);
     conn->tls_in_buf.commit(64);
     const u32 before = loop.pool.bulk_available();
     REQUIRE_GT(before, 0u);
@@ -5102,7 +5135,9 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     CHECK(loop.pool.is_bulk(conn->tls_in_slice.data()));
     CHECK_EQ(loop.pool.bulk_available(), test::checked_test_difference(before, 1u));
     CHECK_EQ(conn->tls_in_buf.len(), 64u);
-    for (u32 i = 0; i < 64; i++) CHECK_EQ(conn->tls_in_buf.data()[i], static_cast<u8>(i ^ 0x5a));
+    for (::safecpp::range_int<0, 65> i; i < 64; ++i)
+        CHECK_EQ(conn->tls_in_buf.data()[i.index()],
+                 ::rut::test::checked_test_integer<u8>(i.to<unsigned>() ^ 0x5a));
     loop.free_tls_in_buf(*conn);
     CHECK_EQ(loop.pool.bulk_available(), before);
     CHECK(conn->tls_in_slice.data() == nullptr);
@@ -5124,7 +5159,8 @@ TEST(grpc_proxy, io_uring_tls_h2_bulk_input_is_bounded_and_released) {
     CHECK_EQ(exhausted.tls_in_buf.data()[0], 0xa7u);
     loop.free_tls_in_buf(exhausted);
     CHECK(exhausted.tls_in_slice.empty());
-    for (u32 i = 0; i < loan_count; i++) loop.pool.free(loans[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < loan_count; ++i)
+        loop.pool.free(loans[i.index()]);
     loop.force_close_all();
     loop.shutdown();
 }
@@ -5468,10 +5504,12 @@ void tls_rejection_case(rut::test::TestCase* _tc, u32 mode) {
 }
 }  // namespace
 TEST(grpc_proxy, upstream_tls_rejections_epoll) {
-    for (u32 mode = 0; mode < 7; mode++) tls_rejection_case<EpollEventLoop>(_tc, mode);
+    for (const auto mode : ::safecpp::checked_index_range<7>::constant<7>())
+        tls_rejection_case<EpollEventLoop>(_tc, mode.to<unsigned>());
 }
 TEST(grpc_proxy, upstream_tls_rejections_iouring) {
-    for (u32 mode = 0; mode < 7; mode++) tls_rejection_case<IoUringEventLoop>(_tc, mode);
+    for (const auto mode : ::safecpp::checked_index_range<7>::constant<7>())
+        tls_rejection_case<IoUringEventLoop>(_tc, mode.to<unsigned>());
 }
 
 TEST(grpc_proxy, content_length_preserves_output_on_invalid_input) {
@@ -5642,7 +5680,10 @@ TEST(grpc_proxy, log_overflow_does_not_duplicate_or_lose_rpc_accounting) {
     auto ring = rut::make_mapped<AccessLogRing>();
     ring->init();
     AccessLogEntry entry{};
-    for (u32 i = 0; i < AccessLogRing::kCapacity; i++) CHECK(ring->push(entry));
+    for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
+         i < AccessLogRing::kCapacity;
+         ++i)
+        CHECK(ring->push(entry));
     struct Loop {
         ShardMetrics* metrics;
         AccessLogRing* access_log;
@@ -5976,11 +6017,12 @@ TEST(load_balance, grpc_dispatch_balances_independent_rpcs_and_releases_on_close
                                 {{":path", 5}, {"/Echo", 5}},
                                 {{":authority", 10}, {"x", 1}},
                                 {{"content-type", 12}, {"application/grpc", 16}}};
-    for (u16 i = 0; i < 4; ++i) {
-        const u32 sid = 2u * i + 1u;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const unsigned sid = ::rut::test::checked_test_sum<unsigned int>(
+            ::rut::test::checked_test_product<unsigned int>(2u, i.to<unsigned short>()), 1u);
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = {
-            test::checked_test_sum<u16>(i, 1u),
+            test::checked_test_sum<u16>(i.to<unsigned short>(), 1u),
             i == 2 ? LoadBalancePolicy::RoundRobin : LoadBalancePolicy::LeastRequests};
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(loop.pool, *down_h2, sid);
@@ -6063,11 +6105,12 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
         lit_str("tenant"), 1, lit_str("0123456789abcdef0123456789abcdef"), hash.hash_digest));
     const u32 selected = select_forward_backend(cfg.get(), 0, hash, 0, 2, 0, 0);
     REQUIRE(selected < 2);
-    for (u16 i = 0; i < 4; ++i) {
-        const u32 sid = 2u * i + 1u;
+    for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
+        const unsigned sid = ::rut::test::checked_test_sum<unsigned int>(
+            ::rut::test::checked_test_product<unsigned int>(2u, i.to<unsigned short>()), 1u);
         REQUIRE(down_h2->open_stream(sid) != nullptr);
         down->forward_load_balance = hash;
-        down->forward_load_balance.site = test::checked_test_sum<u16>(i, 1u);
+        down->forward_load_balance.site = test::checked_test_sum<u16>(i.to<unsigned short>(), 1u);
         REQUIRE(grpc_start_impl(&loop, *down, sid, cfg.get(), 0, hs, 5, req, false));
         auto* rpc = grpc_find(loop.pool, *down_h2, sid);
         REQUIRE(rpc != nullptr);

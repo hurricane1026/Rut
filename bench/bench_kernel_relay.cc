@@ -7,6 +7,7 @@
 #include "rut/common/types.h"
 #include "rut/runtime/ebpf_handoff.h"
 #include "rut/runtime/slice_pool.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -88,13 +89,13 @@ void close_pair(Pair& pair) {
         if (!kernel.retire(pair.source_cookie, pair.target_cookie))
             count(counters.retirement_failures);
     }
-    for (u32 side = 0; side < 2; ++side) {
-        if (pair.fds[side] >= 0) {
-            epoll_ctl(poll_fd, EPOLL_CTL_DEL, pair.fds[side], nullptr);
-            close(pair.fds[side]);
-            pair.fds[side] = -1;
+    for (const auto side : ::safecpp::checked_index_range<2>::constant<2>()) {
+        if (pair.fds[side.index()] >= 0) {
+            epoll_ctl(poll_fd, EPOLL_CTL_DEL, pair.fds[side.index()], nullptr);
+            close(pair.fds[side.index()]);
+            pair.fds[side.index()] = -1;
         }
-        auto& dir = pair.directions[side];
+        auto& dir = pair.directions[side.index()];
         for (int& fd : dir.pipe_fds) {
             if (fd >= 0) close(fd);
             fd = -1;
@@ -141,7 +142,7 @@ bool pump(Pair& pair, u32 side) {
         }
         return true;
     }
-    for (u32 turn = 0; turn < 16; ++turn) {
+    for ([[maybe_unused]] const auto turn : ::safecpp::checked_index_range<16>::constant<16>()) {
         if (dir.pending != 0) {
             count(counters.writes);
             const ssize_t kN =
@@ -212,13 +213,13 @@ bool arm(Pair& pair, u32 index, u32 side, int operation) {
 }
 
 bool accept_pair(int client, u16 origin_port) {
-    u32 index = 0;
-    while (index < kConnections && pairs[index].active) ++index;
+    range_int<0, __int128_t{kConnections} + 1> index;
+    while (index < kConnections && pairs[index.index()].active) ++index;
     if (index == kConnections) {
         close(client);
         return false;
     }
-    auto& pair = pairs[index];
+    auto& pair = pairs[index.index()];
     pair.active = true;
     pair.generation = pair.generation.next();
     if (pair.generation.raw() == 0) pair.generation = pair.generation.next();
@@ -246,7 +247,8 @@ bool accept_pair(int client, u16 origin_port) {
         pair.connected = true;
     else if (errno != EINPROGRESS)
         return false;
-    return arm(pair, index, 0, EPOLL_CTL_ADD) && arm(pair, index, 1, EPOLL_CTL_ADD);
+    return arm(pair, index.to<unsigned>(), 0, EPOLL_CTL_ADD) &&
+           arm(pair, index.to<unsigned>(), 1, EPOLL_CTL_ADD);
 }
 }  // namespace
 
@@ -316,8 +318,8 @@ int main(int argc, char** argv) {
             return 2;
         }
         count(counters.events, range_int(kCount).max(range_int<0, 1>{}).to_u64());
-        for (int i = 0; i < kCount; ++i) {
-            const u64 kToken = events[i].data.u64;
+        for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < kCount; ++i) {
+            const u64 kToken = events[i.index()].data.u64;
             if (kToken == 0) {
                 for (;;) {
                     const int kClient =
@@ -403,12 +405,14 @@ int main(int argc, char** argv) {
                 close_pair(pair);
         }
         if (use_ebpf) {
-            for (u32 index = 0; index < kConnections; ++index) {
-                auto& pair = pairs[index];
+            for (::safecpp::range_int<0, __int128_t{kConnections} + 1> index; index < kConnections;
+                 ++index) {
+                auto& pair = pairs[index.index()];
                 if (pair.active && pair.draining_output &&
                     (!pump(pair, 1) ||
                      (pair.directions[0].shutdown_sent && pair.directions[1].shutdown_sent) ||
-                     !arm(pair, index, 0, EPOLL_CTL_MOD) || !arm(pair, index, 1, EPOLL_CTL_MOD)))
+                     !arm(pair, index.to<unsigned>(), 0, EPOLL_CTL_MOD) ||
+                     !arm(pair, index.to<unsigned>(), 1, EPOLL_CTL_MOD)))
                     close_pair(pair);
             }
         }

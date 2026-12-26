@@ -1,6 +1,7 @@
 // Graceful shutdown + connection draining tests.
 #include "rut/runtime/drain.h"
 #include "rut/runtime/event_loop.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "test_helpers.h"
 
@@ -27,14 +28,15 @@ static bool inject_custom_upstream_resp(SmallLoop& loop, Connection& c, const ch
     while (resp[resp_len]) rut::test::add_test_count(resp_len);
     if (resp_len > c.upstream_recv_buf.write_avail()) return false;
     rut::u8* dst = c.upstream_recv_buf.write_ptr();
-    for (rut::u32 i = 0; i < resp_len; i++) dst[i] = static_cast<rut::u8>(resp[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < resp_len; ++i)
+        dst[i.index()] = ::rut::byte_value(resp[i.index()]);
     c.upstream_recv_buf.commit(resp_len);
 
     IoEvent ev = make_ev(c.id, IoEventType::UpstreamRecv, static_cast<rut::i32>(resp_len));
     loop.backend.inject(ev);
     IoEvent events[8];
     rut::u32 n = loop.backend.wait(events, 8);
-    for (rut::u32 i = 0; i < n; i++) loop.dispatch(events[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i) loop.dispatch(events[i.index()]);
     return true;
 }
 
@@ -93,20 +95,20 @@ TEST(drain_config, defaults) {
 
 TEST(drain_prob, always_true_at_deadline) {
     // At elapsed == period, every connection should close.
-    for (rut::u32 id = 0; id < 100; id++) {
-        CHECK(rut::should_drain_close(id, 1000, 1030, 30));
+    for (const auto id : ::safecpp::checked_index_range<100>::constant<100>()) {
+        CHECK(rut::should_drain_close(id.to<unsigned>(), 1000, 1030, 30));
     }
 }
 
 TEST(drain_prob, always_true_past_deadline) {
-    for (rut::u32 id = 0; id < 100; id++) {
-        CHECK(rut::should_drain_close(id, 1000, 1100, 30));
+    for (const auto id : ::safecpp::checked_index_range<100>::constant<100>()) {
+        CHECK(rut::should_drain_close(id.to<unsigned>(), 1000, 1100, 30));
     }
 }
 
 TEST(drain_prob, always_true_zero_period) {
-    for (rut::u32 id = 0; id < 100; id++) {
-        CHECK(rut::should_drain_close(id, 1000, 1000, 0));
+    for (const auto id : ::safecpp::checked_index_range<100>::constant<100>()) {
+        CHECK(rut::should_drain_close(id.to<unsigned>(), 1000, 1000, 0));
     }
 }
 
@@ -117,8 +119,9 @@ TEST(drain_prob, clock_before_drain_start_closes) {
 TEST(drain_prob, none_at_start) {
     // At elapsed == 0, threshold < 0 is never true → no closes.
     rut::u32 closed = 0;
-    for (rut::u32 id = 0; id < 1000; id++) {
-        if (rut::should_drain_close(id, 1000, 1000, 30)) rut::test::add_test_count(closed);
+    for (const auto id : ::safecpp::checked_index_range<1000>::constant<1000>()) {
+        if (rut::should_drain_close(id.to<unsigned>(), 1000, 1000, 30))
+            rut::test::add_test_count(closed);
     }
     CHECK_EQ(closed, 0u);
 }
@@ -128,8 +131,9 @@ TEST(drain_prob, increases_over_time) {
     // Use large sample for statistical stability.
     auto count_closes = [](rut::u64 elapsed, rut::u32 period) {
         rut::u32 closed = 0;
-        for (rut::u32 id = 0; id < 10000; id++) {
-            if (rut::should_drain_close(id, 0, elapsed, period)) rut::test::add_test_count(closed);
+        for (const auto id : ::safecpp::checked_index_range<10000>::constant<10000>()) {
+            if (rut::should_drain_close(id.to<unsigned>(), 0, elapsed, period))
+                rut::test::add_test_count(closed);
         }
         return closed;
     };
@@ -331,26 +335,26 @@ TEST(drain_pool, all_slices_returned_after_drain) {
 
     // Accept 5 connections, complete their request cycles
     rut::u32 cids[5];
-    for (rut::u32 i = 0; i < 5; i++) {
-        loop.inject_and_dispatch(
-            make_ev(0, IoEventType::Accept, rut::test::checked_test_sum<int>(100, i)));
-        auto* c = loop.find_fd(rut::test::checked_test_sum<int>(100, i));
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        loop.inject_and_dispatch(make_ev(
+            0, IoEventType::Accept, rut::test::checked_test_sum<int>(100, i.to<unsigned>())));
+        auto* c = loop.find_fd(rut::test::checked_test_sum<int>(100, i.to<unsigned>()));
         REQUIRE(c != nullptr);
-        cids[i] = c->id;
+        cids[i.index()] = c->id;
         REQUIRE(dispatch_complete_test_request(loop, *c));
-        rut::u32 send_len = loop.conns[cids[i]].send_buf.len();
-        loop.inject_and_dispatch(
-            make_ev(cids[i], IoEventType::Send, static_cast<rut::i32>(send_len)));
+        auto send_len = loop.conns[cids[i.index()]].send_buf.len();
+        loop.inject_and_dispatch(make_ev(
+            cids[i.index()], IoEventType::Send, ::rut::test::checked_test_integer<int>(send_len)));
         // Connection closed by drain (keep_alive=false)
-        CHECK_EQ(loop.conns[cids[i]].fd, -1);
+        CHECK_EQ(loop.conns[cids[i.index()]].fd, -1);
     }
 
     // Sync backend: all connections freed immediately during dispatch.
     CHECK_EQ(loop.free_top, SmallLoop::kMaxConns);
     // Slice pointers cleared by reset.
-    for (rut::u32 i = 0; i < 5; i++) {
-        CHECK_EQ(loop.conns[cids[i]].recv_slice.data(), nullptr);
-        CHECK_EQ(loop.conns[cids[i]].send_slice.data(), nullptr);
+    for (const auto i : ::safecpp::checked_index_range<5>::constant<5>()) {
+        CHECK_EQ(loop.conns[cids[i.index()]].recv_slice.data(), nullptr);
+        CHECK_EQ(loop.conns[cids[i.index()]].send_slice.data(), nullptr);
     }
 }
 

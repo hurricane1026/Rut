@@ -5,6 +5,7 @@
 #include "rut/native_build_id.h"
 #include "rut/native_program.h"
 #include "rut/runtime/json.h"
+#include "safecpp/checked_index_range.h"
 
 namespace rut::native {
 // Private, same-build ABI. Artifacts contain executable code and are trusted
@@ -163,15 +164,15 @@ template <typename F>
 // from owned routes; function pointers use a separate symbol table.
 template <typename F>
 bool visit_views(RouteConfig& c, F f) {
-    for (u32 i = 0; i < c.response_body_count; i++)
-        if (!f(c.response_bodies[i].data, c.response_bodies[i].len)) return false;
-    for (u32 i = 0; i < c.header_pool_used; i++) {
-        if (!f(c.header_keys[i].data, c.header_keys[i].len) ||
-            !f(c.header_values[i].data, c.header_values[i].len))
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.response_body_count; ++i)
+        if (!f(c.response_bodies[i.index()].data, c.response_bodies[i.index()].len)) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.header_pool_used; ++i) {
+        if (!f(c.header_keys[i.index()].data, c.header_keys[i.index()].len) ||
+            !f(c.header_values[i.index()].data, c.header_values[i.index()].len))
             return false;
     }
     auto str = [&](Str& s) { return f(s.ptr, s.len.value()); };
-    for (u32 i = 0; i < c.route_count; i++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.route_count; ++i) {
         auto rewrite = [&](WsTextRewrite& r) {
             if (r.source == WsTextSource::Dynamic)
                 return !r.prefix.ptr && !r.prefix.len.value() && !r.suffix.ptr &&
@@ -186,46 +187,51 @@ bool visit_views(RouteConfig& c, F f) {
                 return r.source_path.len.value() <= json::kMaxBytes && str(r.source_path);
             return r.source_path.ptr == nullptr && r.source_path.len.value() == 0;
         };
-        if (!rewrite(c.routes[i].ws_forward_text) || !str(c.routes[i].ws_close_reason) ||
-            !str(c.routes[i].ws_subprotocol))
+        if (!rewrite(c.routes[i.index()].ws_forward_text) ||
+            !str(c.routes[i.index()].ws_close_reason) || !str(c.routes[i.index()].ws_subprotocol))
             return false;
-        if (c.routes[i].ws_forward_text_count > kWsMaxForwardTexts) return false;
-        for (u32 j = 0; j < c.routes[i].ws_forward_text_count; j++)
-            if (!rewrite(c.routes[i].ws_forward_texts[j])) return false;
-        if (c.routes[i].ws_close_policy_count > kWsMaxClosePolicies) return false;
-        for (u32 j = 0; j < c.routes[i].ws_close_policy_count; j++)
-            if (!str(c.routes[i].ws_close_policies[j].reason)) return false;
+        if (c.routes[i.index()].ws_forward_text_count > kWsMaxForwardTexts) return false;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+             j < c.routes[i.index()].ws_forward_text_count;
+             ++j)
+            if (!rewrite(c.routes[i.index()].ws_forward_texts[j.index()])) return false;
+        if (c.routes[i.index()].ws_close_policy_count > kWsMaxClosePolicies) return false;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j;
+             j < c.routes[i.index()].ws_close_policy_count;
+             ++j)
+            if (!str(c.routes[i.index()].ws_close_policies[j.index()].reason)) return false;
     }
-    for (u32 i = 0; i < c.response_policy_count; i++) {
-        auto& p = c.response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.response_policy_count; ++i) {
+        auto& p = c.response_policies[i.index()];
         if (!str(p.server)) return false;
-        for (u32 j = 0; j < p.hide_header_count; j++)
-            if (!str(p.hide_headers[j])) return false;
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < p.hide_header_count; ++j)
+            if (!str(p.hide_headers[j.index()])) return false;
     }
-    for (u32 i = 0; i < c.failure_policy_count; i++) {
-        auto& p = c.failure_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.failure_policy_count; ++i) {
+        auto& p = c.failure_policies[i.index()];
         if (!str(p.reason) || !str(p.content_type) || !str(p.server) || !str(p.body)) return false;
     }
-    for (u32 i = 0; i < c.target_transform_count; i++) {
-        auto& p = c.target_transforms[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.target_transform_count; ++i) {
+        auto& p = c.target_transforms[i.index()];
         if (!str(p.strip_prefix) || !str(p.replace_prefix)) return false;
     }
-    for (u32 i = 0; i < c.redirect_policy_count; i++) {
-        auto& p = c.redirect_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.redirect_policy_count; ++i) {
+        auto& p = c.redirect_policies[i.index()];
         if (!str(p.reason) || !str(p.server) || !str(p.content_type) || !str(p.static_authority) ||
             !str(p.target_path) || !str(p.body))
             return false;
     }
-    for (u32 i = 0; i < c.strict_local_response_policy_count; i++) {
-        auto& p = c.strict_local_response_policies[i];
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.strict_local_response_policy_count;
+         ++i) {
+        auto& p = c.strict_local_response_policies[i.index()];
         if (!str(p.reason) || !str(p.content_type) || !str(p.server) || !str(p.body)) return false;
     }
     if (c.rs256_configuration_count > Rs256Policies::kMaxPolicies) return false;
-    for (u32 i = 0; i < c.rs256_configuration_count; ++i)
-        if (!str(c.rs256_configurations[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.rs256_configuration_count; ++i)
+        if (!str(c.rs256_configurations[i.index()])) return false;
     if (c.es256_configuration_count > Es256Policies::kMaxPolicies) return false;
-    for (u32 i = 0; i < c.es256_configuration_count; ++i)
-        if (!str(c.es256_configurations[i])) return false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.es256_configuration_count; ++i)
+        if (!str(c.es256_configurations[i.index()])) return false;
     return true;
 }
 }  // namespace rut::native

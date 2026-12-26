@@ -3,6 +3,7 @@
 // known-answer frames from RFC 6455 §5.7.
 
 #include "rut/runtime/ws_frame.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstring>
 
@@ -73,14 +74,16 @@ TEST(ws_frame_rfc, masked_payload_can_be_decoded_in_arbitrary_chunks) {
     u8 masked[sizeof(expected) - 1];
     memcpy(masked, expected, sizeof(masked));
     ws_unmask(masked, sizeof(masked), key);
-    for (u32 split = 0; split <= sizeof(masked); ++split) {
+    for (::safecpp::range_int<0, __int128_t{sizeof(masked)} + 2> split; split <= sizeof(masked);
+         ++split) {
         u8 decoded[sizeof(masked)];
         memcpy(decoded, masked, sizeof(decoded));
-        ws_unmask_chunk(decoded, split, key, 0);
-        ws_unmask_chunk(decoded + split,
-                        test::checked_test_difference<size_t>(sizeof(decoded), split),
-                        key,
-                        split);
+        ws_unmask_chunk(decoded, split.to<unsigned>(), key, 0);
+        ws_unmask_chunk(
+            decoded + split.to<unsigned>(),
+            test::checked_test_difference<size_t>(sizeof(decoded), split.to<unsigned>()),
+            key,
+            split.to<unsigned>());
         CHECK_EQ(memcmp(decoded, expected, sizeof(decoded)), 0);
     }
     u8 byte = 0;
@@ -253,13 +256,14 @@ TEST(ws_frame_write, refuses_frames_the_parser_would_reject) {
 
 TEST(ws_frame_write, rejects_reserved_and_out_of_range_opcodes_without_writing) {
     const u8 key[4] = {0, 0, 0, 0};
-    for (u32 value = 0; value <= 255; ++value) {
-        const auto opcode = static_cast<WsOpcode>(value);
+    for (::safecpp::range_int<0, 257> value; value <= 255; ++value) {
+        const auto opcode = WsOpcode{::rut::test::checked_test_integer<u8>(value.to<unsigned>())};
         if (ws_opcode_valid(opcode)) continue;
         u8 header[kWsMaxHeaderSize];
         memset(header, 0xa5, sizeof(header));
         CHECK_EQ(ws_write_header(header, opcode, true, false, key, 0), 0u);
-        for (u32 i = 0; i < sizeof(header); ++i) CHECK_EQ(header[i], 0xa5u);
+        for (::safecpp::range_int<0, __int128_t{sizeof(header)} + 1> i; i < sizeof(header); ++i)
+            CHECK_EQ(header[i.index()], 0xa5u);
     }
 }
 

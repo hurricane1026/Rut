@@ -3,6 +3,7 @@
 #include "rut/runtime/arena.h"
 #include "rut/runtime/slice_pool.h"
 #include "rut/runtime/string_split.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <string.h>
@@ -53,14 +54,19 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
         state = state * ModularBits{1664525u} + ModularBits{1013904223u};
         return state.bits();
     };
-    for (u32 sample = 0; sample < 2048; ++sample) {
+    for ([[maybe_unused]] const auto sample :
+         ::safecpp::checked_index_range<2048>::constant<2048>()) {
         char text[80];
         char separator[16];
         const u32 kLength = kNext() % sizeof(text);
-        const u32 kSeparatorLength = 1 + kNext() % sizeof(separator);
-        for (u32 i = 0; i < kLength; ++i) text[i] = static_cast<char>('a' + kNext() % 3);
-        for (u32 i = 0; i < kSeparatorLength; ++i)
-            separator[i] = static_cast<char>('a' + kNext() % 3);
+        const auto kSeparatorLength =
+            ::rut::test::checked_test_sum(1u, kNext() % sizeof(separator));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kLength; ++i)
+            text[i.index()] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('a', kNext() % 3));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kSeparatorLength; ++i)
+            separator[i.index()] = ::rut::test::checked_test_integer<char>(
+                ::rut::test::checked_test_sum<unsigned int>('a', kNext() % 3));
         FixedVec<Str, 81> expected;
         u32 start = 0;
         u32 offset = 0;
@@ -83,8 +89,9 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
         }
         REQUIRE(values);
         CHECK_EQ(values->count, expected.len);
-        for (u32 i = 0; i < expected.len; ++i)
-            CHECK(static_cast<const Str*>(values->get(i, sizeof(Str)))->eq(expected[i]));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < expected.len; ++i)
+            CHECK(reinterpret_cast<const Str*>(values->get(i.to<unsigned>(), sizeof(Str)))
+                      ->eq(expected[i.index()]));
     }
     arena.destroy();
     CHECK_EQ(pool.in_use(), 0u);
@@ -124,7 +131,8 @@ TEST(string_split, rejects_bounds_before_allocating_and_exposes_no_partial_resul
     CHECK(!split_string(&arena, {text, 64}, lit_str("|")));
     CHECK_EQ(arena.space_used(), 0u);
     CHECK(!split_string(nullptr, lit_str("a"), lit_str("|")));
-    for (u32 i = 0; i < 32; ++i) REQUIRE(arena.alloc(8192));
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<32>::constant<32>())
+        REQUIRE(arena.alloc(8192));
     CHECK(!split_string(&arena, lit_str("a"), lit_str("|")));
     arena.destroy();
     u8* held[40]{};

@@ -20,6 +20,7 @@
 #include "rut/runtime/route_art.h"
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/route_table.h"
+#include "safecpp/checked_index_range.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -183,7 +184,7 @@ bool verify_parity(const ArtTrie& art, jit::ArtJitMatchFn jit_fn, const Str* pro
             }
         }
     };
-    for (u32 i = 0; i < nprobes; i++) check(probes[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nprobes; ++i) check(probes[i.index()]);
     static constexpr Str kExtraProbes[] = {
         lit_str("/admin/anything"),
         lit_str("/api/v1/users/me"),
@@ -194,8 +195,10 @@ bool verify_parity(const ArtTrie& art, jit::ArtJitMatchFn jit_fn, const Str* pro
         lit_str(""),
         lit_str("*"),
     };
-    for (u32 i = 0; i < sizeof(kExtraProbes) / sizeof(kExtraProbes[0]); i++) {
-        check(kExtraProbes[i]);
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i;
+         i < sizeof(kExtraProbes) / sizeof(kExtraProbes[0]);
+         ++i) {
+        check(kExtraProbes[i.index()]);
     }
     return ok;
 }
@@ -205,9 +208,9 @@ bool verify_parity(const ArtTrie& art, jit::ArtJitMatchFn jit_fn, const Str* pro
 int main() {
     ArtTrie art;
     static_assert(kRouteCount <= UINT16_MAX);
-    for (u16 i = 0; i < kRouteCount; i++) {
-        const Str p = kRoutes[i];
-        art.insert(p, 0, i);
+    for (::safecpp::range_int<0, __int128_t{kRouteCount} + 1> i; i < kRouteCount; ++i) {
+        const Str p = kRoutes[i.index()];
+        art.insert(p, 0, i.to<::safecpp::u16>());
     }
     std::printf("Built ART: %u nodes (n4=%u n16=%u n48=%u n256=%u)\n",
                 art.node_count(),
@@ -243,9 +246,9 @@ int main() {
     // Build a RouteConfig with the JIT'd fn installed.
     RouteConfig cfg;
     // Default kind is ArtJit, no need to call use_art()
-    for (u32 i = 0; i < kRouteCount; i++) {
-        if (!cfg.add_static(kRoutes[i].ptr, 0, 200)) {
-            std::printf("FAIL: add_static refused for %s\n", kRoutes[i].ptr);
+    for (::safecpp::range_int<0, __int128_t{kRouteCount} + 1> i; i < kRouteCount; ++i) {
+        if (!cfg.add_static(kRoutes[i.index()].ptr, 0, 200)) {
+            std::printf("FAIL: add_static refused for %s\n", kRoutes[i.index()].ptr);
             engine.shutdown();
             return 1;
         }
@@ -256,9 +259,9 @@ int main() {
     // RouteConfig::match does once at dispatch entry — measures pure
     // descent cost, not canon scan cost.
     Str canon_probes[kRouteCount];
-    for (u32 i = 0; i < kRouteCount; i++) {
-        const Str raw = kRoutes[i];
-        canon_probes[i] = canonicalize_request(raw);
+    for (::safecpp::range_int<0, __int128_t{kRouteCount} + 1> i; i < kRouteCount; ++i) {
+        const Str raw = kRoutes[i.index()];
+        canon_probes[i.index()] = canonicalize_request(raw);
     }
 
     const double t_scalar = bench_scalar_art(art, kRoutes);

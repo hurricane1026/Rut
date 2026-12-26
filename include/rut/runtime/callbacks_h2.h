@@ -33,6 +33,7 @@
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/simd/simd.h"
 #include "rut/runtime/ws_handshake.h"
+#include "safecpp/checked_index_range.h"
 #include <utility>
 
 #include <string.h>  // memmove
@@ -388,7 +389,9 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (n > max_frame_size) n = max_frame_size;
     if (n > h2.conn_send_window) n = h2.conn_send_window;
     if (n > stream->send_window) n = stream->send_window;
-    if (n > cap - kHeader) n = cap - kHeader;
+    i64 available;
+    if (sub_overflow(cap, kHeader, &available)) return 0;
+    if (n > available) n = available;
     if (n == 0) return 0;
     range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> payload;
     u32 next_offset;
@@ -687,13 +690,13 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     Str method{nullptr, 0};
     Str path{nullptr, 0};
     Str authority{nullptr, 0};
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.eq(Str{":method", 7}))
-            method = hs[i].value;
-        else if (hs[i].name.eq(Str{":path", 5}))
-            path = hs[i].value;
-        else if (hs[i].name.eq(Str{":authority", 10}))
-            authority = hs[i].value;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (hs[i.index()].name.eq(Str{":method", 7}))
+            method = hs[i.index()].value;
+        else if (hs[i.index()].name.eq(Str{":path", 5}))
+            path = hs[i.index()].value;
+        else if (hs[i.index()].name.eq(Str{":authority", 10}))
+            authority = hs[i.index()].value;
     }
     if (method.len.value() == 0 || path.len.value() == 0) return 0;
 
@@ -718,18 +721,20 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     if (authority.len.value() > 0 &&
         (!put("host: ", 6) || !put(authority.ptr, authority.len.value()) || !put("\r\n", 2)))
         return 0;
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] == ':') continue;  // pseudo-headers
-        if (hs[i].name.eq(Str{"cookie", 6})) continue;                         // combined below
-        if (http_outbound_is_h1_downgrade_strip_name(hs[i].name.ptr, hs[i].name.len.value()))
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (hs[i.index()].name.len.value() > 0 && hs[i.index()].name.ptr[0] == ':')
+            continue;                                           // pseudo-headers
+        if (hs[i.index()].name.eq(Str{"cookie", 6})) continue;  // combined below
+        if (http_outbound_is_h1_downgrade_strip_name(hs[i.index()].name.ptr,
+                                                     hs[i.index()].name.len.value()))
             continue;
         // When :authority is present it already produced the Host line above; drop
         // a regular `host` field so the synthesized request (and any upstream we
         // proxy it to) doesn't carry two conflicting Host headers (:authority is
         // authoritative — it's what Rut routed/authorized against). RFC 7540 §8.1.2.3.
-        if (authority.len.value() > 0 && hs[i].name.eq(Str{"host", 4})) continue;
-        if (!put(hs[i].name.ptr, hs[i].name.len.value()) || !put(": ", 2) ||
-            !put(hs[i].value.ptr, hs[i].value.len.value()) || !put("\r\n", 2))
+        if (authority.len.value() > 0 && hs[i.index()].name.eq(Str{"host", 4})) continue;
+        if (!put(hs[i.index()].name.ptr, hs[i.index()].name.len.value()) || !put(": ", 2) ||
+            !put(hs[i.index()].value.ptr, hs[i.index()].value.len.value()) || !put("\r\n", 2))
             return 0;
     }
     // HTTP/2 may split Cookie into multiple `cookie` fields (RFC 7540 §8.1.2.5).
@@ -738,10 +743,10 @@ void h2_emit_rate_limit(H2Dispatch<Loop>& d,
     // full value instead of just the first field. Emitted after the other headers
     // (a second pass) so an interleaved header can't split the cookie line.
     bool cookie_open = false;
-    for (i64 i = 0; i < n; i++) {
-        if (!hs[i].name.eq(Str{"cookie", 6})) continue;
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (!hs[i.index()].name.eq(Str{"cookie", 6})) continue;
         if (!put(cookie_open ? "; " : "cookie: ", cookie_open ? 2 : 8) ||
-            !put(hs[i].value.ptr, hs[i].value.len.value()))
+            !put(hs[i.index()].value.ptr, hs[i.index()].value.len.value()))
             return 0;
         cookie_open = true;
     }
@@ -763,11 +768,11 @@ template <size_t Capacity, typename Output>
                                                   Output (&out)[kMaxRouteParams]) {
     Str method{nullptr, 0};
     Str path{nullptr, 0};
-    for (i64 i = 0; i < nheaders; i++) {
-        if (headers[i].name.eq(Str{":method", 7}))
-            method = headers[i].value;
-        else if (headers[i].name.eq(Str{":path", 5}))
-            path = headers[i].value;
+    for (::safecpp::range_int<0> i; i < nheaders; ++i) {
+        if (headers[i.index()].name.eq(Str{":method", 7}))
+            method = headers[i.index()].value;
+        else if (headers[i.index()].name.eq(Str{":path", 5}))
+            path = headers[i.index()].value;
     }
     constexpr i64 kMaxParams = range_constant<kMaxRouteParams>().value();
     const i64 kCapped = param_count > kMaxParams ? kMaxParams : param_count;
@@ -778,8 +783,8 @@ template <size_t Capacity, typename Output>
     const auto path_start = method_length + range_constant<1>();
     if (!path_end.try_set((path_start + path_length).value())) return 0;
     Output* cursor = out;
-    for (i64 i = 0; i < kCapped; i++) {
-        const RouteParam& p = params[i];
+    for (::safecpp::range_int<0> i; i < kCapped; ++i) {
+        const RouteParam& p = params[i.index()];
         i64 relative_offset = 0;
         if (!byte_span_offset_within(
                 path.ptr, path.len.value(), p.value, p.value_len, &relative_offset))
@@ -820,18 +825,18 @@ template <size_t Capacity, typename Output>
     bool have_usable_host = false;
     Str authority{};
     Str host{};
-    for (i64 i = 0; i < n; i++) {
-        if (hs[i].name.eq(Str{":scheme", 7}))
-            have_scheme = hs[i].value.len.value() != 0;
-        else if (hs[i].name.eq(Str{":authority", 10})) {
-            have_authority = hs[i].value.len.value() != 0;
-            authority = hs[i].value;
-        } else if (hs[i].name.len.value() > 0 && hs[i].name.ptr[0] != ':' &&
-                   hs[i].name.eq(Str{"host", 4})) {
+    for (::safecpp::range_int<0> i; i < n; ++i) {
+        if (hs[i.index()].name.eq(Str{":scheme", 7}))
+            have_scheme = hs[i.index()].value.len.value() != 0;
+        else if (hs[i.index()].name.eq(Str{":authority", 10})) {
+            have_authority = hs[i.index()].value.len.value() != 0;
+            authority = hs[i.index()].value;
+        } else if (hs[i.index()].name.len.value() > 0 && hs[i.index()].name.ptr[0] != ':' &&
+                   hs[i.index()].name.eq(Str{"host", 4})) {
             if (have_host) multiple_hosts = true;
             have_host = true;
-            have_usable_host = hs[i].value.len.value() != 0;
-            host = hs[i].value;
+            have_usable_host = hs[i.index()].value.len.value() != 0;
+            host = hs[i.index()].value;
         }
     }
     if (!have_scheme) return false;
@@ -875,8 +880,8 @@ inline void h2_clear_pending(Http2Conn& h2) {
     h2.pending_forward_upstream_id = 0;
     h2.pending_jit_fn = nullptr;
     h2.pending_route_param_count = 0;
-    for (u32 i = 0; i < kMaxRouteParams; i++) {
-        h2.pending_route_params[i] = {};
+    for (::safecpp::range_int<0, __int128_t{kMaxRouteParams} + 1> i; i < kMaxRouteParams; ++i) {
+        h2.pending_route_params[i.index()] = {};
     }
     h2.pending_compress = H2CompressSnapshot::empty();
     h2.pending_local_outcome = false;
@@ -1141,7 +1146,8 @@ template <typename Loop>
     const bool async_conflict =
         h2->async_stream != 0 && (!replace_owned_async || h2->async_stream != stream_id);
     if (h2->pending_stream != 0 || async_conflict || conn->h2_proxy_synth_quarantined) return false;
-    for (i64 i = 0; i < length.value(); i++) h2->pending_synth[i] = synth[i];
+    for (::safecpp::range_int<0> i; i < length.value(); ++i)
+        h2->pending_synth[i.index()] = synth[i.index()];
     h2->pending_stream = stream_id;
     h2->pending_is_head = req.method == HttpMethod::HEAD;
     h2->pending_body_start = synth_len;
@@ -1232,8 +1238,9 @@ void h2_emit_outcome(H2Dispatch<Loop>& d,
             cfg->response_header_sets[(range_int{o.response_headers_idx} - range_constant<1>())
                                           .max(range_constant<0>())
                                           .index()];
-        for (u16 i = 0; i < ref.count; i++) {
-            const auto key_index = (range_int{ref.offset} + range_int{i}).index();
+        for (::safecpp::range_int<0, 65536> i{}; i.to<::safecpp::u16>() < ref.count; ++i) {
+            const auto key_index =
+                (range_int{ref.offset} + range_int{i.to<::safecpp::u16>()}).index();
             const char* kn = cfg->header_keys[key_index].data;
             const u32 kl = cfg->header_keys[key_index].len;
             // Connection-specific fields are prohibited in HTTP/2 (RFC 7540
@@ -1582,7 +1589,8 @@ inline void h2_clear_async(Http2Conn& h2) {
                             .max(range_constant<0>())
                             .min(range_constant<Http2Conn::kBodySynthCap>());
     if (synth != h2.pending_synth)
-        for (i64 i = 0; i < length.value(); i++) h2.pending_synth[i] = synth[i];
+        for (::safecpp::range_int<0> i; i < length.value(); ++i)
+            h2.pending_synth[i.index()] = synth[i.index()];
     return length;
 }
 
@@ -1832,7 +1840,7 @@ void h2_invoke_emit(H2Dispatch<Loop>& d,
     if (conn->target_transform_recorded &&
         (kOutcome.kind != JitDispatchOutcome::Kind::Forward || cfg == nullptr ||
          !cfg->target_transform_id_is_valid(conn->target_transform_id) ||
-         cfg->target_transforms[range_int{conn->target_transform_id}.template to<i64>() - 1].mode ==
+         cfg->target_transforms[::rut::one_based_index(conn->target_transform_id)].mode ==
              ForwardTargetTransformMode::CleanPrefix)) {
         h2_emit_status(d, stream_id, 400);
         return;
@@ -2178,9 +2186,9 @@ void h2_finish_body(H2Dispatch<Loop>& d, Http2WireStreamId stream_id) {
     const H2CompressSnapshot kPendingCompress = h2->pending_compress;
     const u32 kRouteParamCount = h2->pending_route_param_count;
     RouteParam route_params[kMaxRouteParams];
-    for (u32 i = 0; i < kRouteParamCount; i++) {
-        const H2RouteParam& p = h2->pending_route_params[i];
-        route_params[i] = {p.name, p.name_len, p.value, p.value_len};
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kRouteParamCount; ++i) {
+        const H2RouteParam& p = h2->pending_route_params[i.index()];
+        route_params[i.index()] = {p.name, p.name_len, p.value, p.value_len};
     }
 
     h2_clear_pending(*h2);  // clear before responding
@@ -2889,12 +2897,14 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 kSendLen = conn.send_buf.len();
     const i64 kProgress = conn.send_progress;
     const i64 kResult = ev.result;
-    if (kResult < 0 || kProgress > kSendLen || kResult > kSendLen - kProgress) {
+    i64 next;
+    if (kResult < 0 || kProgress > kSendLen || !try_sum(kProgress, kResult, &next) ||
+        next > kSendLen) {
         if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);
         return;
     }
-    const i64 kNext = kProgress + kResult;
+    const i64 kNext = next;
     if (!range_int{kNext}.to(&conn.send_progress)) {
         if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);
         loop->close_conn(conn);

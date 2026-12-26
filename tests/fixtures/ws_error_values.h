@@ -1,5 +1,6 @@
 #pragma once
 
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #include "ws_callback_probe.h"
 namespace rut::test::ws_error_values {
@@ -52,7 +53,7 @@ void check(TestCase* _tc, const Config& config) {
     WsCallbackProbe probe;
     REQUIRE(probe.init());
     for (bool client : {false, true}) {
-        for (size_t route = 0; route < config.route_count; add_test_count(route)) {
+        for (::safecpp::range_int<0> route; route < config.route_count; ++route) {
             for (Str input : {lit_str("ok"), lit_str("fail"), lit_str("nil"), lit_str("")}) {
                 const bool failed = input.eq(lit_str("fail")) || input.eq(lit_str("nil"));
                 const Str expected = route == 4                 ? lit_str("unused")
@@ -61,7 +62,7 @@ void check(TestCase* _tc, const Config& config) {
                                      : route == 3               ? lit_str("absent")
                                                                 : lit_str("failed");
                 probe.expect(_tc,
-                             config.routes[route].ws_frame_handler,
+                             config.routes[route.index()].ws_frame_handler,
                              WsOpcode::Binary,
                              input,
                              client,

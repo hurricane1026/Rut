@@ -1,6 +1,7 @@
 #include "es256_fixtures.h"
 #include "public_key_fixtures.h"
 #include "rut/runtime/ec_public_key.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 
 #include <openssl/bn.h>
@@ -37,9 +38,13 @@ Str bytes(const unsigned char (&data)[N]) {
 }
 
 Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
-    if (first.len.value() > capacity || second.len.value() > capacity - first.len.value() ||
+    if (first.len.value() > capacity ||
+        second.len.value() >
+            ::rut::test::checked_test_difference<long>(capacity, first.len.value()) ||
         third.len.value() >
-            test::checked_test_difference<i64>(capacity - first.len.value(), second.len.value()))
+            test::checked_test_difference<i64>(
+                ::rut::test::checked_test_difference<long>(capacity, first.len.value()),
+                second.len.value()))
         return {};
     __builtin_memcpy(output, first.ptr, first.len.value());
     __builtin_memcpy(output + first.len.value(), second.ptr, second.len.value());
@@ -53,17 +58,18 @@ Str combine(char* output, u32 capacity, Str first, Str second, Str third = {}) {
 }
 
 Str replace(char* output, Str source, Str before, Str after) {
-    for (i64 i = 0; test::checked_test_sum<i64>(i, before.len.value()) <= source.len.value();
-         test::add_test_count(i)) {
-        if (Str{source.ptr + i, before.len.value()}.eq(before))
-            return combine(
-                output,
-                2048,
-                {source.ptr, i},
-                after,
-                {source.ptr + i + before.len.value(),
-                 test::checked_test_difference(test::checked_test_difference(source.len.value(), i),
-                                               before.len.value())});
+    for (::safecpp::range_int<0> i;
+         test::checked_test_sum<i64>(i.value(), before.len.value()) <= source.len.value();
+         ++i) {
+        if (Str{source.ptr + i.value(), before.len.value()}.eq(before))
+            return combine(output,
+                           2048,
+                           {source.ptr, i.value()},
+                           after,
+                           {source.ptr + i.value() + before.len.value(),
+                            test::checked_test_difference(
+                                test::checked_test_difference(source.len.value(), i.value()),
+                                before.len.value())});
     }
     return {};
 }
@@ -120,10 +126,10 @@ TEST(ec_public_key, wrong_curve_algorithm_private_or_malformed_coordinates_rejec
                       lit_str("f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU="),
                       kShortCoordinate,
                       kInvalidAlphabetCoordinate};
-    for (u32 i = 0; i < sizeof(from) / sizeof(from[0]); ++i) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(from) / sizeof(from[0]); ++i) {
         EcP256PublicKey key;
-        REQUIRE(!replace(changed, kEs256Jwk, from[i], to[i]).empty());
-        CHECK(!key.load_es256_jwk(replace(changed, kEs256Jwk, from[i], to[i])));
+        REQUIRE(!replace(changed, kEs256Jwk, from[i.index()], to[i.index()]).empty());
+        CHECK(!key.load_es256_jwk(replace(changed, kEs256Jwk, from[i.index()], to[i.index()])));
         CHECK(!key.valid());
         REQUIRE(key.load_es256_jwk(kEs256Jwk));
     }
@@ -135,7 +141,10 @@ TEST(ec_public_key, wrong_curve_algorithm_private_or_malformed_coordinates_rejec
     for (Str suffix : additions) {
         EcP256PublicKey key;
         const Str text =
-            combine(changed, sizeof(changed), {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1}, suffix);
+            combine(changed,
+                    sizeof(changed),
+                    {kEs256Jwk.ptr, ::rut::test::checked_test_difference(kEs256Jwk.len.value(), 1)},
+                    suffix);
         CHECK(!key.load_es256_jwk(text));
         CHECK(!key.valid());
     }
@@ -172,9 +181,10 @@ TEST(ec_public_key, both_s_representatives_and_integer_bounds) {
         CHECK(!verifier.verify(kEs256SigningInput, bytes(modified)));
     }
     BN_free(order);
-    for (u32 length = 0; length < 64; ++length)
-        CHECK(!verifier.verify(kEs256SigningInput,
-                               {reinterpret_cast<const char*>(kEs256Signature), length}));
+    for (const auto length : ::safecpp::checked_index_range<64>::constant<64>())
+        CHECK(!verifier.verify(
+            kEs256SigningInput,
+            {reinterpret_cast<const char*>(kEs256Signature), length.to<unsigned>()}));
     CHECK(!verifier.verify(kEs256SigningInput, {nullptr, 64}));
     CHECK(!verifier.verify({nullptr, 1}, bytes(kEs256Signature)));
 }
@@ -189,9 +199,10 @@ TEST(ec_public_key, first_request_and_adversarial_signatures_allocate_nothing) {
     count_allocations = true;
     bool accepted = verifier.verify(kEs256SigningInput, bytes(kEs256Signature));
     bool all_rejected = true;
-    for (u32 i = 0; i < 128; ++i) {
+    for (::safecpp::range_int<0, 129> i; i < 128; ++i) {
         __builtin_memcpy(signature, kEs256Signature, sizeof(signature));
-        signature[i / 2] ^= static_cast<u8>(1u << (i % 8));
+        signature[i.to<unsigned>() / 2] ^= test::checked_test_integer<u8>(
+            bit_mask_at<unsigned>(bounded_remainder<8>(i.to<unsigned>())));
         all_rejected &= !verifier.verify(kEs256SigningInput, bytes(signature));
     }
     __builtin_memset(signature, 0, sizeof(signature));
@@ -208,10 +219,11 @@ TEST(ec_public_key, first_request_and_adversarial_signatures_allocate_nothing) {
 TEST(ec_public_key, approved_subset_is_copied_exact_and_rolls_back_on_failure) {
     char jwks[2048];
     char entry[1024];
-    const Str keyed = combine(entry,
-                              sizeof(entry),
-                              {kEs256Jwk.ptr, kEs256Jwk.len.value() - 1},
-                              lit_str(R"(,"kid":"approved"})"));
+    const Str keyed =
+        combine(entry,
+                sizeof(entry),
+                {kEs256Jwk.ptr, ::rut::test::checked_test_difference(kEs256Jwk.len.value(), 1)},
+                lit_str(R"(,"kid":"approved"})"));
     const Str document = combine(jwks,
                                  sizeof(jwks),
                                  lit_str(R"({"keys":[)"),
@@ -266,8 +278,9 @@ TEST(ec_public_key, crypto_errors_are_scoped_and_preserve_callers_error) {
 
 TEST(ec_public_key, canonical_der_import_rejects_truncation_trailing_and_ber) {
     EcP256PublicKey key;
-    for (u32 i = 0; i < sizeof(kEs256Spki); ++i) {
-        CHECK(!key.load({reinterpret_cast<const char*>(kEs256Spki), i}));
+    for (::safecpp::range_int<0, __int128_t{sizeof(kEs256Spki)} + 1> i; i < sizeof(kEs256Spki);
+         ++i) {
+        CHECK(!key.load({reinterpret_cast<const char*>(kEs256Spki), i.to<unsigned>()}));
         CHECK(!key.valid());
     }
     unsigned char alternate[sizeof(kEs256Spki) + 1];
@@ -289,15 +302,15 @@ TEST(ec_public_key, generator_and_negative_generator_have_no_lazy_math_allocatio
     const Str keys[] = {kEs256GeneratorJwk, kEs256NegativeGeneratorJwk};
     const Str signatures[] = {bytes(kEs256GeneratorSignature),
                               bytes(kEs256NegativeGeneratorSignature)};
-    for (u32 i = 0; i < 2; ++i) {
+    for (const auto i : ::safecpp::checked_index_range<2>::constant<2>()) {
         EcP256PublicKey key;
         EcP256Sha256Verifier verifier;
-        REQUIRE(key.load_es256_jwk(keys[i]));
+        REQUIRE(key.load_es256_jwk(keys[i.index()]));
         REQUIRE(verifier.init(key));
         allocations = 0;
         count_allocations = true;
-        const bool accepted = verifier.verify(lit_str("edge"), signatures[i]);
-        const bool rejected = !verifier.verify(lit_str("different"), signatures[i]);
+        const bool accepted = verifier.verify(lit_str("edge"), signatures[i.index()]);
+        const bool rejected = !verifier.verify(lit_str("different"), signatures[i.index()]);
         count_allocations = false;
         CHECK(accepted);
         CHECK(rejected);
@@ -310,8 +323,8 @@ TEST(ec_public_key, activation_allocation_failure_rolls_back_and_can_restart) {
     REQUIRE(key.load_es256_jwk(kEs256Jwk));
     EcP256Sha256Verifier verifier;
     bool reached_success = false;
-    for (i64 budget = 0; budget < 256; ++budget) {
-        allocation_budget = budget;
+    for (::safecpp::range_int<0, 257> budget; budget < 256; ++budget) {
+        allocation_budget = budget.value();
         const bool ready = verifier.init(key);
         allocation_budget = -1;
         CHECK_EQ(verifier.valid(), ready);

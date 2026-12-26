@@ -33,6 +33,7 @@
 //   ./test_foo --help                # show usage
 
 #include "safecpp/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include "safecpp/modular_int.h"
 #include "safecpp/range_int.h"
 #include "test_output.h"
@@ -130,6 +131,14 @@ inline TestCase* g_head = nullptr;
 inline TestCase** g_tail = &g_head;
 inline thread_local TestCase* g_current_test_case = nullptr;
 
+// Test byte patterns intentionally include non-ASCII values on signed-char targets.
+[[nodiscard]] inline char pattern_char(safecpp::u64 value) {
+    const auto octet = safecpp::bounded_remainder<256>(value).to<unsigned char>();
+    char result;
+    __builtin_memcpy(&result, &octet, sizeof(result));
+    return result;
+}
+
 template <typename Integer, typename Value>
 [[nodiscard]] inline Integer checked_test_integer(Value value) {
     Integer result{};
@@ -168,6 +177,13 @@ template <typename Integer = void, typename Left, typename Right>
         if (safecpp::sub_overflow(a, b, &result)) test_arithmetic_failure();
         return result;
     }
+}
+
+template <safecpp::i64 Begin, __int128_t End, typename Increment>
+constexpr void add_test_count(safecpp::range_int<Begin, End>& counter, Increment increment) {
+    safecpp::i64 next{};
+    if (safecpp::add_overflow(counter.value(), increment, &next) || !counter.try_set(next))
+        test_arithmetic_failure();
 }
 
 template <typename Counter, typename Increment = int>
@@ -372,11 +388,11 @@ struct Filter {
 
     void clear() {
         filter_count = 0;
-        for (int i = 0; i < kMaxFilters; i++) {
-            suite_filter[i] = nullptr;
-            name_filter[i] = nullptr;
-            suite_storage[i][0] = '\0';
-            name_storage[i][0] = '\0';
+        for (::safecpp::range_int<0, __int128_t{kMaxFilters} + 1> i; i < kMaxFilters; ++i) {
+            suite_filter[i.index()] = nullptr;
+            name_filter[i.index()] = nullptr;
+            suite_storage[i.index()][0] = '\0';
+            name_storage[i.index()][0] = '\0';
         }
     }
 
@@ -401,13 +417,15 @@ struct Filter {
 
     void copy_from(const Filter& other) {
         filter_count = other.filter_count;
-        for (int i = 0; i < kMaxFilters; i++) {
-            for (int j = 0; j < kMaxTokenLen; j++) {
-                suite_storage[i][j] = other.suite_storage[i][j];
-                name_storage[i][j] = other.name_storage[i][j];
+        for (::safecpp::range_int<0, __int128_t{kMaxFilters} + 1> i; i < kMaxFilters; ++i) {
+            for (::safecpp::range_int<0, __int128_t{kMaxTokenLen} + 1> j; j < kMaxTokenLen; ++j) {
+                suite_storage[i.index()][j.index()] = other.suite_storage[i.index()][j.index()];
+                name_storage[i.index()][j.index()] = other.name_storage[i.index()][j.index()];
             }
-            suite_filter[i] = other.suite_filter[i] ? suite_storage[i] : nullptr;
-            name_filter[i] = other.name_filter[i] ? name_storage[i] : nullptr;
+            suite_filter[i.index()] =
+                other.suite_filter[i.index()] ? suite_storage[i.index()] : nullptr;
+            name_filter[i.index()] =
+                other.name_filter[i.index()] ? name_storage[i.index()] : nullptr;
         }
     }
 
@@ -458,9 +476,9 @@ struct Filter {
 
     bool matches(const TestCase* tc) const {
         if (filter_count == 0) return true;
-        for (int i = 0; i < filter_count; i++) {
-            const char* sf = suite_filter[i];
-            const char* nf = name_filter[i];
+        for (::safecpp::range_int<0, INT32_MAX + 1LL> i; i < filter_count; ++i) {
+            const char* sf = suite_filter[i.index()];
+            const char* nf = name_filter[i.index()];
             if (sf && nf) {
                 if (token_match(tc->suite, sf) && token_match(tc->name, nf)) return true;
                 continue;
@@ -508,10 +526,11 @@ inline Filter merge_filter(const Filter& a, const Filter& b) {
     Filter merged;
     const Filter* sources[] = {&a, &b};
     for (const Filter* source : sources) {
-        for (int i = 0; i < source->filter_count && merged.filter_count < Filter::kMaxFilters;
-             i++) {
-            const char* sf = source->suite_filter[i];
-            const char* nf = source->name_filter[i];
+        for (::safecpp::range_int<0, INT32_MAX + 1LL> i;
+             i < source->filter_count && merged.filter_count < Filter::kMaxFilters;
+             ++i) {
+            const char* sf = source->suite_filter[i.index()];
+            const char* nf = source->name_filter[i.index()];
             merged.set_filter(merged.filter_count,
                               sf,
                               sf ? __builtin_strlen(sf) : 0,
@@ -584,29 +603,29 @@ inline int run_all(int argc = 0, char** argv = nullptr) {
     Filter filter{};
     Shard shard{0, 0, false, false};
 
-    for (int i = 1; i < argc; i++) {
-        if (str_eq(argv[i], "-l") || str_eq(argv[i], "--list")) {
+    for (::safecpp::range_int<1, INT32_MAX + 1LL> i; i < argc; ++i) {
+        if (str_eq(argv[i.index()], "-l") || str_eq(argv[i.index()], "--list")) {
             list_only = true;
-        } else if (str_eq(argv[i], "--help") || str_eq(argv[i], "-h")) {
+        } else if (str_eq(argv[i.index()], "--help") || str_eq(argv[i.index()], "-h")) {
             ask_help = true;
-        } else if (str_starts_with(argv[i], "--filter=")) {
-            filter = merge_filter(filter, parse_filter(argv[i] + 9));
-        } else if (str_starts_with(argv[i], "--shard-index")) {
-            if (shard.has_index || !str_starts_with(argv[i], "--shard-index=") ||
-                !parse_uint32(argv[i] + 14, &shard.index)) {
+        } else if (str_starts_with(argv[i.index()], "--filter=")) {
+            filter = merge_filter(filter, parse_filter(argv[i.index()] + 9));
+        } else if (str_starts_with(argv[i.index()], "--shard-index")) {
+            if (shard.has_index || !str_starts_with(argv[i.index()], "--shard-index=") ||
+                !parse_uint32(argv[i.index()] + 14, &shard.index)) {
                 out("error: invalid --shard-index; expected --shard-index=N\n");
                 return 2;
             }
             shard.has_index = true;
-        } else if (str_starts_with(argv[i], "--shard-count")) {
-            if (shard.has_count || !str_starts_with(argv[i], "--shard-count=") ||
-                !parse_uint32(argv[i] + 14, &shard.count)) {
+        } else if (str_starts_with(argv[i.index()], "--shard-count")) {
+            if (shard.has_count || !str_starts_with(argv[i.index()], "--shard-count=") ||
+                !parse_uint32(argv[i.index()] + 14, &shard.count)) {
                 out("error: invalid --shard-count; expected --shard-count=N\n");
                 return 2;
             }
             shard.has_count = true;
         } else {
-            filter = merge_filter(filter, parse_filter(argv[i]));
+            filter = merge_filter(filter, parse_filter(argv[i.index()]));
         }
     }
 

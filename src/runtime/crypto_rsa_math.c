@@ -1,4 +1,5 @@
 #include "crypto_rsa_math_internal.h"
+#include "rut/common/checked_step_c.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <openssl/bn.h>
@@ -63,7 +64,7 @@ EVP_PKEY* rut_crypto_rsa_load_der_internal(const uint8_t* der, uint32_t length) 
     uint8_t* output = canonical;
     if (i2d_PUBKEY(candidate, &output) != canonical_size) goto fail;
     uint32_t identical = 1;
-    for (int64_t i = 0; i < der_length; ++i)
+    for (int64_t i = 0; i < der_length; rut_advance_i64(&i))
         if (canonical[i] != der[i]) identical = 0;
     if (!identical) goto fail;
     return candidate;
@@ -163,14 +164,17 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     const int bits = bounded_size_to_int(bits_u);
     if (bits < 2048 || bits > 4096)
         return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
-    if (!BN_set_bit(*input, bits + 64) || !BN_set_bit(*output, bits + 64) ||
-        !BN_copy(*input, *modulus) || !BN_sub_word(*input, 1) ||
+    int workspace_bit, rounded_bits;
+    if (SAFECPP_ADD_OVERFLOW(bits, 64, &workspace_bit) ||
+        SAFECPP_ADD_OVERFLOW(bits, 7, &rounded_bits) || !BN_set_bit(*input, workspace_bit) ||
+        !BN_set_bit(*output, workspace_bit) || !BN_copy(*input, *modulus) ||
+        !BN_sub_word(*input, 1) ||
         !BN_mod_exp_mont(*output, *input, *exponent, *modulus, *scratch, *mont))
         return rsa_workspace_fail(key, modulus, exponent, input, output, scratch, mont, bytes);
     BN_zero(*input);
     BN_zero(*output);
     /* The loaded RSA modulus has between 2048 and 4096 bits. */
-    *bytes = nonneg_int_to_size((bits + 7) / 8);
+    *bytes = nonneg_int_to_size(rounded_bits / 8);
     return 1;
 }
 
@@ -219,15 +223,17 @@ uint32_t rut_crypto_rsa_verify_internal(const BIGNUM* modulus,
                                           0x20};
     uint8_t expected[512];
     const int digest_info_size = sizeof(digest_info);
-    const int hash_offset = signature_size - 32;
-    const int padding_end = hash_offset - digest_info_size - 1;
+    int hash_offset, digest_info_offset, padding_end;
+    if (SAFECPP_SUB_OVERFLOW(signature_size, 32, &hash_offset) ||
+        SAFECPP_SUB_OVERFLOW(hash_offset, digest_info_size, &digest_info_offset) ||
+        SAFECPP_SUB_OVERFLOW(digest_info_offset, 1, &padding_end) || padding_end < 2)
+        return 0;
     expected[0] = 0;
     expected[1] = 1;
-    for (int i = 2; i < padding_end; ++i) expected[i] = 0xff;
+    for (int64_t i = 2; i < padding_end; rut_advance_i64(&i)) expected[i] = 0xff;
     expected[padding_end] = 0;
-    const int digest_info_offset = padding_end + 1;
     uint8_t* dst_digest = expected + digest_info_offset;
-    for (int64_t i = 0; i < digest_info_size; ++i) dst_digest[i] = digest_info[i];
+    for (int64_t i = 0; i < digest_info_size; rut_advance_i64(&i)) dst_digest[i] = digest_info[i];
     uint32_t digest_len = 0;
     if (!rut_crypto_digest_v1(RUT_CRYPTO_SHA256_V1,
                               message,

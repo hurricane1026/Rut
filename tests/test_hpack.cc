@@ -4,6 +4,7 @@
 // exercise every Huffman symbol.
 
 #include "rut/runtime/hpack.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 #include <sys/mman.h>
@@ -13,8 +14,8 @@ using namespace rut;
 
 namespace {
 bool bytes_eq(const u8* a, const u8* b, i64 n) {
-    for (i64 i = 0; i < n; i++)
-        if (a[i] != b[i]) return false;
+    for (::safecpp::range_int<0> i; i < n; ++i)
+        if (a[i.index()] != b[i.index()]) return false;
     return true;
 }
 }  // namespace
@@ -68,30 +69,30 @@ TEST(hpack_int, prefix_flag_bits_preserved) {
 
 TEST(hpack_int, roundtrip_boundaries) {
     const u32 vals[] = {0, 30, 31, 32, 127, 128, 16383, 16384, 0xfffffffeu, 0xffffffffu};
-    for (u32 k = 0; k < sizeof(vals) / sizeof(vals[0]); k++) {
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> k; k < sizeof(vals) / sizeof(vals[0]); ++k) {
         u8 buf[8];
-        i64 n = hpack::encode_integer(buf, vals[k], 5, 0x00);
+        i64 n = hpack::encode_integer(buf, vals[k.index()], 5, 0x00);
         i64 v = 0;
         CHECK_EQ(hpack::decode_u32_integer(buf, n, 5, &v), n);
-        CHECK_EQ(v, vals[k]);
+        CHECK_EQ(v, vals[k.index()]);
     }
 }
 
 TEST(hpack_int, all_prefix_widths_bound_the_fifth_continuation) {
-    for (u8 width = 1; width <= 8; ++width) {
+    for (::safecpp::range_int<1, 10> width; width <= 8; ++width) {
         u8 bytes[7]{};
-        REQUIRE(hpack::encode_integer(bytes, UINT32_MAX, width, 0) == 6);
+        REQUIRE(hpack::encode_integer(bytes, UINT32_MAX, width.to<unsigned char>(), 0) == 6);
         i64 result = 123;
-        CHECK_EQ(hpack::decode_u32_integer(bytes, 5, width, &result), 0);
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 5, width.to<unsigned char>(), &result), 0);
         CHECK_EQ(result, 123);
-        REQUIRE(hpack::decode_u32_integer(bytes, 6, width, &result) == 6);
+        REQUIRE(hpack::decode_u32_integer(bytes, 6, width.to<unsigned char>(), &result) == 6);
         CHECK_EQ(result, UINT32_MAX);
         result = 123;
         bytes[5] = 0x10;
-        CHECK_EQ(hpack::decode_u32_integer(bytes, 6, width, &result), 0);
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 6, width.to<unsigned char>(), &result), 0);
         CHECK_EQ(result, 123);
         bytes[5] = 0x80;
-        CHECK_EQ(hpack::decode_u32_integer(bytes, 7, width, &result), 0);
+        CHECK_EQ(hpack::decode_u32_integer(bytes, 7, width.to<unsigned char>(), &result), 0);
         CHECK_EQ(result, 123);
     }
 }
@@ -147,13 +148,13 @@ TEST(hpack_huffman, byte_rounding_and_carry_boundaries) {
     // Seven 5-bit symbols followed by 30-bit codes straddle the group boundary.
     const u8 input[] = {'0', '0', '0', '0', '0', '0', '0', 10, 13, 22, 'a'};
     u8 encoded[64]{}, decoded[sizeof(input)]{};
-    for (i64 n = 1; n <= 11; ++n) {
-        const auto bytes = hpack::huffman_encoded_len(input, n);
-        REQUIRE(hpack::huffman_encode(encoded, input, n) == bytes);
+    for (::safecpp::range_int<1, 13> n; n <= 11; ++n) {
+        const auto bytes = hpack::huffman_encoded_len(input, n.value());
+        REQUIRE(hpack::huffman_encode(encoded, input, n.value()) == bytes);
         CHECK_EQ(hpack::huffman_decode(
-                     decoded, test::checked_test_difference<i64>(n, 1), encoded, bytes),
+                     decoded, test::checked_test_difference<i64>(n.value(), 1), encoded, bytes),
                  -1);
-        REQUIRE(hpack::huffman_decode(decoded, n, encoded, bytes) == n);
+        REQUIRE(hpack::huffman_decode(decoded, n.value(), encoded, bytes) == n);
         CHECK_EQ(__builtin_memcmp(input, decoded, range_int{n}.max(range_constant<0>()).to_u64()),
                  0);
     }
@@ -162,8 +163,8 @@ TEST(hpack_huffman, byte_rounding_and_carry_boundaries) {
 TEST(hpack_huffman, every_symbol_roundtrips) {
     // Encoding then decoding each byte must reproduce it — proves every code in
     // the table decodes uniquely (no trie collisions).
-    for (u32 s = 0; s < 256; s++) {
-        const u8 in = static_cast<u8>(s);
+    for (const auto s : ::safecpp::checked_index_range<256>::constant<256>()) {
+        const u8 in = ::safecpp::bounded_remainder<256>(s.to_u64()).to<u8>();
         u8 enc[8];
         i64 n = hpack::huffman_encode(enc, &in, 1);
         u8 dec[8];
@@ -175,7 +176,8 @@ TEST(hpack_huffman, every_symbol_roundtrips) {
 
 TEST(hpack_huffman, all_bytes_stream_roundtrips) {
     u8 all[256];
-    for (u32 i = 0; i < 256; i++) all[i] = static_cast<u8>(i);
+    for (const auto i : ::safecpp::checked_index_range<256>::constant<256>())
+        all[i.index()] = ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
     u8 enc[1024];
     i64 n = hpack::huffman_encode(enc, all, 256);
     u8 dec[256];
@@ -665,28 +667,29 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
     u8 scratch[16384];
     hpack::Header out[64];
 
-    for (u32 iter = 0; iter < 2000; iter++) {
-        const u32 nh = 1 + (next_rng() % 8);
+    for ([[maybe_unused]] const auto iter :
+         ::safecpp::checked_index_range<2000>::constant<2000>()) {
+        const auto nh = test::checked_test_sum(1u, next_rng() % 8);
         // Generate `nh` headers into src, recording offsets.
         u32 sp = 0;
         u32 noff[8], nlen[8], voff[8], vlen[8];
         bool fit = true;
-        for (u32 i = 0; i < nh; i++) {
-            const u32 nl = 1 + (next_rng() % 20);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
+            const auto nl = test::checked_test_sum(1u, next_rng() % 20);
             const u32 vl = next_rng() % 60;
             if (test::checked_test_sum(test::checked_test_sum(sp, nl), vl) > sizeof(src)) {
                 fit = false;
                 break;
             }
-            noff[i] = sp;
-            nlen[i] = nl;
+            noff[i.index()] = sp;
+            nlen[i.index()] = nl;
             // Names: printable, lowercase-ish (avoids ':' pseudo-header ambiguity).
-            for (size_t j = 0; j < nl; j++)
+            for (::safecpp::range_int<0> j; j < nl; ++j)
                 test::append_test_byte(src, sp) = test::checked_test_sum<u8>('a', next_rng() % 26u);
-            voff[i] = sp;
-            vlen[i] = vl;
+            voff[i.index()] = sp;
+            vlen[i.index()] = vl;
             // Values: full octet range to stress Huffman.
-            for (size_t j = 0; j < vl; j++)
+            for (::safecpp::range_int<0> j; j < vl; ++j)
                 test::append_test_byte(src, sp) =
                     test::checked_test_integer<u8>(next_rng() & 0xffu);
         }
@@ -694,9 +697,9 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
 
         // Encode all headers into one block.
         u32 bp = 0;
-        for (u32 i = 0; i < nh; i++) {
-            const Str name{reinterpret_cast<const char*>(src + noff[i]), nlen[i]};
-            const Str value{reinterpret_cast<const char*>(src + voff[i]), vlen[i]};
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
+            const Str name{reinterpret_cast<const char*>(src + noff[i.index()]), nlen[i.index()]};
+            const Str value{reinterpret_cast<const char*>(src + voff[i.index()]), vlen[i.index()]};
             test::add_test_count(bp, hpack::encode_header(block + bp, name, value));
         }
 
@@ -705,11 +708,11 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
         i64 dn = 0;
         REQUIRE(hpack::decode_header_block(dyn, block, bp, scratch, sizeof(scratch), out, 64, &dn));
         REQUIRE(dn == nh);
-        for (u32 i = 0; i < nh; i++) {
-            const Str name{reinterpret_cast<const char*>(src + noff[i]), nlen[i]};
-            const Str value{reinterpret_cast<const char*>(src + voff[i]), vlen[i]};
-            CHECK(out[i].name.eq(name));
-            CHECK(out[i].value.eq(value));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
+            const Str name{reinterpret_cast<const char*>(src + noff[i.index()]), nlen[i.index()]};
+            const Str value{reinterpret_cast<const char*>(src + voff[i.index()]), vlen[i.index()]};
+            CHECK(out[i.index()].name.eq(name));
+            CHECK(out[i.index()].value.eq(value));
         }
     }
 }
@@ -871,12 +874,13 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
     // shared decoder. Steady-state blocks must shrink as indexing kicks in.
     u32 first_size = 0;
     u32 last_size = 0;
-    for (u32 round = 0; round < 3; round++) {
+    for (const auto round : ::safecpp::checked_index_range<3>::constant<3>()) {
         u8 block[512];
         u32 bp = 0;
-        for (size_t i = 0; i < 4; i++)
-            test::add_test_count(bp, enc.encode(block + bp, cstr(names[i]), cstr(values[i])));
-        if (round == 0) first_size = bp;
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>())
+            test::add_test_count(
+                bp, enc.encode(block + bp, cstr(names[i.index()]), cstr(values[i.index()])));
+        if (round.to<unsigned>() == 0) first_size = bp;
         last_size = bp;
 
         u8 scratch[1024];
@@ -884,9 +888,9 @@ TEST(hpack_encoder, sequence_stays_in_sync_with_decoder) {
         i64 n = 0;
         REQUIRE(hpack::decode_header_block(dec, block, bp, scratch, sizeof(scratch), out, 16, &n));
         REQUIRE(n == 4u);
-        for (u32 i = 0; i < 4; i++) {
-            CHECK(out[i].name.eq(cstr(names[i])));
-            CHECK(out[i].value.eq(cstr(values[i])));
+        for (const auto i : ::safecpp::checked_index_range<4>::constant<4>()) {
+            CHECK(out[i.index()].name.eq(cstr(names[i.index()])));
+            CHECK(out[i.index()].value.eq(cstr(values[i.index()])));
         }
     }
     CHECK(last_size < first_size);  // dynamic indexing compressed the repeats
@@ -912,8 +916,10 @@ TEST(hpack_encoder, oversized_entry_clears_table_and_keeps_peer_in_sync) {
 
     static char huge_name[5000];
     static char huge_value[5000];
-    for (u32 i = 0; i < sizeof(huge_name); ++i) huge_name[i] = 'n';
-    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    for (::safecpp::range_int<0, __int128_t{sizeof(huge_name)} + 1> i; i < sizeof(huge_name); ++i)
+        huge_name[i.index()] = 'n';
+    for (::safecpp::range_int<0, __int128_t{sizeof(huge_value)} + 1> i; i < sizeof(huge_value); ++i)
+        huge_value[i.index()] = 'v';
     const Str huge_name_view{huge_name, sizeof(huge_name)};
     const Str huge_value_view{huge_value, sizeof(huge_value)};
 
@@ -958,8 +964,10 @@ TEST(hpack_encoder, oversized_entry_exact_table_boundary) {
     i64 n = 0;
     static char name[4001];
     static char value[64];
-    for (u32 i = 0; i < 4001; ++i) name[i] = 'n';
-    for (u32 i = 0; i < sizeof(value); ++i) value[i] = 'v';
+    for (const auto i : ::safecpp::checked_index_range<4001>::constant<4001>())
+        name[i.index()] = 'n';
+    for (::safecpp::range_int<0, __int128_t{sizeof(value)} + 1> i; i < sizeof(value); ++i)
+        value[i.index()] = 'v';
 
     // 4000 + 64 + 32 == the negotiated table size: it fits exactly.
     const Str exact_name{name, 4000};
@@ -1002,7 +1010,8 @@ TEST(hpack_encoder, oversized_value_clears_table_and_roundtrips) {
     CHECK_EQ(dec.nent, 1u);
 
     static char huge_value[5000];
-    for (u32 i = 0; i < sizeof(huge_value); ++i) huge_value[i] = 'v';
+    for (::safecpp::range_int<0, __int128_t{sizeof(huge_value)} + 1> i; i < sizeof(huge_value); ++i)
+        huge_value[i.index()] = 'v';
     const Str small_name = cstr("small-name");
     const Str oversized_value{huge_value, sizeof(huge_value)};
     const i64 encoded = enc.encode(block, small_name, oversized_value);

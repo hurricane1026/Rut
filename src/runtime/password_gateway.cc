@@ -13,6 +13,7 @@
 #include "rut/runtime/http2_conn.h"
 #include "rut/runtime/password_request.h"
 #include "rut/runtime/password_worker.h"
+#include "safecpp/checked_index_range.h"
 
 #include <errno.h>
 #include <openssl/crypto.h>
@@ -467,8 +468,8 @@ HttpCallReply http_call_for_request(void* connection,
     HttpFanoutReply out{};
     out.count = count;
     auto fill_error = [&](decltype(HttpCallReply::status) status) {
-        for (u8 a = 0; a < count && a < HttpCallWorker::kMaxBatchArms; ++a)
-            out.replies[a].status = status;
+        for (::safecpp::range_int<0, 256> a; a < count && a < HttpCallWorker::kMaxBatchArms; ++a)
+            out.replies[a.index()].status = status;
     };
     if (count < 2 || count > HttpCallWorker::kMaxBatchArms || !endpoints || !requests ||
         !timeouts_ms) {
@@ -487,8 +488,8 @@ HttpCallReply http_call_for_request(void* connection,
         fill_error(-4);
         return out;
     }
-    for (u8 a = 0; a < count; ++a) {
-        if (!timeouts[a].try_set(timeouts_ms[a])) {
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < count; ++a) {
+        if (!timeouts[a.index()].try_set(timeouts_ms[a.index()])) {
             fill_error(-4);
             return out;
         }
@@ -519,7 +520,8 @@ HttpCallReply http_call_for_request(void* connection,
     reservation.generation = generation;
     reservation.race_epoch = frame.race_epoch;
     reservation.count = count;
-    for (u8 a = 0; a < count; ++a) reservation.slots[a] = frame.race_slot(a);
+    for (::safecpp::range_int<0, 256> a{}; a.to<::safecpp::u8>() < count; ++a)
+        reservation.slots[a.index()] = frame.race_slot(a.to<::safecpp::u8>());
     u8 timed_out_mask = frame.race_timed_out_mask();
     i64 retry_ms = 10;
     const auto poll = current_scope->gateway->http_calls.poll_all(

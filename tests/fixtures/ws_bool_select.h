@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include "test.h"
 #if RUT_ENABLE_WEBSOCKET
 #include "rut/runtime/ws_terminate.h"
@@ -61,8 +62,8 @@ void check(TestCase* _tc, const Config& config) {
     REQUIRE_EQ(config.route_count, 6u);
     const Str payloads[] = {
         {"", 0}, {"ok", 2}, {"server", 6}, {"xxxx", 4}, {"longer", 6}, {"\0\xff", 2}};
-    for (size_t i = 0; i < 5; add_test_count(i)) {
-        const auto handler = config.routes[i].ws_frame_handler;
+    for (::safecpp::range_int<0, 6> i; i < 5; ++i) {
+        const auto handler = config.routes[i.index()].ws_frame_handler;
         REQUIRE(handler);
         for (bool client : {false, true}) {
             for (WsOpcode op : {WsOpcode::Text, WsOpcode::Binary}) {

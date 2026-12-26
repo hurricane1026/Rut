@@ -1,3 +1,4 @@
+#include "rut/common/checked_step_c.h"
 #include "rut/runtime/crypto_c.h"
 
 #include <stdint.h>
@@ -18,7 +19,7 @@ int main(void) {
         rut_crypto_equal_bounded_v1(input, 16385, input, 16385))
         return 6;
     rut_crypto_clear_v1(output, sizeof(output));
-    for (uint32_t i = 0; i < sizeof(output); ++i)
+    for (size_t i = 0; i < sizeof(output); rut_advance_index(&i))
         if (output[i]) return 3;
     static const uint8_t key[] = {'k', 'e', 'y'};
     static const uint8_t signature[] =

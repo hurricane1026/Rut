@@ -1,7 +1,9 @@
 #include "fixture_privileged_ancestry.h"
 
+#include "../testing/test.h"
 #include "fixture_worker_protocol.h"
 #include "rut/common/checked_arithmetic.h"
+#include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
@@ -64,15 +66,19 @@ bool collect_ancestry(pid_t first_parent,
         return false;
     }
     pid_t current = first_parent;
-    for (size_t index = 0; index < fixture_direct_launch::kMaxLaunchAncestry; ++index) {
+    for (::safecpp::range_int<0, __int128_t{fixture_direct_launch::kMaxLaunchAncestry} + 1> index;
+         index < fixture_direct_launch::kMaxLaunchAncestry;
+         ++index) {
         if (!deadline_ok(deadline)) {
-            safe_diagnostic = diagnostic(index, current, "unknown", "deadline", "none", ETIMEDOUT);
+            safe_diagnostic =
+                diagnostic(index.to_u64(), current, "unknown", "deadline", "none", ETIMEDOUT);
             output.close();
             return false;
         }
         for (const identity::RoleBundle& previous : output.nodes) {
             if (previous.manifest.pid == current) {
-                safe_diagnostic = diagnostic(index, current, "unknown", "cycle", "none", 0);
+                safe_diagnostic =
+                    diagnostic(index.to_u64(), current, "unknown", "cycle", "none", 0);
                 output.close();
                 return false;
             }
@@ -81,7 +87,7 @@ bool collect_ancestry(pid_t first_parent,
         identity::OpenRoleFailure failure;
         std::string open_error;
         if (!identity::open_role(current, identity::Role::Ancestry, node, failure, open_error)) {
-            safe_diagnostic = diagnostic(index,
+            safe_diagnostic = diagnostic(index.to_u64(),
                                          current,
                                          fd_slot_name(failure.slot),
                                          failure.phase.c_str(),
@@ -91,7 +97,8 @@ bool collect_ancestry(pid_t first_parent,
             return false;
         }
         if (!deadline_ok(deadline)) {
-            safe_diagnostic = diagnostic(index, current, "unknown", "deadline", "none", ETIMEDOUT);
+            safe_diagnostic =
+                diagnostic(index.to_u64(), current, "unknown", "deadline", "none", ETIMEDOUT);
             node.close();
             output.close();
             return false;
@@ -100,7 +107,8 @@ bool collect_ancestry(pid_t first_parent,
         output.nodes.push_back(std::move(node));
         if (next == ordinary_parent) return true;
         if (next <= 1 || next == current) {
-            safe_diagnostic = diagnostic(index, current, "unknown", "parent_edge", "none", 0);
+            safe_diagnostic =
+                diagnostic(index.to_u64(), current, "unknown", "parent_edge", "none", 0);
             output.close();
             return false;
         }
@@ -129,7 +137,7 @@ bool parse_retained_anchor_stat(const std::string& text, RetainedAnchorEvidence&
     std::istringstream fields(text.substr(fields_offset));
     long ppid = 0, pgid = 0, sid = 0;
     if (!(fields >> evidence.state >> ppid >> pgid >> sid)) return false;
-    for (int field = 7; field <= 22; ++field) {
+    for (::safecpp::range_int<7, 24> field; field <= 22; ++field) {
         if (field == 22) {
             unsigned long long start = 0;
             if (!(fields >> start)) return false;
@@ -158,22 +166,25 @@ bool parse_retained_anchor_status(const std::string& text, RetainedAnchorEvidenc
         if (!is_uid && !is_gid) continue;
         bool& present = is_uid ? have_uid : have_gid;
         if (present) return false;
-        std::istringstream values(line.substr(colon + 1));
+        std::istringstream values(
+            line.substr(::rut::test::checked_test_sum<unsigned long>(colon, 1)));
         std::array<unsigned long long, 4> ids{};
         for (auto& id : ids)
             if (!(values >> id)) return false;
         std::string extra;
         if (values >> extra) return false;
         if (is_uid) {
-            for (size_t i = 0; i < ids.size(); ++i) {
-                if (ids[i] > std::numeric_limits<uid_t>::max()) return false;
-                evidence.uid_values[i] = static_cast<uid_t>(ids[i]);
+            for (::safecpp::range_int<0> i; i < ids.size(); ++i) {
+                if (ids[i.index()] > std::numeric_limits<uid_t>::max()) return false;
+                evidence.uid_values[i.index()] =
+                    ::safecpp::bounded_remainder<UINT32_MAX + 1ULL>(ids[i.index()]).to<uid_t>();
             }
             evidence.uid = evidence.uid_values[0];
         } else {
-            for (size_t i = 0; i < ids.size(); ++i) {
-                if (ids[i] > std::numeric_limits<gid_t>::max()) return false;
-                evidence.gid_values[i] = static_cast<gid_t>(ids[i]);
+            for (::safecpp::range_int<0> i; i < ids.size(); ++i) {
+                if (ids[i.index()] > std::numeric_limits<gid_t>::max()) return false;
+                evidence.gid_values[i.index()] =
+                    ::safecpp::bounded_remainder<UINT32_MAX + 1ULL>(ids[i.index()]).to<gid_t>();
             }
             evidence.gid = evidence.gid_values[0];
         }

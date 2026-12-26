@@ -87,9 +87,8 @@ bool common_identity_valid(const DirectLaunch& launch,
                            bool direct,
                            std::string& reason) {
     if (launch.anchor.pid <= 1 || launch.anchor.start == 0 ||
-        launch.anchor.pgid != launch.anchor.pid ||
-        launch.anchor.caller_uid == static_cast<uid_t>(-1) ||
-        launch.anchor.caller_gid == static_cast<gid_t>(-1) || launch.anchor.host_netns == 0 ||
+        launch.anchor.pgid != launch.anchor.pid || launch.anchor.caller_uid == ~uid_t{0} ||
+        launch.anchor.caller_gid == ~gid_t{0} || launch.anchor.host_netns == 0 ||
         launch.allowed.holder_netns == 0 ||
         launch.anchor.host_netns == launch.allowed.holder_netns) {
         reason = "immutable direct launch anchor was stale or unsafe";

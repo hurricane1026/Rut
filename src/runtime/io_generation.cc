@@ -13,7 +13,7 @@ namespace {
 consteval bool allocation_matches(u32 initial, u32 maximum) {
     u32 counter = initial;
     u32 owner = 73;
-    const i64 kNext = range_int{initial}.template to<i64>() + 1;
+    const i64 kNext = (range_int{initial} + range_constant<1>()).value();
     const bool kFits = kNext <= range_int{maximum}.value();
     const bool kIssued = allocate_io_generation(counter, owner, maximum);
     return kIssued == kFits &&
@@ -27,7 +27,7 @@ consteval bool allocation_contract(u32 maximum) {
         return false;
     // Exercise every carry length, and both sides of every power of two.
     for (const auto bit : checked_index_range<32>::constant<32>()) {
-        const auto kPivot = 1u << bit.to_u64();
+        const auto kPivot = bit_mask_at<unsigned>(bit);
         if (!allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).prev().raw(), maximum) ||
             !allocation_matches(kPivot, maximum) ||
             !allocation_matches(wrap_seq<GenerationSeqTag>(kPivot).next().raw(), maximum))

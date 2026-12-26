@@ -9,6 +9,7 @@
 // state must stay in sync across requests) and a randomized fuzz.
 
 #include "rut/runtime/hpack.h"
+#include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
 
 extern "C" {
@@ -126,15 +127,16 @@ TEST(hpack_diff, our_encode_nghttp2_inflate) {
 
     u8 block[4096];
     u32 bp = 0;
-    for (size_t i = 0; i < kN; i++) append_hpack_header(block, bp, reqs[i], hpack::encode_header);
+    for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i)
+        append_hpack_header(block, bp, reqs[i.index()], hpack::encode_header);
 
     KV out[32];
     char arena[4096];
     i32 n = nghttp2_decode(block, bp, out, arena, sizeof(arena), 32);
     REQUIRE(n == static_cast<i32>(kN));
-    for (u32 i = 0; i < kN; i++) {
-        CHECK(kv_eq(out[i].name, reqs[i].name));
-        CHECK(kv_eq(out[i].value, reqs[i].value));
+    for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
+        CHECK(kv_eq(out[i.index()].name, reqs[i.index()].name));
+        CHECK(kv_eq(out[i.index()].value, reqs[i.index()].value));
     }
 }
 
@@ -152,7 +154,8 @@ TEST(hpack_diff, nghttp2_deflate_our_decode) {
     constexpr u32 kN = sizeof(reqs) / sizeof(reqs[0]);
 
     nghttp2_nv nva[kN];
-    for (u32 i = 0; i < kN; i++) nva[i] = to_nv(reqs[i]);
+    for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i)
+        nva[i.index()] = to_nv(reqs[i.index()]);
 
     nghttp2_hd_deflater* def = nullptr;
     REQUIRE(nghttp2_hd_deflate_new(&def, 4096) == 0);
@@ -170,7 +173,8 @@ TEST(hpack_diff, nghttp2_deflate_our_decode) {
     REQUIRE(hpack::decode_header_block(
         dyn, block, static_cast<u32>(bp), scratch, sizeof(scratch), hs, 64, &nh));
     REQUIRE(nh == kN);
-    for (u32 i = 0; i < kN; i++) CHECK(hdr_eq_kv(hs[i], reqs[i]));
+    for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i)
+        CHECK(hdr_eq_kv(hs[i.index()], reqs[i.index()]));
 
     nghttp2_hd_deflate_del(def);
 }
@@ -189,19 +193,21 @@ TEST(hpack_diff, sequence_shared_dynamic_table) {
     const KV* reqs[] = {r1, r2, r3};
     const u32 counts[] = {3, 3, 3};
 
-    for (u32 round = 0; round < 3; round++) {
+    for (const auto round : ::safecpp::checked_index_range<3>::constant<3>()) {
         nghttp2_nv nva[8];
-        for (u32 i = 0; i < counts[round]; i++) nva[i] = to_nv(reqs[round][i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < counts[round.index()]; ++i)
+            nva[i.index()] = to_nv(reqs[round.index()][i.index()]);
         u8 block[2048];
-        ssize_t bp = nghttp2_hd_deflate_hd(def, block, sizeof(block), nva, counts[round]);
+        ssize_t bp = nghttp2_hd_deflate_hd(def, block, sizeof(block), nva, counts[round.index()]);
         REQUIRE(bp > 0);
         u8 scratch[4096];
         hpack::Header hs[32];
         i64 nh = 0;
         REQUIRE(hpack::decode_header_block(
             dyn, block, static_cast<u32>(bp), scratch, sizeof(scratch), hs, 32, &nh));
-        REQUIRE(nh == counts[round]);
-        for (u32 i = 0; i < counts[round]; i++) CHECK(hdr_eq_kv(hs[i], reqs[round][i]));
+        REQUIRE(nh == counts[round.index()]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < counts[round.index()]; ++i)
+            CHECK(hdr_eq_kv(hs[i.index()], reqs[round.index()][i.index()]));
     }
     nghttp2_hd_deflate_del(def);
 }
@@ -222,13 +228,13 @@ TEST(hpack_diff, fuzz_both_directions) {
     static char src[16384];  // backing store for generated name/value strings
     KV kvs[8];
 
-    for (u32 iter = 0; iter < 500; iter++) {
-        const u32 nh = 1 + (rnd() % 6);
+    for ([[maybe_unused]] const auto iter : ::safecpp::checked_index_range<500>::constant<500>()) {
+        const auto nh = test::checked_test_sum(1u, rnd() % 6);
         u32 sp = 0;
         bool fit = true;
-        for (u32 i = 0; i < nh; i++) {
-            const u32 nl = 1 + (rnd() % 16);
-            const u32 vl = 1 + (rnd() % 48);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
+            const auto nl = test::checked_test_sum(1u, rnd() % 16);
+            const auto vl = test::checked_test_sum(1u, rnd() % 48);
             auto end = sp;
             if (!try_add_to(&end, nl) || !try_add_to(&end, vl) || !try_add_to(&end, 2u) ||
                 end > sizeof(src)) {
@@ -236,37 +242,38 @@ TEST(hpack_diff, fuzz_both_directions) {
                 break;
             }
             char* nm = src + sp;
-            for (size_t j = 0; j < nl; j++)
+            for (::safecpp::range_int<0> j; j < nl; ++j)
                 test::append_test_byte(src, sp) = test::checked_test_sum<char>('a', rnd() % 26u);
             test::append_test_byte(src, sp) = '\0';
             char* vl_p = src + sp;
             // Printable values (nghttp2 validates header field values somewhat;
             // keep them clean so the differential is about HPACK, not validation).
-            for (size_t j = 0; j < vl; j++)
+            for (::safecpp::range_int<0> j; j < vl; ++j)
                 test::append_test_byte(src, sp) = test::checked_test_sum<char>(0x20, rnd() % 0x5eu);
             test::append_test_byte(src, sp) = '\0';
-            kvs[i].name = nm;
-            kvs[i].value = vl_p;
+            kvs[i.index()].name = nm;
+            kvs[i.index()].value = vl_p;
         }
         if (!fit) continue;
 
         // Direction A: rut encode -> nghttp2 inflate.
         u8 block[8192];
         u32 bp = 0;
-        for (size_t i = 0; i < nh; i++)
-            append_hpack_header(block, bp, kvs[i], hpack::encode_header);
+        for (::safecpp::range_int<0> i; i < nh; ++i)
+            append_hpack_header(block, bp, kvs[i.index()], hpack::encode_header);
         KV out[8];
         char arena[8192];
         i32 dn = nghttp2_decode(block, bp, out, arena, sizeof(arena), 8);
         REQUIRE(dn == static_cast<i32>(nh));
-        for (u32 i = 0; i < nh; i++) {
-            CHECK(kv_eq(out[i].name, kvs[i].name));
-            CHECK(kv_eq(out[i].value, kvs[i].value));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
+            CHECK(kv_eq(out[i.index()].name, kvs[i.index()].name));
+            CHECK(kv_eq(out[i.index()].value, kvs[i.index()].value));
         }
 
         // Direction B: nghttp2 deflate -> rut decode.
         nghttp2_nv nva[8];
-        for (u32 i = 0; i < nh; i++) nva[i] = to_nv(kvs[i]);
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i)
+            nva[i.index()] = to_nv(kvs[i.index()]);
         nghttp2_hd_deflater* def = nullptr;
         REQUIRE(nghttp2_hd_deflate_new(&def, 4096) == 0);
         u8 nblock[8192];
@@ -280,7 +287,8 @@ TEST(hpack_diff, fuzz_both_directions) {
         REQUIRE(hpack::decode_header_block(
             dyn, nblock, static_cast<u32>(nbp), scratch, sizeof(scratch), hs, 16, &dh));
         REQUIRE(dh == nh);
-        for (u32 i = 0; i < nh; i++) CHECK(hdr_eq_kv(hs[i], kvs[i]));
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i)
+            CHECK(hdr_eq_kv(hs[i.index()], kvs[i.index()]));
         nghttp2_hd_deflate_del(def);
     }
 }
@@ -303,11 +311,11 @@ TEST(hpack_diff, our_indexing_encoder_vs_nghttp2_inflate) {
     nghttp2_hd_inflater* inf = nullptr;
     REQUIRE(nghttp2_hd_inflate_new(&inf) == 0);
 
-    for (u32 round = 0; round < 3; round++) {
+    for ([[maybe_unused]] const auto round : ::safecpp::checked_index_range<3>::constant<3>()) {
         u8 block[1024];
         u32 bp = 0;
-        for (u32 i = 0; i < kN; i++)
-            append_hpack_header(block, bp, reqs[i], [&](u8* data, Str name, Str value) {
+        for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i)
+            append_hpack_header(block, bp, reqs[i.index()], [&](u8* data, Str name, Str value) {
                 return enc.encode(data, name, value);
             });
         // Decode this block with nghttp2.
@@ -341,9 +349,9 @@ TEST(hpack_diff, our_indexing_encoder_vs_nghttp2_inflate) {
         nghttp2_hd_inflate_end_headers(inf);
         REQUIRE(ok);
         REQUIRE(nout == kN);
-        for (u32 i = 0; i < kN; i++) {
-            CHECK(kv_eq(out[i].name, reqs[i].name));
-            CHECK(kv_eq(out[i].value, reqs[i].value));
+        for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
+            CHECK(kv_eq(out[i.index()].name, reqs[i.index()].name));
+            CHECK(kv_eq(out[i.index()].value, reqs[i.index()].value));
         }
     }
     nghttp2_hd_inflate_del(inf);

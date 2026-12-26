@@ -3,6 +3,7 @@
 #include "core/expected.h"
 #include "rut/common/types.h"
 #include "rut/runtime/error.h"
+#include "safecpp/checked_index_range.h"
 #include <atomic>
 #include <cstddef>
 #include <type_traits>
@@ -43,8 +44,8 @@ static_assert(kAccessLogDownstreamRequestBytesLineCapacity == sizeof("4294967295
 
 // Use only after validating the complete target. Preserve the encoded path.
 inline Str access_log_target_path_prefix(Str target) {
-    for (i64 i = 0; i < target.len.value(); ++i)
-        if (target.ptr[i] == '?') return {target.ptr, i};
+    for (::safecpp::range_int<0> i; i < target.len.value(); ++i)
+        if (target.ptr[i.index()] == '?') return {target.ptr, i.value()};
     return target;
 }
 

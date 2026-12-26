@@ -17,6 +17,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
+#include "safecpp/checked_index_range.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -34,17 +35,17 @@ i64 scan_uri_scalar_ref(const u8* buf,
                         simd::ScanExtent from,
                         simd::ScanExtent extent,
                         i64* canon_end_out) {
-    i64 pos = from.value();
+    auto pos = from;
     const i64 end = extent.value();
     i64 canon_end = end;
     while (pos < end) {
-        u8 b = buf[pos];
+        u8 b = buf[pos.index()];
         if (b == ' ') {
-            *canon_end_out = (canon_end != end) ? canon_end : pos;
-            return pos;
+            *canon_end_out = (canon_end != end) ? canon_end : pos.value();
+            return pos.value();
         }
         if (!kUriTable[b]) return -1;
-        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos;
+        if ((b == '?' || b == '#') && canon_end == end) canon_end = pos.value();
         pos++;
     }
     *canon_end_out = canon_end;
@@ -60,24 +61,25 @@ void make_buffer(u8* buf, i64 buf_size, i64 uri_len, bool with_qf) {
     i64 start = 0;
     i64 available = 0;
     if (uri_len < 1 || add_overflow(uri_len, 1, &start) ||
-        sub_overflow(buf_size, start, &available) || available < 0)
+        sub_overflow(buf_size, start, &available))
         RUT_TRAP("benchmark URI exceeds buffer capacity");
+    range_int<0> remaining;
+    if (!remaining.try_set(available)) RUT_TRAP("negative URI tail capacity");
     // URI: '/' + rotating lowercase. Optionally insert '?' near the end
     // so canon_end detection has work to do.
     buf[0] = '/';
-    for (i64 i = 1; i < uri_len; i++) {
-        buf[i] = (range_int<'a', 'a' + 1>{} + bounded_remainder<26>(i)).to<u8>();
+    for (::safecpp::range_int<1> i; i < uri_len; ++i) {
+        buf[i.index()] = (range_int<'a', 'a' + 1>{} + bounded_remainder<26>(i.value())).to<u8>();
     }
     if (with_qf && uri_len > 8) {
-        buf[uri_len - 4] = '?';
+        buf[(range_int{uri_len}.max(range_constant<4>()) - range_constant<4>()).index()] = '?';
     }
     buf[uri_len] = ' ';
     static constexpr char kTail[] =
         " HTTP/1.1\r\nHost: bench.example.com\r\nUser-Agent: rut-bench/1.0\r\n"
         "Accept: */*\r\nAccept-Encoding: gzip, deflate\r\nConnection: keep-alive\r\n\r\n";
-    const i64 kTailLen = sizeof(kTail) - 1;
-    const i64 copy = available < kTailLen ? available : kTailLen;
-    std::memcpy(buf + start, kTail, copy);
+    const auto copy = remaining.min(range_constant<sizeof(kTail) - 1>());
+    std::memcpy(buf + start, kTail, copy.index());
 }
 
 template <typename Fn>
@@ -85,12 +87,12 @@ double bench_fn(Fn fn, const u8* buf, simd::ScanExtent end, i64 iters) {
     constexpr auto kStart = range_constant<0>();
     volatile i64 sink = 0;
     // Warmup
-    for (i64 i = 0; i < 50000; i++) {
+    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<50000>::constant<50000>()) {
         i64 canon_end = 0;
         sink ^= fn(buf, kStart, end, &canon_end);
     }
     auto start = std::chrono::high_resolution_clock::now();
-    for (i64 i = 0; i < iters; i++) {
+    for (::safecpp::range_int<0> i; i < iters; ++i) {
         i64 canon_end = 0;
         sink ^= fn(buf, kStart, end, &canon_end);
     }

@@ -104,9 +104,13 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
 [[nodiscard]] constexpr u64 rate_limit_emit_interval_us(PositiveRateLimitValue max,
                                                         PositiveRateLimitValue window_sec) {
     constexpr __int128_t kMicrosPerSecond = 1000000;
-    const __int128_t numerator =
-        window_sec.value() * kMicrosPerSecond + (max - range_constant<1>()).value();
-    const __int128_t quotient = numerator / max.value();
+    __int128_t micros, numerator;
+    if (!try_product(window_sec.value(), kMicrosPerSecond, &micros) ||
+        !try_sum(micros, (max - range_constant<1>()).value(), &numerator))
+        return 0;
+    __int128_t quotient = 0;
+    const __int128_t divisor = max.value();
+    if (!try_signed_divide(numerator, divisor, &quotient)) return 0;
     u64 result = 0;
     return rate_limit_u128_to_u64(quotient, &result) ? result : 0;
 }
