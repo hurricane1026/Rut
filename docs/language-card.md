@@ -5439,3 +5439,10 @@ The [AI shield example](../examples/ai-shield.rut) uses the existing verified
 HTTPS client for one bounded Azure Shield Prompt request. Its
 [contract](ai-shield.md) defines the accepted shapes, key handling and limits.
 This adds no language syntax.
+
+### Fixed MCP product tool
+
+The [MCP product example](../examples/mcp-product.rut) and its
+[middleware helpers](../examples/middleware/mcp.rut) expose one static tool
+through a bounded stateless HTTP profile. Its [contract](mcp-product.md)
+describes validation, transport and limitations. This adds no language syntax.
