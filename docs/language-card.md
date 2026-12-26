@@ -5562,3 +5562,10 @@ existing consumer registry and Redis client with one atomic EVAL script. It
 binds one application and report resource to a stable owner and a separate
 reviewer. The contract covers its state transitions, report decision point,
 persistence responsibilities and fixed scope. It adds no language syntax.
+
+### Fixed usage metering example
+
+The [usage metering example](usage-metering.md) combines the consumer registry
+and Redis client for atomic idempotent report-call counting in one configured
+period. The contract defines its capacity, authorization, failure behavior and
+persistence responsibilities. It adds no language syntax.
