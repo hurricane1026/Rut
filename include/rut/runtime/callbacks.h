@@ -288,6 +288,8 @@ void grpc_tick(Loop* loop, Connection& conn);
 template <typename Loop>
 void on_h2_data(void* lp, Connection& conn, IoEvent ev);
 template <typename Loop>
+void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev);
+template <typename Loop>
 void grpc_deadline_fired(Loop* loop, Connection& conn);
 
 template <typename Loop>
@@ -379,6 +381,7 @@ extern template void on_jit_wait_send_sent<IoUringEventLoop>(void*, Connection&,
 extern template void on_upstream_connected<IoUringEventLoop>(void*, Connection&, IoEvent);
 extern template void on_upstream_request_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 extern template void on_upstream_response<IoUringEventLoop>(void*, Connection&, IoEvent);
+extern template void h2_on_upstream_response<IoUringEventLoop>(void*, Connection&, IoEvent);
 extern template void on_proxy_response_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 extern template void on_response_header_sent<IoUringEventLoop>(void*, Connection&, IoEvent);
 extern template void on_complete_response_sent<IoUringEventLoop>(void*, Connection&, IoEvent);

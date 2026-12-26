@@ -1,0 +1,14 @@
+func sourceRequest(_ id: str) -> Json {
+    guard let value = json.value({id: id}) else { nil }
+    guard let body = json(value) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+func prompt(_ text: str) -> str {
+    "Summarize the following article. Return only the summary.\n" + text
+}
+func responseBody(_ id: str, _ summary: str) -> str {
+    guard Bytes(summary).count > 0 && Bytes(summary).count <= 1024 else { nil }
+    guard let value = json.value({id: id, summary: summary}) else { nil }
+    json(value)
+}

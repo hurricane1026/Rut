@@ -2043,3 +2043,44 @@ TEST(shard_control, owned_jwt_configurations_remain_distinct_and_select_their_ke
                      sizeof(payload),
                      &length));
 }
+
+struct CacheRetryLoop : RealLoop {
+    static inline bool fail_init = true;
+    core::Expected<void, Error> init(decltype(Shard<RealLoop>::id) shard_id,
+                                     decltype(Shard<RealLoop>::listen_fd) listen_fd,
+                                     decltype(Shard<RealLoop>::id) prealloc) {
+        if (fail_init) {
+            fail_init = false;
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Mmap));
+        }
+        return RealLoop::init(shard_id, listen_fd, prealloc);
+    }
+};
+
+TEST(shard_control, cache_allocation_rolled_back_after_loop_failure) {
+    auto lfd = create_listen_socket(0);
+    REQUIRE(lfd.has_value());
+    Shard<CacheRetryLoop> shard;
+    CacheRetryLoop::fail_init = true;
+    CHECK(!shard.init(0, lfd.value(), 0, kDefaultConnectionCapacity, UpstreamPool::kMaxConns, 4));
+    CHECK(!shard.http_cache.initialized());
+    REQUIRE(shard.init(0, lfd.value(), 0, kDefaultConnectionCapacity, UpstreamPool::kMaxConns, 4));
+    HttpCache::Key key{};
+    key.eligible = true;
+    key.bytes[0] = 'x';
+    key.len = 1;
+    u8 output[HttpCache::kMaxResponse]{};
+    i64 written = 0;
+    HttpCache::Token token;
+    REQUIRE(shard.http_cache[0].begin(key, 10, 1, false, output, sizeof(output), &written, token) ==
+            HttpCache::Result::Miss);
+    auto duplicate =
+        shard.init(0, lfd.value(), 0, kDefaultConnectionCapacity, UpstreamPool::kMaxConns, 4);
+    REQUIRE(!duplicate);
+    CHECK(duplicate.error().code == EBUSY);
+    REQUIRE(shard.http_cache.initialized());
+    CHECK(shard.http_cache[0].pending(token));
+    shard.http_cache[0].cancel(token);
+    shard.shutdown();
+    close(lfd.value());
+}

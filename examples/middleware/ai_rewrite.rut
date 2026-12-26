@@ -1,0 +1,20 @@
+func input(_ doc: Json) -> str {
+    guard json.kind(doc).or("") == "object" && json.count(doc).or(-1) == 1 else { nil }
+    guard let value = json.get(doc, "/text") else { nil }
+    guard let text = json.string(value) else { nil }
+    guard Bytes(text).count > 0 && Bytes(text).count <= 512 else { nil }
+    text
+}
+func prompt(_ text: str) -> str {
+    "Translate the following text to English. Return only the translation.\n" + text
+}
+func business(_ answer: str) -> Json {
+    guard Bytes(answer).count > 0 && Bytes(answer).count <= 1024 else { nil }
+    guard let value = json.value({translation: answer}) else { nil }
+    guard let body = json(value) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method: "POST", headers: headers, body: body})
+}
+func status(_ reply: Json) -> i32 {
+    if json.bool(json.get(reply, "/ok").or(reply)).or(false) && json.int(json.get(reply, "/status").or(reply)).or(0) == 204 { 204 } else { 502 }
+}

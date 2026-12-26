@@ -5665,6 +5665,11 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
     foreach(backend IN ITEMS epoll io_uring)
+        add_test(NAME test_cli_http_cache_capacity_${backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_http_cache_capacity.py
+                    $<TARGET_FILE:rut> ${backend})
+        set_tests_properties(test_cli_http_cache_capacity_${backend} PROPERTIES
+            LABELS "cli;http-cache;network" RUN_SERIAL TRUE TIMEOUT 60 SKIP_RETURN_CODE 77)
         add_test(NAME test_cli_http_cache_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_cli_http_cache.py
                     $<TARGET_FILE:rut> ${backend})
@@ -6094,6 +6099,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${binary_opt})
             set_tests_properties(test_openapi_subset_${backend}_opt${binary_opt} PROPERTIES
                 LABELS "integration;network;kong-core" TIMEOUT 180 SKIP_RETURN_CODE 77)
+            add_test(NAME test_openapi_response_${backend}_opt${binary_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_openapi_response.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${binary_opt})
+            set_tests_properties(test_openapi_response_${backend}_opt${binary_opt} PROPERTIES
+                LABELS "integration;network;kong-core" TIMEOUT 180 SKIP_RETURN_CODE 77)
             add_test(NAME test_string_slice_${backend}_opt${binary_opt}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_string_slice.py
                     --server $<TARGET_FILE:rut> --backend ${backend} --opt ${binary_opt})
@@ -6174,6 +6185,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                     --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
                     --backend ${backend} --opt ${ai_proxy_opt})
             set_tests_properties(test_ai_proxy_${backend}_O${ai_proxy_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_ai_rewrite_${backend}_O${ai_proxy_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_rewrite.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${ai_proxy_opt})
+            set_tests_properties(test_ai_rewrite_${backend}_O${ai_proxy_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
+            add_test(NAME test_ai_response_rewrite_${backend}_O${ai_proxy_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_response_rewrite.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${ai_proxy_opt})
+            set_tests_properties(test_ai_response_rewrite_${backend}_O${ai_proxy_opt} PROPERTIES
                 LABELS "integration;network" TIMEOUT 120 SKIP_RETURN_CODE 77)
         endforeach()
         foreach(subscription_opt 0 2)
@@ -6749,5 +6772,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
                 --server $<TARGET_FILE:rut> --backend ${quota_backend} --opt 2 --real-redis)
         set_tests_properties(test_redis_service_quota_live_${quota_backend} PROPERTIES
             LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endforeach()
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(reuse_backend epoll io_uring)
+        add_test(NAME test_h2_proxy_reuse_${reuse_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_h2_proxy_reuse.py
+                --server $<TARGET_FILE:rut> --backend ${reuse_backend})
+        set_tests_properties(test_h2_proxy_reuse_${reuse_backend} PROPERTIES
+            LABELS "integration;network;http2" TIMEOUT 60 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endforeach()
 endif()

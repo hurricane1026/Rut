@@ -11,6 +11,7 @@ using CacheDeltaSeconds = range_int<0, __int128_t{UINT32_MAX} + 1>;
 
 struct HttpCachePolicy : HttpCacheStorage {
     static constexpr i64 kMaxTtl = 86400;
+    static constexpr i64 kMaxValidator = 1024;
     struct Key {
         char bytes[kMaxKey];
         u32 len = 0;
@@ -21,10 +22,13 @@ struct HttpCachePolicy : HttpCacheStorage {
         bool http10 = false;
         bool unsafe = false;
         bool only_cached = false;
+        bool conditional = false;
+        char validator[kMaxValidator]{};
+        range_int<0, kMaxValidator + 1> validator_len;
         CacheDeltaSeconds max_age = CacheDeltaSeconds::constant<UINT32_MAX>();
         CacheDeltaSeconds min_fresh;
     };
-    enum class Result : u8 { Bypass, Miss, Hit, OnlyCachedMiss };
+    enum class Result : u8 { Bypass, Miss, Hit, NotModified, OnlyCachedMiss };
     [[nodiscard]] static bool make_key(const u8* request,
                                        i64 length,
                                        u64 config,
@@ -39,7 +43,8 @@ struct HttpCachePolicy : HttpCacheStorage {
                                             bool keep_alive,
                                             u8* output,
                                             i64 capacity,
-                                            i64* written);
+                                            i64* written,
+                                            bool* not_modified = nullptr);
     [[nodiscard]] static bool prepare_record(
         const Fill& fill, const u8* response, i64 length, u64 now_us, u64 wall_us, Record& record);
 };
@@ -51,6 +56,7 @@ class HttpResponseCache : public HttpCachePolicy {
     Store storage_{};
 
 public:
+    [[nodiscard]] bool init(i64 capacity) { return storage_.init(capacity); }
     [[nodiscard]] Result begin(const Key& key,
                                i64 ttl,
                                u64 now_us,
@@ -67,11 +73,14 @@ public:
             return key.only_cached && ttl > 0 ? Result::OnlyCachedMiss : Result::Bypass;
         const KeyView kStorageKey{key.bytes, key.len, key.hash, key.config, key.host};
         Record record;
+        bool not_modified = false;
         if (storage_.find(kStorageKey, record) &&
-            read_response(key, record, now_us, keep_alive, output, capacity, written))
-            return Result::Hit;
+            read_response(
+                key, record, now_us, keep_alive, output, capacity, written, &not_modified))
+            return not_modified ? Result::NotModified : Result::Hit;
         *written = 0;
         if (key.only_cached) return Result::OnlyCachedMiss;
+        if (key.conditional) return Result::Bypass;
         token = storage_.reserve(kStorageKey, bounded_ttl.value(), now_us);
         return token.generation ? Result::Miss : Result::Bypass;
     }
@@ -97,6 +106,7 @@ public:
 
 using HttpCache = HttpResponseCache<MemoryHttpCacheStore>;
 HttpCache& local_http_cache();
+void bind_local_http_cache(HttpCache* cache);
 u64 http_cache_config_identity();
 [[nodiscard]] u64 http_cache_wall_us();
 

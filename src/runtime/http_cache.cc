@@ -138,8 +138,29 @@ struct Controls {
     }
     return true;
 }
+[[nodiscard]] bool entity_tag(Str text, Str* opaque) {
+    text = trim(text);
+    if (text.len.value() >= 2 && text.ptr[0] == 'W' && text.ptr[1] == '/')
+        text = text.slice(2, text.len.value());
+    range_int<2, kI64ExclusiveEnd> length;
+    if (!length.try_set(text.len.value()) || text.ptr[0] != '"' ||
+        text.ptr[(length - range_constant<1>()).index()] != '"')
+        return false;
+    const auto inner = text.slice(1, (length - range_constant<1>()).value());
+    checked_index_range<HttpCacheStorage::kMaxResponse> bytes;
+    if (!checked_index_range<HttpCacheStorage::kMaxResponse>::try_make(inner.len.value(), &bytes))
+        return false;
+    for (const auto i : bytes) {
+        const auto c = byte_value(inner.ptr[i.index()]);
+        if (c == 0x22 || c < 0x21 || c == 0x7f) return false;
+    }
+    *opaque = inner;
+    return true;
+}
+
 bool ignored_key_header(Str name) {
-    return eq(name, "cache-control", 13) || eq(name, "pragma", 6) || eq(name, "connection", 10) ||
+    return eq(name, "if-none-match", 13) || eq(name, "cache-control", 13) ||
+           eq(name, "pragma", 6) || eq(name, "connection", 10) ||
            eq(name, "proxy-connection", 16) || eq(name, "keep-alive", 10);
 }
 bool hop_header(Str name) {
@@ -339,7 +360,9 @@ struct ResponseInfo {
                                  bool http10,
                                  u8* out,
                                  i64 capacity,
-                                 i64* written) {
+                                 i64* written,
+                                 const HttpCachePolicy::Key& key,
+                                 bool* not_modified) {
     constexpr i64 kMaxResponse = range_constant<HttpCacheStorage::kMaxResponse>().value();
     range_int<0, kMaxResponse + 1> response_len;
     if (!entry.response.valid() || !response_len.try_set(entry.response.len())) return false;
@@ -354,6 +377,25 @@ struct ResponseInfo {
         range_int{parser.header_end}.value() > response_len.value() ||
         response.content_length != (response_len - range_int(parser.header_end)).value())
         return false;
+    bool matched = false;
+    if (key.conditional) {
+        Str requested;
+        if (!entity_tag({key.validator, key.validator_len}, &requested)) return false;
+        Str stored;
+        bool seen = false;
+        checked_index_range<kMaxHeaders> fields;
+        if (!checked_index_range<kMaxHeaders>::try_make(response.header_count, &fields))
+            return false;
+        for (const auto i : fields) {
+            const auto& header = response.headers[i.index()];
+            if (!eq(header.name, "etag", 4)) continue;
+            if (seen || !entity_tag(header.value, &stored)) return false;
+            seen = true;
+        }
+        if (!seen) return false;
+        matched = requested.eq(stored);
+    }
+    if (not_modified) *not_modified = matched;
     using ResponseSize = range_int<0, kI64ExclusiveEnd>;
     using ResponseSlot = range_int<0, INT64_MAX>;
     ResponseSize capacity_size;
@@ -373,12 +415,20 @@ struct ResponseInfo {
         remaining = next_remaining;
         return true;
     };
-    if (!add(http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n", 17)) return false;
+    if (matched) {
+        if (!add(http10 ? "HTTP/1.0 304 Not Modified\r\n" : "HTTP/1.1 304 Not Modified\r\n", 27))
+            return false;
+    } else if (!add(http10 ? "HTTP/1.0 200 OK\r\n" : "HTTP/1.1 200 OK\r\n", 17))
+        return false;
     checked_index_range<kMaxHeaders> headers;
     if (!checked_index_range<kMaxHeaders>::try_make(response.header_count, &headers)) return false;
     for (const auto header_index : headers) {
         const auto& header = response.headers[header_index.index()];
         if (hop_header(header.name) || eq(header.name, "age", 3)) continue;
+        if (matched && !eq(header.name, "date", 4) && !eq(header.name, "content-location", 16) &&
+            !eq(header.name, "etag", 4) && !eq(header.name, "vary", 4) &&
+            !eq(header.name, "cache-control", 13) && !eq(header.name, "expires", 7))
+            continue;
         if (!add(header.name.ptr, header.name.len.value()) || !add(": ", 2) ||
             !add(header.value.ptr, header.value.len.value()) || !add("\r\n", 2))
             return false;
@@ -394,7 +444,8 @@ struct ResponseInfo {
     const Str connection = keep_alive ? lit_str("\r\nConnection: keep-alive\r\n\r\n")
                                       : lit_str("\r\nConnection: close\r\n\r\n");
     if (!add(connection.ptr, connection.len.value()) ||
-        !add(entry.response.data() + range_int(parser.header_end).index(), response.content_length))
+        (!matched && !add(entry.response.data() + range_int(parser.header_end).index(),
+                          response.content_length)))
         return false;
     range_int<1, kI64ExclusiveEnd> written_size;
     if (!written_size.try_set((capacity_size - remaining).value())) return false;
@@ -426,6 +477,7 @@ struct ResponseInfo {
     Str host{};
     range_int<0, __int128_t{kMaxHeaders} + 1> hosts;
     Controls policy;
+    bool validator_seen = false;
     bool blocked = req.method != HttpMethod::GET || req.chunked || req.content_length_count > 1 ||
                    (req.has_content_length && req.content_length != 0);
     key.unsafe = req.method != HttpMethod::GET && req.method != HttpMethod::HEAD &&
@@ -437,10 +489,23 @@ struct ResponseInfo {
             host = header.value;
             ++hosts;
         }
+        if (eq(name, "if-none-match", 13)) {
+            Str opaque;
+            const Str value = trim(header.value);
+            if (validator_seen || !entity_tag(value, &opaque) ||
+                !key.validator_len.try_set(value.len.value())) {
+                blocked = true;
+            } else {
+                __builtin_memcpy(key.validator, value.ptr, key.validator_len.to_u64());
+                key.conditional = true;
+            }
+            validator_seen = true;
+        }
         if (eq(name, "authorization", 13) || eq(name, "proxy-authorization", 19) ||
             eq(name, "x-api-key", 9) || eq(name, "cookie", 6) || eq(name, "cookie2", 7) ||
             eq(name, "range", 5) || eq(name, "upgrade", 7) || eq(name, "transfer-encoding", 17) ||
-            (name.len.value() >= 3 && eq({name.ptr, 3}, "if-", 3)))
+            (name.len.value() >= 3 && eq({name.ptr, 3}, "if-", 3) &&
+             !eq(name, "if-none-match", 13)))
             blocked = true;
         if (eq(name, "pragma", 6)) blocked = true;
         if (eq(name, "cache-control", 13) && !controls(header.value, policy, false)) blocked = true;
@@ -483,7 +548,9 @@ struct ResponseInfo {
                                                   bool keep_alive,
                                                   u8* output,
                                                   i64 capacity,
-                                                  i64* written) {
+                                                  i64* written,
+                                                  bool* not_modified) {
+    if (not_modified) *not_modified = false;
     if (!written) return false;
     *written = 0;
     if (!output || capacity <= 0) return false;
@@ -494,15 +561,21 @@ struct ResponseInfo {
     u64 max_age = 0;
     if (sub_overflow(~u64{0}, record.initial_age_us, &max_age)) return false;
     if (kElapsed <= max_age && add_overflow(kElapsed, record.initial_age_us, &kAgeUs)) return false;
+    u64 remaining = 0;
+    if (now_us >= record.expires_us || sub_overflow(record.expires_us, now_us, &remaining))
+        return false;
     const bool kFresh =
-        now_us < record.expires_us && now_us >= record.stored_us &&
-        kAgeUs <= key.max_age.scaled_by<1'000'000>().to_u64() && key.min_fresh <= kMaxTtl &&
-        key.min_fresh.scaled_by<1'000'000>().to_u64() < ([&] {
-            u64 remaining = 0;
-            return sub_overflow(record.expires_us, now_us, &remaining) ? 0 : remaining;
-        }());
-    return kFresh &&
-           copy_response(record, now_us, keep_alive, key.http10, output, capacity, written);
+        now_us >= record.stored_us && kAgeUs <= key.max_age.scaled_by<1'000'000>().to_u64() &&
+        key.min_fresh <= kMaxTtl && key.min_fresh.scaled_by<1'000'000>().to_u64() < remaining;
+    return kFresh && copy_response(record,
+                                   now_us,
+                                   keep_alive,
+                                   key.http10,
+                                   output,
+                                   capacity,
+                                   written,
+                                   key,
+                                   not_modified);
 }
 [[nodiscard]] bool HttpCachePolicy::response_can_buffer(const u8* response,
                                                         i64 length,
@@ -548,8 +621,15 @@ bool HttpCachePolicy::prepare_record(
     record = {View::borrowed(response, response_length.value()), now_us, expires_us, info.age_us};
     return true;
 }
+namespace {
+thread_local HttpCache* bound_http_cache = nullptr;
+}
+void bind_local_http_cache(HttpCache* cache) {
+    bound_http_cache = cache;
+}
 HttpCache& local_http_cache() {
-    static thread_local HttpCache cache;
+    if (bound_http_cache) return *bound_http_cache;
+    [[clang::no_destroy]] static thread_local HttpCache cache;
     return cache;
 }
 u64 http_cache_config_identity() {

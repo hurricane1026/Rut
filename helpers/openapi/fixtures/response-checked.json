@@ -1,0 +1,59 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Checked response example", "version": "1"},
+  "paths": {
+    "/orders": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object", "additionalProperties": false,
+                "required": ["token", "items"],
+                "properties": {
+                  "token": {"type": "string", "enum": ["alpha", "beta"]},
+                  "items": {
+                    "type": "array", "minItems": 0, "maxItems": 4,
+                    "items": {
+                      "type": "object", "additionalProperties": false,
+                      "required": ["qty"],
+                      "properties": {"qty": {"type": "integer", "minimum": 1, "maximum": 100}}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validated result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object", "additionalProperties": false,
+                  "required": ["message", "results"],
+                  "properties": {
+                    "message": {"type": "string"},
+                    "results": {
+                      "type": "array", "minItems": 1, "maxItems": 4,
+                      "items": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["ok", "score"],
+                        "properties": {
+                          "ok": {"type": "boolean"},
+                          "score": {"type": "integer", "minimum": 0, "maximum": 9}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

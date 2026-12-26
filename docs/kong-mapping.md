@@ -92,8 +92,8 @@ K047 的 HTTP/1 chunked 请求可通过 CLI 选项显式启用有界完整缓冲
 | K046 | CSRF | 部分支持 | 已提供无状态浏览器 Origin / Fetch Metadata 防护：[examples/middleware/browser_origin.rut](../examples/middleware/browser_origin.rut) 与 [examples/middleware/browser_fetch_metadata.rut](../examples/middleware/browser_fetch_metadata.rut)（在副作用前拒绝缺失、重复、opaque（`null`）、跨域或非 `same-origin` 浏览器请求头），由 [examples/browser-fetch-metadata-auth.rut](../examples/browser-fetch-metadata-auth.rut) 组合，并由 [tests/test_browser_fetch_metadata_auth.py](../tests/test_browser_fetch_metadata_auth.py) 在 [tests/CMakeLists.txt](../tests/CMakeLists.txt) 为 Linux `epoll`/`io_uring` 双后端（`opt0`/`opt2`）注册；另 `randomBytes(n)` 已合并（[#1383](https://github.com/hurricane1026/Rut/pull/1383)），`hmac` 与 `constantTimeEqual` 已支持 | 已有无状态 Origin / Fetch Metadata profile，无需依赖 `P4` 或重复实现中间件；剩余缺口仅为基于令牌的 CSRF profile（synchronizer token 流程需 `P4` 精确状态与 `.rut` 模块，signed/double-submit token 流程需 `.rut` cookie-token 辅助模块）；非浏览器客户端可伪造请求头，需配合认证授权 | S3.1 |
 | K047 | 请求体大小限制 | 部分支持 | `@requestBodyLimit` 拒绝超额 Content-Length，并对 H2 实际 DATA 超额早拒绝 | H1 chunked 仍返回 411，H2 未声明长度的开放流仍返回 411；更广泛流式接收支持待实现（`P2`） | S2.3 |
 | K048 | 请求字段与结构校验 | 部分支持 | `JsonOp`、`StrRegexMatch`、有界循环与可配置 JSON parser byte/node/depth limits | 缺完整 `.rut` schema/结构校验模块及 XML 边界（`P3`） | S2.3 |
-| K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和响应校验待实现 | S2.3 |
-| K050 | OpenAPI 响应校验 | 缺失 | 无 OpenAPI response validator；固定 `httpCall` 可消费 bounded response | `P2` stream-owned Response 与 `P3` `.rut` validator 模块 | S2.3 |
+| K049 | OpenAPI 请求校验 | 部分支持 | [离线 OpenAPI 3.0.3 有界子集生成器](openapi-subset.md)生成自包含请求校验路由 | 仅固定静态 POST 路径和闭合 JSON 子集；完整 OpenAPI、参数、安全和通用响应校验待实现 | S2.3 |
+| K050 | OpenAPI 响应校验 | 部分支持 | [离线生成的有界请求和响应校验](openapi-response.md)通过固定 HTTPS `httpCall` 验证单一路径的 JSON 200 响应 | 仅固定端点与闭合 JSON 子集；缺通用透明代理响应、其他状态及流式校验 | S2.3 |
 | K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
 | K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` 与已合并有界循环 | 缺规则集/策略模块与生产容量审计（`P3`） | S3.1 |
 | K053 | WAF/WAAP/API 安全集成 | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体读取）+ `.rut` 连接器 | S2.3 |
@@ -139,9 +139,11 @@ K059/K063 的[固定服务共享入场配额示例](redis-service-quota.md)使�
 
 ## 7. 缓存与传输优化（K079–K085）
 
+K079 的新鲜缓存条目支持单个 `If-None-Match` 弱比较并可返回本地 304；尚不支持源站重验证。详见[语言卡的 HTTP 响应缓存说明](language-card.md#public-http-response-cache-implemented)。
+
 | 编号 | TODO 条目 | 当前状态 | 已有代码 / 文档证据 | 缺口与所需原语 | 目标 Batch |
 |---|---|---|---|---|---|
-| K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（64 条/shard、≤16KB、仅匿名 GET） | 缺可配容量、Vary/304/Stale/Purge/私有隔离（`P4`） | S3.1 |
+| K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（默认 64 条/shard，`--http-cache-entries-per-shard` 可设 4–1024 的 2 次幂；路由共享每 shard 缓存；≤16KB、仅匿名 GET；支持有限 Vary） | 缺完整 Vary、304 重验证、Stale、Purge 和私有隔离（`P4`） | S3.1 |
 | K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 缺 gateway-cache integration、LRU/Vary/TTL/Purge 等精确缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
 | K081 | GraphQL 查询缓存 | 部分支持 | 固定匿名商品可用性查询，见 [GraphQL cache](graphql-cache.md) | 通用 GraphQL、个性化缓存及失效协议未提供 | S4.1 |
 | K082 | LLM 结果/语义缓存 | 缺失 | 无 | `P1`（向量库调用）+ `P4` + `.rut` 模块 | S4.1 |
@@ -192,8 +194,8 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K110 | 提示词压缩 | 缺失 | 无 | `P1`/`P2` + `.rut` | S4.1 |
 | K111 | 检索增强与上下文注入（RAG） | 缺失 | 无 | `P1`（向量库 `httpCall`）+ `P2`（体改写）+ `.rut` | S4.1 |
 | K112 | LLM 缓存（语义缓存） | 缺失 | 无 | `P1` + `P4` + `.rut` | S4.1 |
-| K113 | LLM 改写请求 | 缺失 | 无 | `P1`（调用 LLM）+ `ReqSetBody` + `.rut` | S4.1 |
-| K114 | LLM 改写响应 | 缺失 | 无 | `P1` + `P2` + `.rut` | S4.1 |
+| K113 | LLM 改写请求 | 部分支持 | 固定翻译请求及独立业务 HTTPS 调用，见 [AI rewrite](ai-rewrite.md) | 通用改写、原请求修改及流式协议未提供 | S4.1 |
+| K114 | LLM 改写响应 | 部分支持 | 固定公共文章摘要，见 [AI response rewrite](ai-response-rewrite.md) | 通用响应改写、流式协议和私有文章授权未提供 | S4.1 |
 | K115 | 模型评估模型输出（LLM as Judge） | 缺失 | 无 | `P1`（`fire`/`httpCall`）+ `P2` + `.rut` | S4.1 |
 | K116 | API 转 MCP Tools | 缺失 | 无 | `P2` + `P4`（放宽 JSON）+ `.rut` MCP 模块 | S4.1 |
 | K117 | MCP 代理、工具聚合与可观测性 | 缺失 | 无 | `P1` + `P2`（Streamable HTTP/SSE）+ `P4` + `.rut` | S4.1 |
