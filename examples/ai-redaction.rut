@@ -1,0 +1,38 @@
+import "middleware/ai_proxy.rut"
+func scrub(_ text: str) -> str {
+    guard text.matches(re"^[\x20-\x7e]+$") && text.trim() != "" else { nil }
+    let mails = replace(text,re"[^ ]+@[^ ]+","[email]")
+    guard let first = mails else { nil }
+    let phones = replace(first,re"\+[1-9][0-9]{7,14}","[phone]")
+    guard let result = phones else { nil }
+    guard result.matches(re"^[^@0-9]+$") else { nil }
+    result
+}
+func prompt(_ doc: Json) -> str {
+    guard ai_proxy.shape(doc,1) else { nil }
+    ai_proxy.promptText(doc)
+}
+func cleanAnswer(_ reply: Json) -> str {
+    let pending = ai_proxy.checkedAnswer("chat",reply)
+    guard let answer = pending else { nil }
+    guard Bytes(answer).count <= 1024 else { nil }
+    let scrubbed = scrub(answer)
+    guard let clean = scrubbed else { nil }
+    ai_proxy.encode("chat",clean)
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let text = prompt(doc) else { return 422 }
+    let scrubbed = scrub(text)
+    guard let clean = scrubbed else { return 403 }
+    guard Bytes(clean).count <= 512 else { return 403 }
+    guard let message = ai_proxy.requestFor("chat",clean) else { return 503 }
+    let pending = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = pending else { return 502 }
+    let checked = cleanAnswer(reply)
+    guard let body = checked else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }

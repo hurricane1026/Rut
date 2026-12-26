@@ -5397,3 +5397,10 @@ The [model pool example](../examples/ai-model-pool.rut) composes the existing
 AI proxy helpers with a verified HTTPS health decision and per-shard weighted
 selection. Its [contract](ai-model-pool.md) describes freshness, trust and
 failure behavior. This adds no language syntax.
+
+### Fixed AI redaction profile
+
+The [AI redaction example](../examples/ai-redaction.rut) composes existing
+regex replacement and the AI proxy helpers around one verified HTTPS provider.
+The [profile](ai-redaction.md) defines its narrow heuristic and failure limits.
+This adds no language syntax.

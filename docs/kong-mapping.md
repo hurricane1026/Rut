@@ -190,7 +190,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K106 | 系统提示词注入、参数化模板、规则允许/拒绝 | 部分支持 | [固定翻译模板和词法规则示例](prompt-translation.md)用独立 system/user 消息和有界 JSON 体改写 | 仅固定模板和词法过滤；缺语义检测、通用策略与输出防护 | S4.1 |
 | K107 | 语义话题限制、输出防护 | 缺失 | 无 | `P1`（调用嵌入/分类模型）+ `P2` + `.rut` | S4.1 |
 | K108 | 云内容安全与提示注入检测（AWS/Azure/GCP/Lakera） | 缺失 | 无 | `P1`（`httpCall`）+ `.rut` 签名与客户端 | S4.1 |
-| K109 | AI 个人敏感信息脱敏（PII） | 缺失 | 无 | `StrRegexReplace` + `P2`（流式/缓冲体改写）+ `.rut` | S4.1 |
+| K109 | AI 个人敏感信息脱敏（PII） | 部分支持 | 固定非流式输入输出启发式替换，见 [AI redaction](ai-redaction.md) | 通用 PII 识别、流式处理和可配置策略未提供 | S4.1 |
 | K110 | 提示词压缩 | 缺失 | 无 | `P1`/`P2` + `.rut` | S4.1 |
 | K111 | 检索增强与上下文注入（RAG） | 缺失 | 无 | `P1`（向量库 `httpCall`）+ `P2`（体改写）+ `.rut` | S4.1 |
 | K112 | LLM 缓存（语义缓存） | 部分支持 | 固定公共标签和受信相似度服务，见 [AI semantic cache](ai-semantic-cache.md) | 通用嵌入、私有数据和供应商实现未提供 | S4.1 |
