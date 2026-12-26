@@ -5411,3 +5411,10 @@ The [AI topic guard example](../examples/ai-topic-guard.rut) composes the
 existing HTTPS client and AI proxy helpers with a trusted external classifier.
 Its [contract](ai-topic-guard.md) defines binding, failure behavior and limits.
 This adds no language syntax.
+
+### Fixed AI prompt compression
+
+The [AI compression example](../examples/ai-compression.rut) composes the
+existing HTTPS client and AI proxy helpers with a trusted external compressor.
+Its [contract](ai-compression.md) defines size limits, binding and failure
+behavior. This adds no language syntax.
