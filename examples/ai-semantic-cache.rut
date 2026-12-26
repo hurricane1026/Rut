@@ -1,0 +1,98 @@
+import "middleware/ai_proxy.rut"
+func textOf(_ doc: Json) -> str {
+    guard ai_proxy.shape(doc,1) else { nil }
+    guard let text = ai_proxy.promptText(doc) else { nil }
+    guard text.matches(re"^(ship|send|package|parcel|charge|bill|payment|invoice|track|find)( (ship|send|package|parcel|charge|bill|payment|invoice|track|find)){0,5}$") else { nil }
+    text
+}
+func safeHeaders(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/www-authenticate") == nil && json.get(reply,"/headers/proxy-authenticate") == nil && json.get(reply,"/headers/authentication-info") == nil && json.get(reply,"/headers/proxy-authentication-info") == nil else { false }
+    guard json.get(reply,"/headers/pragma") == nil && json.get(reply,"/headers/surrogate-control") == nil && json.get(reply,"/headers/cdn-cache-control") == nil && json.get(reply,"/headers/expires") == nil else { false }
+    guard json.get(reply,"/headers/vary") == nil && json.get(reply,"/headers/set-cookie") == nil && json.get(reply,"/headers/set-cookie2") == nil && json.get(reply,"/headers/content-range") == nil && json.get(reply,"/headers/age") == nil && json.get(reply,"/headers/trailer") == nil else { false }
+    guard json.get(reply,"/headers/cache-control/1") == nil else { false }
+    guard let cache = ai_proxy.field(reply,"/headers/cache-control/0") else { true }
+    cache == "public, max-age=2"
+}
+func eligible(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/cache-control/1") == nil && ai_proxy.field(reply,"/headers/cache-control/0").or("") == "public, max-age=2" else { false }
+    safeHeaders(reply)
+}
+func labelCode(_ label: str) -> i32 {
+    if label == "delivery" { 1 } else { if label == "billing" { 2 } else { -2 } }
+}
+func classify(_ text: str) -> i32 {
+    guard let message = ai_proxy.requestFor("chat","Classify: delivery or billing only. Input: " + text) else { -1 }
+    let pending = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = pending else { -2 }
+    guard eligible(reply) else { -2 }
+    let result = ai_proxy.checkedAnswer("chat",reply)
+    guard let label = result else { -2 }
+    labelCode(label)
+}
+func labelName(_ state: i32) -> str {
+    if state == 1 { "delivery" } else { "billing" }
+}
+func postJSON(_ doc: Json) -> Json {
+    guard let wire = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method:"POST",headers:headers,body:wire})
+}
+func score(_ doc: Json, _ path: str) -> i32 {
+    guard let field = json.get(doc,path) else { nil }
+    guard let value = json.int(field) else { nil }
+    guard value >= 0 && value <= 10000 else { nil }
+    i32(value)
+}
+func candidate(_ doc: Json) -> i32 {
+    guard ai_proxy.shape(doc,4) else { -1 }
+    guard let top = score(doc,"/top") else { -1 }
+    guard let runner = score(doc,"/runner") else { -1 }
+    guard let ttl = score(doc,"/ttlMs") else { -1 }
+    guard top >= runner && ttl > 0 && ttl <= 2000 else { -1 }
+    let code = labelCode(ai_proxy.field(doc,"/label").or(""))
+    guard code > 0 else { -1 }
+    if top >= 9000 && top >= runner &+ 1000 { code } else { 0 }
+}
+func lookup(_ text: str, _ digest: str) -> i32 {
+    guard let doc = json.value({space:"alpha-v1-syn-v1",key:digest,text:text}) else { -1 }
+    guard let msg = postJSON(doc) else { -1 }
+    let pending = httpCall(env("LOOKUP_ENDPOINT"),msg,1000)
+    guard let reply = pending else { -1 }
+    guard let hit = ai_proxy.result(reply) else { -1 }
+    guard safeHeaders(reply) && ai_proxy.shape(hit,3) && ai_proxy.field(hit,"/space").or("") == "alpha-v1-syn-v1" && ai_proxy.field(hit,"/key").or("") == digest else { -1 }
+    guard let row = json.get(hit,"/candidate") else { -1 }
+    if json.kind(row).or("") == "null" { 0 } else { candidate(row) }
+}
+func save(_ text: str, _ digest: str, _ state: i32) -> bool {
+    guard let doc = json.value({space:"alpha-v1-syn-v1",key:digest,text:text,label:labelName(state),ttlMs:2000}) else { false }
+    guard let msg = postJSON(doc) else { false }
+    let pending = httpCall(env("STORE_ENDPOINT"),msg,1000)
+    guard let reply = pending else { false }
+    guard let ack = ai_proxy.result(reply) else { false }
+    safeHeaders(reply) && ai_proxy.shape(ack,4) && ai_proxy.field(ack,"/label").or("") == labelName(state) && ai_proxy.field(ack,"/space").or("") == "alpha-v1-syn-v1" && ai_proxy.field(ack,"/key").or("") == digest && json.bool(json.get(ack,"/stored").or(ack)).or(false)
+}
+func resolve(_ text: str, _ digest: str) -> i32 {
+    let cached = lookup(text,digest)
+    guard cached == 0 else { cached }
+    let state = classify(text)
+    guard state > 0 else { state }
+    guard save(text,digest,state) else { -1 }
+    state
+}
+func labelWire(_ state: i32) -> str {
+    if state == 1 { "{\"label\":\"delivery\"}" } else { "{\"label\":\"billing\"}" }
+}
+@requestBodyLimit(max: 2kb)
+route POST "/classify" {
+    guard req.path == "/classify" && req.headerCount("Authorization") == 0 && req.headerCount("Proxy-Authorization") == 0 && req.headerCount("Cookie") == 0 && req.headerCount("X-API-Key") == 0 && req.headerCount("Cache-Control") == 0 && req.headerCount("Pragma") == 0 && req.headerCount("Range") == 0 else { return 400 }
+    guard req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let text = textOf(doc) else { return 422 }
+    guard let digest = sha256(text) else { return 503 }
+    let state = resolve(text,digest)
+    guard state != -2 else { return 502 }
+    guard state == 1 || state == 2 else { return 503 }
+    let body = labelWire(state)
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
