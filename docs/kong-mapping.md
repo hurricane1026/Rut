@@ -146,7 +146,7 @@ K079 的新鲜缓存条目支持单个 `If-None-Match` 弱比较并可返回本�
 | K079 | HTTP 响应缓存 | 部分支持 | `@cache(ttl:)`（默认 64 条/shard，`--http-cache-entries-per-shard` 可设 4–1024 的 2 次幂；路由共享每 shard 缓存；≤16KB、仅匿名 GET；支持有限 Vary） | 缺完整 Vary、304 重验证、Stale、Purge 和私有隔离（`P4`） | S3.1 |
 | K080 | Redis 等高级缓存 | 部分支持 | [examples/clients/redis-client.rut](../examples/clients/redis-client.rut) 已提供固定端点 Redis GET/SET、命令与会话 profiles | 缺 gateway-cache integration、LRU/Vary/TTL/Purge 等精确缓存语义；不以动态 TCP 作为已有 client 的前置条件 | S3.1 |
 | K081 | GraphQL 查询缓存 | 部分支持 | 固定匿名商品可用性查询，见 [GraphQL cache](graphql-cache.md) | 通用 GraphQL、个性化缓存及失效协议未提供 | S4.1 |
-| K082 | LLM 结果/语义缓存 | 缺失 | 无 | `P1`（向量库调用）+ `P4` + `.rut` 模块 | S4.1 |
+| K082 | LLM 结果/语义缓存 | 部分支持 | 固定公共提示词精确结果缓存，见 [AI result cache](ai-result-cache.md) | 语义匹配、私有提示词及通用结果缓存未提供 | S4.1 |
 | K083 | Gzip/Brotli 压缩 | 部分支持 | 流式 HTTP 响应压缩（`gzip`、`deflate`、`br`、`zstd`，基于 safecpp 加固的 zlib-ng/brotli/zstd，[#1467](https://github.com/hurricane1026/Rut/pull/1467)）与 `@compress` 编码枚举（[#1468](https://github.com/hurricane1026/Rut/pull/1468)）已合并 | 缺请求/响应解压与可编程体压缩原语（`P2`） | S2.3 |
 | K084 | 请求/响应缓冲、背压与流式传输 | 部分支持 | 透明 `forward` 与 `response_buffering: .bounded` | 缺通用的 `buffered: true` 与流式分块背压钩子（`P2`） | S2.3 / S4.1 |
 | K085 | 上游连接复用与 Keep-Alive | 已支持 | `UpstreamPool`（H1）与 H2 多路复用会话 | H1 上游 TLS 连接池（`P5`） | S3.2 |

@@ -5378,3 +5378,9 @@ limits. This uses existing Rut, Redis and HTTPS capabilities.
 The [AI metering example](../examples/ai-token-meter.rut) reserves output
 tokens in Redis, validates a fixed chat response and settles its reported usage.
 See [the metering contract](ai-token-meter.md) for limits and failure handling.
+
+### Fixed public AI result cache
+
+The [AI result cache example](../examples/ai-result-cache.rut) caches labels
+for a bounded public prompt lexicon using exact decoded input bytes. See [the
+cache contract](ai-result-cache.md) for key isolation and failure handling.
