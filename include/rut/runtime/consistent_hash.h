@@ -46,9 +46,9 @@ inline bool consistent_hash_digest(Str key, u8 type, Str seed_text, u8 (&digest)
     u8 seed[16];
     if (!consistent_hash_seed(seed_text, seed)) return false;
     const u8 prefix[5] = {type,
-                          bounded_remainder<256>(key.len.to_u64() >> 24u).to<u8>(),
-                          bounded_remainder<256>(key.len.to_u64() >> 16u).to<u8>(),
-                          bounded_remainder<256>(key.len.to_u64() >> 8u).to<u8>(),
+                          bounded_remainder<256>(shift_right_bits<24>(key.len.to_u64())).to<u8>(),
+                          bounded_remainder<256>(shift_right_bits<16>(key.len.to_u64())).to<u8>(),
+                          bounded_remainder<256>(shift_right_bits<8>(key.len.to_u64())).to<u8>(),
                           bounded_remainder<256>(key.len.to_u64()).to<u8>()};
     const Str parts[] = {{"rut-lb-key-v1", 13}, {reinterpret_cast<const char*>(prefix), 5}, key};
     u32 length = 0;
@@ -81,18 +81,18 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     for (const auto position : checked_index_range<kFractionBits>::constant<kFractionBits>()) {
         const u64 bit = bit_mask_at<u64>(range_constant<kFractionBits - 1>() - position);
         if (x >= (Wide{1} << 64u)) return {};
-        const u64 hi_bits = (x >> 32u) & 0xffffffffu;
+        const u64 hi_bits = shift_right_bits<32>(x) & 0xffffffffu;
         const u64 lo_bits = x & 0xffffffffu;
         range_int<0, 0x100000000LL> hi;
         range_int<0, 0x100000000LL> lo;
         if (!hi.try_set(hi_bits) || !lo.try_set(lo_bits)) return {};
-        const u64 x_u64 = (hi.to_u64() << 32u) | lo.to_u64();
+        const u64 x_u64 = shift_left_bits<32>(hi.to_u64()) | lo.to_u64();
         const Wide wide_x = x_u64;
         Wide square;
         if (::safecpp::mul_overflow(wide_x, wide_x, &square)) return {};
-        Wide y = square / (Wide{1} << 63u);
+        Wide y = divide_const<(Wide{1} << 63u)>(square);
         if (y >= (Wide{1} << 64u)) {
-            y /= 2;
+            y = divide_const<2>(y);
             fraction |= bit;
         }
         x = y;

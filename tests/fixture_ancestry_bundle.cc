@@ -93,7 +93,7 @@ void close_rights(const msghdr& message) {
         size_t bytes = 0;
         if (sub_overflow(header->cmsg_len, CMSG_LEN(0), &bytes)) continue;
         const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (const int* end = values + bytes / sizeof(int); values != end; ++values)
+        for (const int* end = values + divide_const<sizeof(int)>(bytes); values != end; ++values)
             if (*values >= 0) close(*values);
     }
 }
@@ -140,11 +140,12 @@ bool receive_fragment(int fd,
     }
     size_t bytes = 0;
     if (sub_overflow(only->cmsg_len, CMSG_LEN(0), &bytes) || bytes == 0 ||
-        bytes % sizeof(int) != 0 || bytes / sizeof(int) > kMaxFdCount) {
+        remainder_const<sizeof(int)>(bytes) != 0 ||
+        divide_const<sizeof(int)>(bytes) > kMaxFdCount) {
         close_rights(message);
         return false;
     }
-    rights_count = bytes / sizeof(int);
+    rights_count = divide_const<sizeof(int)>(bytes);
     const int* values = reinterpret_cast<const int*>(CMSG_DATA(only));
     checked_index_range<kMaxFdCount> received;
     if (!decltype(received)::try_make(rights_count, &received)) {

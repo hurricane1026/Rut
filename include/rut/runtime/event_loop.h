@@ -104,7 +104,8 @@ public:
         if (!live_dns_target(cfg, id)) return false;
         const auto& snapshot = live_dns_slots[id].snapshot;
         range_int<1, __int128_t{UpstreamTarget::kMaxBackends} + 1> address_count;
-        if (!address_count.try_set(snapshot.count) || monotonic_us() / 1000 >= snapshot.stale_until)
+        if (!address_count.try_set(snapshot.count) ||
+            divide_const<1000>(monotonic_us()) >= snapshot.stale_until)
             return false;
         const auto& spec = c.forward_load_balance;
         if (!forward_load_balance_valid(spec)) return false;
@@ -869,13 +870,13 @@ public:
         if (deadline <= now) return 0;
         u64 remaining = 0;
         if (sub_overflow(deadline, now, &remaining)) return 0;
-        const u64 whole_ms = remaining / 1'000'000;
+        const u64 whole_ms = divide_const<1'000'000>(remaining);
         // epoll takes a signed millisecond timeout. Saturate before rounding.
         range_int<0, INT32_MAX> bounded_ms;
         constexpr i64 kMaxSignedWait = range_constant<INT32_MAX>().value();
         if (!bounded_ms.try_set(whole_ms)) return limit < kMaxSignedWait ? kLimit : kMaxSignedWait;
         range_int<0, 2> round_up;
-        if (!round_up.try_set(remaining % 1'000'000 != 0 ? 1u : 0u)) return kLimit;
+        if (!round_up.try_set(remainder_const<1'000'000>(remaining) != 0 ? 1u : 0u)) return kLimit;
         const i64 ms = (bounded_ms + round_up).value();
         return ms < limit ? ms : kLimit;
     }

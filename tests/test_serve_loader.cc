@@ -19,6 +19,7 @@
 #include "fixtures/ws_scalar_helpers.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 // Tests for the .rut program loader (src/serve_loader.cc): the bridge that
 // compiles a source file end to end (lex -> parse -> analyze -> MIR -> RIR ->
 // JIT) into a RouteConfig, plus its fail-closed error reporting.
@@ -166,11 +167,11 @@ std::string make_eighty_route_source() {
     source.reserve(80u * 40u);
     for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
         source += "route ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
         source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "200" : "201";
         source += " }\n";
     }
     return source;
@@ -181,11 +182,11 @@ std::string make_653_slot_route_source() {
     source.reserve(4u * 1024u);
     for (::safecpp::range_int<0, 92> i; i < 91; ++i) {
         source += "route ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
         source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "200" : "201";
         source += " }\n";
     }
     for (::safecpp::range_int<91, 94> i; i < 93; ++i) {
@@ -201,11 +202,11 @@ std::string make_above_legacy_token_bound_source() {
     source.reserve(8u * 1024u);
     for (::safecpp::range_int<0, 93> i; i < 92u; ++i) {
         source += "route ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
         source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "200" : "201";
         source += " }\n";
     }
     for (::safecpp::range_int<92, 97> i; i < 96u; ++i) {
@@ -4974,7 +4975,7 @@ route GET "/ws" { return websocket(backend, maxMessageSize: 5b) { message in
         st.forward_text = route.ws_forward_text;
         st.max_message_size = route.ws_max_message_size;
         // Both Text and Binary inputs can be replaced by either output type.
-        const u8 input[] = {i.to<unsigned>() % 2 ? u8{0x82} : u8{0x81},
+        const u8 input[] = {::safecpp::remainder_const<2>(i.to<unsigned>()) ? u8{0x82} : u8{0x81},
                             1,
                             test::checked_test_sum<u8>('a', i.to<unsigned>())};
         u8 out[32], msg[32];
@@ -5712,7 +5713,7 @@ route GET "/ws" { return websocket(backend) { message in
         WsInspector inspector;
         const char* fragmented = R"({"type":"subscribe"})";
         const auto size = test_cstr_length(fragmented);
-        const auto split = size / 2;
+        const auto split = ::safecpp::divide_const<2>(size);
         size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
@@ -6082,7 +6083,7 @@ route GET "/ws" { return websocket(backend) { message in
         WsInspector inspector;
         const char* fragmented = R"({"count":42})";
         const auto size = test_cstr_length(fragmented);
-        const auto split = size / 2;
+        const auto split = ::safecpp::divide_const<2>(size);
         size_t remaining = 0;
         REQUIRE(!sub_overflow(size, split, &remaining));
         u8 frames[128];
@@ -8129,7 +8130,8 @@ TEST(serve_loader, websocket_guard_close_policies_reach_wire) {
             CHECK_EQ(st.echo_close_code, codes[policy]);
             CHECK(st.echo_close_reason().eq(reasons[policy]));
             CHECK_EQ(produced, test::checked_test_sum<i64>(4u, reasons[policy].len.value()));
-            CHECK_EQ((static_cast<u16>(out[2]) << 8) | out[3], codes[policy]);
+            CHECK_EQ(::safecpp::shift_left_bits<8>(::safecpp::range_int{out[2]}.to<u16>()) | out[3],
+                     codes[policy]);
             if (!reasons[policy].empty())
                 CHECK(memcmp(out + 4, reasons[policy].ptr, reasons[policy].len.value()) == 0);
         }
@@ -9931,11 +9933,11 @@ TEST(serve_loader, websocket_general_expressions_share_http_helpers_and_own_code
     for (bool client : {false, true}) {
         for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
             for (u32 len : {0u, 1u, 2u, 5u, 9u, 12u}) {
-                const auto expected =
-                    len == 12 ? WsFrameAction::Close
-                    : (client && len % 4 != 1) || (opcode == WsOpcode::Text && len == 5)
-                        ? WsFrameAction::Drop
-                        : WsFrameAction::Forward;
+                const auto expected = len == 12 ? WsFrameAction::Close
+                                      : (client && ::safecpp::remainder_const<4>(len) != 1) ||
+                                              (opcode == WsOpcode::Text && len == 5)
+                                          ? WsFrameAction::Drop
+                                          : WsFrameAction::Forward;
                 CHECK(handler(nullptr, opcode, payload, len, client) == expected);
                 CHECK(optional(nullptr, opcode, payload, len, client) ==
                       (!client || len == 1 ? WsFrameAction::Forward : WsFrameAction::Drop));

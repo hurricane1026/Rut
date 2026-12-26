@@ -793,7 +793,7 @@ static void print_quoted_str(PrintBuf& buf, Str s) {
                     const u64 byte = c;
                     buf.put('\\');
                     buf.put('x');
-                    buf.put(hex[(byte >> 4u) & 0x0Fu]);
+                    buf.put(hex[shift_right_bits<4u>(byte) & 0x0Fu]);
                     buf.put(hex[byte & 0x0Fu]);
                 }
                 break;
@@ -830,7 +830,7 @@ static void print_redirect_body(PrintBuf& buf, Str body) {
                 } else {
                     const u64 byte = c;
                     buf.put_cstr("\\x");
-                    buf.put(hex[(byte >> 4u) & 0x0Fu]);
+                    buf.put(hex[shift_right_bits<4u>(byte) & 0x0Fu]);
                     buf.put(hex[byte & 0x0Fu]);
                 }
                 break;
@@ -1338,12 +1338,14 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 // human-facing output stays truthful.
                 const u64 packed = unsigned_bits(inst.imm.i64_val);
                 buf.put_i32(bounded_remainder<0x10000u>(packed).to<int>());
-                const auto body_idx = bounded_remainder<0x10000u>(packed >> 16u).to<unsigned>();
+                const auto body_idx =
+                    bounded_remainder<0x10000u>(shift_right_bits<16u>(packed)).to<unsigned>();
                 if (body_idx != 0) {
                     buf.put_cstr(", body#");
                     buf.put_u32(body_idx);
                 }
-                const auto headers_idx = bounded_remainder<0x10000u>(packed >> 32u).to<unsigned>();
+                const auto headers_idx =
+                    bounded_remainder<0x10000u>(shift_right_bits<32u>(packed)).to<unsigned>();
                 if (headers_idx != 0) {
                     buf.put_cstr(", headers#");
                     buf.put_u32(headers_idx);
@@ -1358,7 +1360,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
                 const auto encoded = low32_bits(inst.imm.i32_val);
                 buf.put_cstr((encoded & 255u) == 1 ? ", load_balance: .roundRobin, site#"
                                                    : ", load_balance: .leastRequests, site#");
-                buf.put_u32(encoded >> 8u);
+                buf.put_u32(shift_right_bits<8u>(encoded));
             }
             break;
         case Opcode::RetRedirect:
@@ -1392,7 +1394,7 @@ void print_instruction(PrintBuf& buf, const Instruction& inst, const Function& f
             buf.put(' ');
             buf.put_u32(low32_bits(inst.imm.i64_val));
             buf.put_cstr(", state ");
-            buf.put_u32(bounded_remainder<0x10000u>(packed >> 32u).to<unsigned>());
+            buf.put_u32(bounded_remainder<0x10000u>(shift_right_bits<32u>(packed)).to<unsigned>());
             break;
         }
         case Opcode::YieldHttpRace: {

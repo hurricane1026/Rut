@@ -1612,9 +1612,10 @@ private:
         // Test-only; see set_test_accept_loop_hold_ms()'s comment. Always
         // 0 in production, so this is a no-op there.
         if (test_accept_loop_hold_ms_ > 0) {
-            struct timespec ts{test_accept_loop_hold_ms_ / 1000,
-                               ::rut::test::checked_test_product<long>(
-                                   test_accept_loop_hold_ms_ % 1000, 1'000'000)};
+            struct timespec ts{
+                ::safecpp::divide_const<1000>(test_accept_loop_hold_ms_),
+                ::rut::test::checked_test_product<long>(
+                    ::safecpp::remainder_const<1000>(test_accept_loop_hold_ms_), 1'000'000)};
             nanosleep(&ts, nullptr);
         }
         while (!stopping_.load()) {
@@ -2528,8 +2529,9 @@ bool wait_ready_and_confirm_ownership(uint16_t port,
     if (!wait_ready(port, envoy, timeout_ms, error)) return false;
 
     // Cheap first step: a child that already exited never owned `port`.
-    struct timespec grace{grace_ms / 1000,
-                          ::rut::test::checked_test_product<long>(grace_ms % 1000, 1'000'000)};
+    struct timespec grace{::safecpp::divide_const<1000>(grace_ms),
+                          ::rut::test::checked_test_product<long>(
+                              ::safecpp::remainder_const<1000>(grace_ms), 1'000'000)};
     nanosleep(&grace, nullptr);
     if (envoy.pid > 0) {
         int status = 0;
@@ -3852,7 +3854,9 @@ bool is_rfc1123_http_date(const std::string& value) {
 
     // Day-of-month must be valid for THIS month and year, not just <= 31.
     static const int kDaysInMonth[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-    const bool leap_year = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+    const bool leap_year =
+        (::safecpp::remainder_const<4>(year) == 0 && ::safecpp::remainder_const<100>(year) != 0) ||
+        (::safecpp::remainder_const<400>(year) == 0);
     const int days_in_month = (month_index == 1 && leap_year) ? 29 : kDaysInMonth[month_index];
     if (day < 1 || day > days_in_month) return false;
 
@@ -3862,16 +3866,17 @@ bool is_rfc1123_http_date(const std::string& value) {
     const int adjusted_year =
         rut::test::checked_test_difference<int>(year, month_index < 2 ? 1 : 0);
     int weekday = adjusted_year;
-    rut::test::add_test_count(weekday, adjusted_year / 4);
-    rut::test::subtract_test_count(weekday, adjusted_year / 100);
-    rut::test::add_test_count(weekday, adjusted_year / 400);
+    rut::test::add_test_count(weekday, ::safecpp::divide_const<4>(adjusted_year));
+    rut::test::subtract_test_count(weekday, ::safecpp::divide_const<100>(adjusted_year));
+    rut::test::add_test_count(weekday, ::safecpp::divide_const<400>(adjusted_year));
     rut::test::add_test_count(weekday, kSakamotoMonthTable[month_index]);
     rut::test::add_test_count(weekday, day);
-    const int sakamoto_weekday = weekday % 7;
+    const int sakamoto_weekday = ::safecpp::remainder_const<7>(weekday);
     // Translate Sakamoto's 0=Sunday..6=Saturday into kWeekdays' 0=Mon..6=Sun
     // indexing: Sunday (0) maps to kWeekdays' last slot (6), Monday (1) to
     // kWeekdays' first slot (0), and so on.
-    const int computed_weekday_index = rut::test::checked_test_sum<int>(sakamoto_weekday, 6) % 7;
+    const int computed_weekday_index =
+        ::safecpp::remainder_const<7>(rut::test::checked_test_sum<int>(sakamoto_weekday, 6));
     if (computed_weekday_index != weekday_index) return false;
 
     return true;

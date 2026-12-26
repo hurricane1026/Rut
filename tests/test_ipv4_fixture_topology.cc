@@ -1,5 +1,6 @@
 #include "../testing/test.h"
 #include "fixture_ipv4_topology.h"
+#include "safecpp/checked_arithmetic.h"
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -43,7 +44,7 @@ void log_phase(const char* name, const char* event) {
         elapsed_sec = 0;
         elapsed_nsec = 0;
     }
-    std::string millis = std::to_string(elapsed_nsec / 1000000L);
+    std::string millis = std::to_string(::safecpp::divide_const<1000000L>(elapsed_nsec));
     if (millis.size() < 3)
         millis.insert(0, rut::test::checked_test_difference<size_t>(3u, millis.size()), '0');
     std::cout << "[+" << elapsed_sec << "." << millis << "s] phase: " << name << " " << event

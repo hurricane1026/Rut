@@ -411,7 +411,7 @@ static int target_upstream_connect(const struct io_uring_sqe* sqe, struct sockad
         return 0;
     if (sqe->flags != 0 || sqe->ioprio != 0 || sqe->len != 0 ||
         (sqe->user_data & 0xffU) != RUT_GATE_UPSTREAM_CONNECT_EVENT ||
-        ((sqe->user_data >> 32) & 0xffffffU) == 0) {
+        (SAFECPP_SHR_CONST(sqe->user_data, 32u) & 0xffffffU) == 0) {
         fail(RUT_IOURING_GATE_ERROR_CONNECT_JOURNAL);
         return -1;
     }
@@ -487,8 +487,8 @@ static int setup_params_valid(const struct io_uring_params* params) {
         params->cq_off.flags != 10U * sizeof(uint32_t) ||
         params->cq_off.overflow != 11U * sizeof(uint32_t) || params->cq_off.cqes != 64U ||
         params->cq_off.resv1 != 0 || params->cq_off.user_addr != 0 ||
-        (params->sq_off.array % _Alignof(uint32_t)) != 0 ||
-        (params->cq_off.cqes % _Alignof(struct io_uring_cqe)) != 0)
+        SAFECPP_REM_CONST(params->sq_off.array, _Alignof(rut_iouring_gate_ring_word)) != 0 ||
+        SAFECPP_REM_CONST(params->cq_off.cqes, _Alignof(struct io_uring_cqe)) != 0)
         return 0;
     return 1;
 }
@@ -978,7 +978,8 @@ static int inspect_submission(uint32_t to_submit) {
             gate->connect_attempt_count != 0 || gate->connect_journal_overflow != 0 ||
             gate->connect_journal_duplicate != 0 ||
             !rut_iouring_gate_recv_target_user_data_valid(ingress_recv->user_data) ||
-            ((ingress_recv->user_data >> 8) & 0xffffffU) >= RUT_GATE_TIMER_CONN_ID ||
+            (SAFECPP_SHR_CONST(ingress_recv->user_data, 8u) & 0xffffffU) >=
+                RUT_GATE_TIMER_CONN_ID ||
             gate->request_two_length == 0 ||
             gate->request_two_length > RUT_DOWNSTREAM_GATE_REQUEST_CAPACITY) {
             if (ingress_send_count != 0)
@@ -1174,7 +1175,7 @@ static int witness_request_two(void) {
                     fail(RUT_IOURING_GATE_ERROR_CQ);
                     return 0;
                 }
-                const uint16_t bid = (uint16_t)(cqe->flags >> IORING_CQE_BUFFER_SHIFT);
+                const uint16_t bid = SAFECPP_SHR_CONST(cqe->flags, IORING_CQE_BUFFER_SHIFT);
                 const unsigned char* bytes = buffer_bytes(bid);
                 if (bytes == 0) {
                     fail(RUT_IOURING_GATE_ERROR_BUFFER);

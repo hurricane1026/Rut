@@ -31,9 +31,9 @@ class alignas(4) MirCompactIndex {
 public:
     constexpr void set(range_int<0, UINT32_MAX + 1LL> index) {
         bytes_[0] = bounded_remainder<256>(index.to_u64()).to<u8>();
-        bytes_[1] = bounded_remainder<256>(index.to_u64() / 256).to<u8>();
-        bytes_[2] = bounded_remainder<256>(index.to_u64() / 65536).to<u8>();
-        bytes_[3] = bounded_remainder<256>(index.to_u64() / 16777216).to<u8>();
+        bytes_[1] = bounded_remainder<256>(divide_const<256>(index.to_u64())).to<u8>();
+        bytes_[2] = bounded_remainder<256>(divide_const<65536>(index.to_u64())).to<u8>();
+        bytes_[3] = bounded_remainder<256>(divide_const<16777216>(index.to_u64())).to<u8>();
     }
     [[nodiscard]] constexpr range_int<0, UINT32_MAX + 1LL> range() const {
         return range_int{bytes_[0]} + range_int{bytes_[1]}.scaled_by<256>() +

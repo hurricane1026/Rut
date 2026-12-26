@@ -14,8 +14,9 @@ namespace {
 // Compare to the wire layout independently of the encoder, so a matching
 // change in the encoder and decoder cannot silently move a field.
 consteval bool upstream_token_matches(IoEventType type, u32 id, u32 episode, u8 aux) {
-    const u64 kWire = (range_int{aux}.to_u64() << 56u) | (range_int{episode}.to_u64() << 32u) |
-                      (range_int{id}.to_u64() << 8u) | std::to_underlying(type);
+    const u64 kWire = shift_left_bits<56u>(range_int{aux}.to_u64()) |
+                      shift_left_bits<32u>(range_int{episode}.to_u64()) |
+                      shift_left_bits<8u>(range_int{id}.to_u64()) | std::to_underlying(type);
     NonUpstreamUserData other{};
     if (decode_non_upstream_user_data(kWire, &other)) return false;
     const auto kCompletion = decode_upstream_completion_token(kWire);

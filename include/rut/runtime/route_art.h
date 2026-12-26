@@ -101,7 +101,7 @@ constexpr ArtChildRef art_pack(ArtNodeType t, u16 idx) {
 }
 constexpr ArtNodeType art_type(ArtChildRef ref) {
     const u64 bits = ref;
-    switch (bounded_remainder<4>(bits >> kArtIdxBits).value()) {
+    switch (bounded_remainder<4>(shift_right_bits<kArtIdxBits>(bits)).value()) {
         case 0:
             return kArtN4;
         case 1:

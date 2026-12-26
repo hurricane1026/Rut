@@ -169,7 +169,7 @@ struct IoUringEventLoop : EventLoopCRTP<IoUringEventLoop> {
             return;
         u32 rng = study_phase_rng;
         rng ^= ModularBits{rng}.shift_left<13>().bits();
-        rng ^= rng >> 17u;
+        rng ^= shift_right_bits<17>(rng);
         rng ^= ModularBits{rng}.shift_left<5>().bits();
         study_phase_rng = rng;
         if ((rng & 63u) != 0) return;

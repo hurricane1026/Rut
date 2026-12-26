@@ -141,22 +141,24 @@ struct HttpCallFrameHeader {
 
     [[nodiscard]] bool race_active() const { return (race_meta & 1u) != 0; }
     [[nodiscard]] u8 race_count() const {
-        const auto c = bounded_remainder<16>(race_meta >> 4u).to<u8>();
+        const auto c = bounded_remainder<16>(shift_right_bits<4>(race_meta)).to<u8>();
         return c == 0 ? u8{2} : c;
     }
-    [[nodiscard]] u8 race_slot0() const { return bounded_remainder<256>(race_meta >> 8u).to<u8>(); }
+    [[nodiscard]] u8 race_slot0() const {
+        return bounded_remainder<256>(shift_right_bits<8>(race_meta)).to<u8>();
+    }
     [[nodiscard]] u8 race_slot1() const {
-        return bounded_remainder<256>(race_meta >> 16u).to<u8>();
+        return bounded_remainder<256>(shift_right_bits<16>(race_meta)).to<u8>();
     }
     [[nodiscard]] u8 race_slot(u8 arm) const {
-        if (arm == 0) return bounded_remainder<256>(race_meta >> 8u).to<u8>();
-        if (arm == 1) return bounded_remainder<256>(race_meta >> 16u).to<u8>();
-        if (arm == 2) return bounded_remainder<256>(race_meta >> 24u).to<u8>();
-        if (arm == 3) return bounded_remainder<256>(race_meta >> 32u).to<u8>();
+        if (arm == 0) return bounded_remainder<256>(shift_right_bits<8>(race_meta)).to<u8>();
+        if (arm == 1) return bounded_remainder<256>(shift_right_bits<16>(race_meta)).to<u8>();
+        if (arm == 2) return bounded_remainder<256>(shift_right_bits<24>(race_meta)).to<u8>();
+        if (arm == 3) return bounded_remainder<256>(shift_right_bits<32>(race_meta)).to<u8>();
         return 0xff;
     }
     [[nodiscard]] u8 race_timed_out_mask() const {
-        return bounded_remainder<16>(race_meta >> 40u).to<u8>();
+        return bounded_remainder<16>(shift_right_bits<40>(race_meta)).to<u8>();
     }
     void set_race_timed_out_mask(u8 mask) {
         const u64 cleared = race_meta & ~(u64{0xf} << 40u);

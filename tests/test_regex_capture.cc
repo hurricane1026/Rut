@@ -169,7 +169,7 @@ TEST(regex_capture, replacement_match_count_boundaries_and_empty_output) {
                1);
     CHECK_EQ(output.len.value(), 127);
     for (::safecpp::range_int<0> i; i < output.len.value(); ++i)
-        CHECK_EQ(output.ptr[i.index()], i.value() % 2 == 0 ? 'X' : 'a');
+        CHECK_EQ(output.ptr[i.index()], ::safecpp::remainder_const<2>(i.value()) == 0 ? 'X' : 'a');
     memory.arena.reset();
     CHECK_EQ(capture_regex_replace(
                  *zero, memory.arena, {subject64, sizeof(subject64)}, lit_str("X"), &output),

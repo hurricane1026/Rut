@@ -28956,8 +28956,9 @@ TEST(jit, art_chunk_comparison_all_bytes_and_guard_page) {
     for (u32 length : lengths) {
         char route[66]{};
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
-            route[i.index()] = ::rut::test::checked_test_integer<char>(
-                ::rut::test::checked_test_sum<unsigned int>('a', i.to<unsigned>() % 26));
+            route[i.index()] =
+                ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                    'a', remainder_const<26u>(i.to<unsigned>())));
         ArtTrie trie(ArtMatchMode::SegmentPrefix);
         REQUIRE(trie.insert({route, length}, kRouteMethodGet, 23));
         char symbol[64];
@@ -29592,9 +29593,10 @@ TEST(jit, json_struct_producer_respects_route_local_capacity) {
                    1);
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
-            declaration[5] = test::checked_test_sum<char>('0', i.to<unsigned>() / 10);
-            declaration[6] = ::rut::test::checked_test_integer<char>(
-                ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
+            declaration[5] = test::checked_test_sum<char>('0', divide_const<10u>(i.to<unsigned>()));
+            declaration[6] =
+                ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                    '0', remainder_const<10u>(i.to<unsigned>())));
             append(declaration, sizeof(declaration) - 1);
         }
         const char* suffix =
@@ -29637,9 +29639,10 @@ TEST(jit, json_decode_source_respects_route_local_capacity) {
         append(prefix, static_cast<u32>(strlen(prefix)));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < local_count; ++i) {
             char declaration[] = "let v00 = 0\n";
-            declaration[5] = test::checked_test_sum<char>('0', i.to<unsigned>() / 10);
-            declaration[6] = ::rut::test::checked_test_integer<char>(
-                ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
+            declaration[5] = test::checked_test_sum<char>('0', divide_const<10u>(i.to<unsigned>()));
+            declaration[6] =
+                ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                    '0', remainder_const<10u>(i.to<unsigned>())));
             append(declaration, sizeof(declaration) - 1);
         }
         const char* suffix =
@@ -30322,8 +30325,8 @@ TEST(jit, large_inlined_auth_policy_grows_expression_pools) {
     auto choices = [](auto&& self, u32 begin, u32 end) -> std::string {
         if (test::checked_test_difference(end, begin) == 1)
             return "value == \"consumer-" + std::to_string(begin) + "\"";
-        const auto middle =
-            test::checked_test_sum(begin, (test::checked_test_difference(end, begin)) / 2);
+        const auto middle = test::checked_test_sum(
+            begin, divide_const<2>(test::checked_test_difference(end, begin)));
         return "(" + self(self, begin, middle) + " || " + self(self, middle, end) + ")";
     };
     const std::string source =
@@ -37878,9 +37881,10 @@ TEST(jit, consumer_group_union_and_deny_policies_fail_closed) {
                                               reinterpret_cast<const u8*>(request.data()),
                                               static_cast<u32>(request.size()),
                                               nullptr));
-            const u16 expected = j >= 4                      ? 401
-                                 : j.to<unsigned>() % 2 == 0 ? policies[i.index()].alice_status
-                                                             : policies[i.index()].bob_status;
+            const u16 expected = j >= 4 ? 401
+                                 : remainder_const<2u>(j.to<unsigned>()) == 0
+                                     ? policies[i.index()].alice_status
+                                     : policies[i.index()].bob_status;
             CHECK(result.action == HandlerAction::ReturnStatus);
             if (result.status_code != expected)
                 std::fprintf(stderr,

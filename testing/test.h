@@ -63,8 +63,8 @@ inline void out_int(int v) {
     char* const end = buffer + sizeof(buffer);
     char* cursor = end;
     do {
-        *--cursor = kDigits[magnitude % 10];
-        magnitude /= 10;
+        *--cursor = kDigits[safecpp::remainder_const<10>(magnitude)];
+        magnitude = safecpp::divide_const<10>(magnitude);
     } while (magnitude != 0);
     if (v < 0) *--cursor = '-';
     size_t length = 0;

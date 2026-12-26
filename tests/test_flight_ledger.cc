@@ -906,8 +906,8 @@ TEST(flight_ledger, recv_generation_rejects_stale_bytes_and_terminals_across_reu
         auto& cqe = backend.cq_entries[tail.slot(*backend.cq_ring_mask)];
         cqe.user_data = token;
         cqe.res = 1;
-        cqe.flags = IORING_CQE_F_BUFFER |
-                    (range_int{buffer}.to<decltype(cqe.flags)>() << IORING_CQE_BUFFER_SHIFT);
+        cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                                              range_int{buffer}.to<decltype(cqe.flags)>());
         __atomic_store_n(backend.cq_tail, tail.advanced_by(1).value, __ATOMIC_RELEASE);
     };
     backend.buf_base[0] = 'a';
@@ -1410,7 +1410,7 @@ TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once)
     CHECK_EQ(conn->pending_ops, 1u);
     const auto mask = *backend.sq_ring_mask;
     const auto target = backend.sq_entries[first.slot(mask)].user_data;
-    CHECK_EQ(target >> 32, UpstreamFlight::tag(1, 0));
+    CHECK_EQ(shift_right_bits<32u>(target), UpstreamFlight::tag(1, 0));
 
     conn->upstream_connect_armed = false;
     conn->upstream_retirement_active = true;
@@ -1427,7 +1427,8 @@ TEST(flight_ledger, connect_retirement_receipt_uses_old_episode_and_drains_once)
     CHECK_EQ(__atomic_load_n(backend.sq_tail, __ATOMIC_ACQUIRE), first.advanced_by(2).value);
     const auto& cancel = backend.sq_entries[first.advanced_by(1).slot(mask)];
     CHECK_EQ(cancel.addr, target);
-    CHECK_EQ(cancel.user_data >> 32, UpstreamFlight::tag(1, kUpstreamRetirementCancelAux));
+    CHECK_EQ(shift_right_bits<32u>(cancel.user_data),
+             UpstreamFlight::tag(1, kUpstreamRetirementCancelAux));
     __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
     backend.pending = pending;
     IoEvent done{
@@ -1516,7 +1517,7 @@ TEST(flight_ledger, upstream_multishot_receive_fences_copy_and_rearm) {
     };
     const auto first_token = queue();
     REQUIRE_NE(first_token, 0u);
-    CHECK_EQ(first_token >> 32, UpstreamFlight::recv_tag(1, 0));
+    CHECK_EQ(shift_right_bits<32u>(first_token), UpstreamFlight::recv_tag(1, 0));
     const auto before = __atomic_load_n(&backend.buf_ring->tail, __ATOMIC_ACQUIRE);
     backend.buf_base[0] = 'a';
     backend.buf_base[kProvidedBufSize] = 'b';
@@ -1629,7 +1630,7 @@ TEST(flight_ledger, upstream_recv_cancels_match_target_and_drain_in_either_order
         const auto& sqe = backend.sq_entries[first.advanced_by(1).slot(mask)];
         const auto role = retirement ? kUpstreamRetirementCancelAux : kUpstreamCloseCancelAux;
         CHECK_EQ(sqe.addr, token);
-        CHECK_EQ(sqe.user_data >> 32, UpstreamFlight::recv_tag(1, role));
+        CHECK_EQ(shift_right_bits<32u>(sqe.user_data), UpstreamFlight::recv_tag(1, role));
         __atomic_store_n(backend.sq_tail, first.value, __ATOMIC_RELEASE);
         backend.pending = 0;
         for (bool target : {retirement, !retirement}) {
@@ -1844,7 +1845,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         REQUIRE_EQ(FlightLedgerFixture::harvest(*loop, events, 2), 0u);
         const auto current = take_sqe();
         CHECK_NE(original, current);
-        CHECK_EQ(current >> 32, UpstreamFlight::tag(2, 0));
+        CHECK_EQ(shift_right_bits<32u>(current), UpstreamFlight::tag(2, 0));
         CHECK_EQ(conn->pending_ops, 1u);
         loop->dispatch(old);
         inject(original, 3);
@@ -1905,7 +1906,7 @@ TEST(flight_ledger, upstream_partial_send_changes_ticket_and_cancels_latest_writ
         CHECK_EQ(backend.sq_entries[first.slot(*backend.sq_ring_mask)].addr, current);
         const auto cancel = take_sqe();
         const auto role = retirement ? kUpstreamRetirementCancelAux : kUpstreamCloseCancelAux;
-        CHECK_EQ(cancel >> 32, UpstreamFlight::tag(2, role));
+        CHECK_EQ(shift_right_bits<32u>(cancel), UpstreamFlight::tag(2, role));
         CHECK_EQ(conn->pending_ops, 2u);
         inject(cancel, -ENOENT);
         inject(current, 2);
@@ -1959,8 +1960,9 @@ TEST(flight_ledger, upstream_receipts_account_each_direction_once) {
     CHECK(conn->upstream_send_armed);
     CHECK_EQ(conn->pending_ops, 2u);
     const auto mask = *backend.sq_ring_mask;
-    CHECK_EQ(backend.sq_entries[first.slot(mask)].user_data >> 32, UpstreamFlight::recv_tag(1, 0));
-    CHECK_EQ(backend.sq_entries[first.advanced_by(1).slot(mask)].user_data >> 32,
+    CHECK_EQ(shift_right_bits<32u>(backend.sq_entries[first.slot(mask)].user_data),
+             UpstreamFlight::recv_tag(1, 0));
+    CHECK_EQ(shift_right_bits<32u>(backend.sq_entries[first.advanced_by(1).slot(mask)].user_data),
              UpstreamFlight::tag(1, 0));
     CHECK(loop->submit_recv_upstream_impl(*conn));
     CHECK_FALSE(loop->submit_send_upstream_impl(*conn, conn->send_buf.data(), 1));

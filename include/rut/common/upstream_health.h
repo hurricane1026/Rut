@@ -10,8 +10,8 @@ namespace rut {
 enum class ActiveHealthType : u8 { Http, Tcp };
 
 constexpr bool valid_active_health_timeout(u32 milliseconds) {
-    return milliseconds == 0 ||
-           (milliseconds >= 1000 && milliseconds <= 60000 && milliseconds % 1000 == 0);
+    return milliseconds == 0 || (milliseconds >= 1000 && milliseconds <= 60000 &&
+                                 remainder_const<1000>(milliseconds) == 0);
 }
 
 // Preserve the configured spelling while reusing the existing authority parser.
@@ -110,7 +110,7 @@ struct PassiveHealthPolicy {
             unhealthy |= unhealthy_statuses[i.index()] != 0;
         }
         // The last word has only sixteen valid bits (HTTP 584..599).
-        if ((healthy_statuses[6] | unhealthy_statuses[6]) >> 16u) return false;
+        if (shift_right_bits<16>(healthy_statuses[6] | unhealthy_statuses[6]) != 0) return false;
         return healthy && (!http_failures || unhealthy);
     }
 };
@@ -131,7 +131,7 @@ struct ActiveHealthStatuses {
             if (words[i.index()]) return false;
         return true;
     }
-    [[nodiscard]] constexpr bool valid() const { return (words[6] >> 16u) == 0; }
+    [[nodiscard]] constexpr bool valid() const { return shift_right_bits<16>(words[6]) == 0; }
 };
 inline bool valid_active_health_check(ActiveHealthType type,
                                       const char* path,

@@ -5,6 +5,7 @@
 #include "fixture_public_rut_session_attempt.h"
 #include "fixture_wildcard_source_lease.h"
 #include "fixture_worker_protocol.h"
+#include "safecpp/checked_arithmetic.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -220,7 +221,7 @@ bool evidence_mutations_rejected(const std::string& canonical,
     mutations.push_back(canonical + second);
 
     std::string embedded_nul = canonical;
-    embedded_nul[embedded_nul.size() / 2u] = '\0';
+    embedded_nul[::safecpp::divide_const<2u>(embedded_nul.size())] = '\0';
     mutations.push_back(embedded_nul);
     mutations.push_back(std::string(capture::kMaxCaptureBytes + 1u, 'x'));
 

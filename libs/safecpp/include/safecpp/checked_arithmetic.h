@@ -148,4 +148,40 @@ template <detail::SignedInteger T>
     return true;
 }
 
+// Compile-time nonzero unsigned division and remainder.
+template <__uint128_t Divisor, detail::WrappingInteger T>
+    requires(Divisor != 0 &&
+             Divisor <= ((__uint128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1)) - 1) * 2 + 1)
+[[nodiscard, gnu::always_inline]] constexpr T divide_const(T dividend) {
+    constexpr T kDivisor = Divisor;
+    return dividend / kDivisor;
+}
+
+template <__uint128_t Divisor, detail::WrappingInteger T>
+    requires(Divisor != 0 &&
+             Divisor <= ((__uint128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1)) - 1) * 2 + 1)
+[[nodiscard, gnu::always_inline]] constexpr T remainder_const(T dividend) {
+    constexpr T kDivisor = Divisor;
+    return dividend % kDivisor;
+}
+
+// Compile-time safe signed division and remainder (rejects 0 and -1 at compile time).
+template <__int128_t Divisor, detail::SignedInteger T>
+    requires(Divisor != 0 && Divisor != -1 &&
+             Divisor >= (-(__int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1))) &&
+             Divisor <= ((__int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1)) - 1))
+[[nodiscard, gnu::always_inline]] constexpr T divide_const(T dividend) {
+    constexpr T kDivisor = Divisor;
+    return dividend / kDivisor;
+}
+
+template <__int128_t Divisor, detail::SignedInteger T>
+    requires(Divisor != 0 && Divisor != -1 &&
+             Divisor >= (-(__int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1))) &&
+             Divisor <= ((__int128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1)) - 1))
+[[nodiscard, gnu::always_inline]] constexpr T remainder_const(T dividend) {
+    constexpr T kDivisor = Divisor;
+    return dividend % kDivisor;
+}
+
 }  // namespace safecpp

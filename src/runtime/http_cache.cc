@@ -246,7 +246,8 @@ using HttpDateSeconds = range_int<0, 1ULL << 40u>;
     while (month < 12 && !Str{p + 8, 3}.eq({kMonths + month.scaled_by<3>().index(), 3})) ++month;
     if (month == 12) return false;
     const bool kLeap =
-        year.value() % 4 == 0 && (year.value() % 100 != 0 || year.value() % 400 == 0);
+        remainder_const<4>(year.value()) == 0 &&
+        (remainder_const<100>(year.value()) != 0 || remainder_const<400>(year.value()) == 0);
     if (day.value() == 0 ||
         day.value() >
             (range_int{kDays[month.index()]} + range_int{u8{month == 1 && kLeap}}).value())

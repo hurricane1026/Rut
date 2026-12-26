@@ -342,14 +342,14 @@ struct EbpfHandoffKernel {
             return Result::Error;
         ebpf::HandoffState state{};
         if (!inspect(source_cookie, state) || state.failed) return Result::Error;
-        const u64 kPhase = state.control >> 32u;
+        const u64 kPhase = shift_right_bits<32>(state.control);
         const u64 kPassedBytes = state.control & ((1ULL << 32u) - 1);
         if ((kPhase != 0 && kPhase != ebpf::kHandoffOwned) || kPassedBytes != copied_bytes.to_u64())
             return Result::Retry;
         const ebpf::HandoffCommand kCommand{
             source_cookie,
             state.control,
-            ((ebpf::kHandoffOwned | budget.to_u64()) << 32u) | copied_bytes.to_u64()};
+            shift_left_bits<32>(ebpf::kHandoffOwned | budget.to_u64()) | copied_bytes.to_u64()};
         return run_command(kCommand);
     }
     [[nodiscard]] Result publish_limit(u64 source_cookie, i64 absolute_end) {

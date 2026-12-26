@@ -907,8 +907,8 @@ static void check_capture_mapping_slots(rut::test::TestCase* _tc, Loop& loop) {
     REQUIRE(!mul_overflow(page_index, page_size.value(), &last_page_offset));
     range_int<0, 3> last_slice;
     range_int<0, CaptureSlice::kSize> byte_in_slice;
-    REQUIRE(last_slice.try_set(last_page_offset / CaptureSlice::kSize));
-    REQUIRE(byte_in_slice.try_set(last_page_offset % CaptureSlice::kSize));
+    REQUIRE(last_slice.try_set(divide_const<CaptureSlice::kSize>(last_page_offset)));
+    REQUIRE(byte_in_slice.try_set(remainder_const<CaptureSlice::kSize>(last_page_offset)));
     auto* const first_page = base->data;
     auto* const last_page = last_slice.at(slices)->data + byte_in_slice.index();
     loop.free_conn(*last);
@@ -2212,7 +2212,7 @@ TEST(capture_stress, rapid_toggle) {
     // 200 requests with capture toggling every 3 requests
     u32 total_captured = 0;
     for (::safecpp::range_int<0, 201> i; i < 200; ++i) {
-        if (i.to<unsigned>() % 3 == 0) {
+        if (remainder_const<3u>(i.to<unsigned>()) == 0) {
             REQUIRE(loop.set_capture(loop.capture_ring ? nullptr : ring));
         }
 
@@ -2257,7 +2257,8 @@ TEST(capture_gap, truncation_flag_set) {
 
     // Fill with data larger than 8KB
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < big_size; ++i)
-        big_recv[i.index()] = ::rut::test::checked_test_sum<u8>('A', (i.to<unsigned>() % 26));
+        big_recv[i.index()] =
+            ::rut::test::checked_test_sum<u8>('A', remainder_const<26u>(i.to<unsigned>()));
     conn.recv_buf.commit(big_size);
     conn.req_header_end = big_size;  // pretend headers are huge
 
@@ -2342,7 +2343,7 @@ TEST(capture_gap, upstream_name_max_length) {
     // Fill upstream_name to max (23 chars + null = 24 bytes)
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < Connection::kMaxUpstreamNameLen - 1; ++i)
         conn.upstream_name[i.index()] =
-            ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 26));
+            ::rut::test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
     conn.upstream_name[Connection::kMaxUpstreamNameLen - 1] = '\0';
 
     // Simulate the copy loop from on_request_complete

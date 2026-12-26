@@ -18,7 +18,7 @@ constexpr i64 kMaxEncodedTokenBytes = 3LL * json::kMaxBytes;
     range_int<0, kMaxEncodedTokenBytes + 1> length;
     range_int<0, __int128_t{kMaxEncodedTokenBytes} + 1> input_size;
     if (!input_size.try_set(in.len.value()) || (in.len.value() != 0 && in.ptr == nullptr) ||
-        in.len.value() % 4 == 1)
+        remainder_const<4>(in.len.value()) == 1)
         return false;
     const i64 input_len = input_size.value();
     range_int<0, __int128_t{UINT32_MAX} + 1> accumulator;

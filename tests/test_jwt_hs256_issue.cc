@@ -28,7 +28,7 @@ void counted_free(void* pointer, const char*, int) {
 
 bool decode_base64url(Str input, char* output, u32 capacity, u32& length) {
     length = 0;
-    if (!input.ptr || input.len.value() % 4 == 1) return false;
+    if (!input.ptr || ::safecpp::remainder_const<4>(input.len.value()) == 1) return false;
     auto accumulator = safecpp::ModularBits{0u};
     u32 bits = 0;
     for (::safecpp::range_int<0> i; i < input.len.value(); ++i) {
@@ -522,8 +522,8 @@ TEST(jwt_hs256_issue, issues_jti_and_one_scope_with_verified_signature_without_a
     u32 high = sizeof(large_subject);
     u32 largest_valid = 0;
     while (low <= high) {
-        const auto mid =
-            test::checked_test_sum(low, (test::checked_test_difference(high, low)) / 2);
+        const auto mid = test::checked_test_sum(
+            low, ::safecpp::divide_const<2>(test::checked_test_difference(high, low)));
         u32 trial_len = 0;
         if (jwt_hs256_issue_with_id_and_scope({key, sizeof(key)},
                                               {large_subject, mid},
@@ -706,7 +706,7 @@ TEST(jwt_hs256_issue, scope_list_preserves_bytes_and_matches_independent_signatu
     char large_scopes[json::kMaxBytes + 1];
     for (::safecpp::range_int<0, __int128_t{sizeof(large_scopes)} + 1> i; i < sizeof(large_scopes);
          ++i)
-        large_scopes[i.index()] = i.to<unsigned>() % 2 == 0 ? 'a' : ' ';
+        large_scopes[i.index()] = ::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0 ? 'a' : ' ';
     const auto exact_scope_bytes =
         test::checked_test_difference(kMaxJwtHs256PayloadBytes, overhead);
     // End on a nonempty token without changing the requested boundary length.

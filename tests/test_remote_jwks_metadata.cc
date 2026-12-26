@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/runtime/remote_jwks.h"
 #include "safecpp/checked_index_range.h"
 #include "test_buffer.h"
@@ -435,7 +436,7 @@ struct DnsPacket {
         question_length = length;
     }
     void word(u16 value) {
-        test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value >> 8u);
+        test::append_test_byte(bytes, length) = shift_right_bounded<8u>(value).to<u8>();
         test::append_test_byte(bytes, length) = test::checked_test_integer<u8>(value & 0xffu);
     }
     void name(const char* host) {
@@ -457,19 +458,19 @@ struct DnsPacket {
             pointer(12);
         word(type);
         word(1);
-        word(static_cast<u16>(ttl >> 16));
+        word(shift_right_bounded<16u>(ttl).to<u16>());
         word(static_cast<u16>(ttl));
         const u32 size = length;
         word(0);
         test::add_test_count(answers);
-        bytes[6] = static_cast<u8>(answers >> 8);
+        bytes[6] = shift_right_bounded<8u>(answers).to<u8>();
         bytes[7] = static_cast<u8>(answers);
         return size;
     }
     void size(u32 at) {
         const auto value = test::checked_test_integer<u16>(
             test::checked_test_difference(test::checked_test_difference(length, at), 2));
-        bytes[at] = test::checked_test_integer<u8>(value >> 8);
+        bytes[at] = shift_right_bounded<8u>(value).to<u8>();
         bytes[test::checked_test_sum(at, 1)] = test::checked_test_integer<u8>(value & 0xffu);
     }
     u32 cname(const char* owner, const char* target, u32 ttl = 30) {
@@ -608,8 +609,8 @@ TEST(remote_jwks_metadata, cname_chain_literal_compressed_reordered_and_limits) 
     four.cname("d.example", "e.example");
     for (::safecpp::range_int<0, 5> i; i < 4; ++i)
         four.a("e.example",
-               ::rut::test::checked_test_integer<u8>(
-                   ::rut::test::checked_test_sum<unsigned int>(1, i.to<unsigned>() % 2)));
+               ::rut::test::checked_test_integer<u8>(::rut::test::checked_test_sum<unsigned int>(
+                   1, remainder_const<2u>(i.to<unsigned>()))));
     CHECK(accepts(four, configuration, addresses));
     four.a("e.example");
     rejected(_tc, four, configuration);

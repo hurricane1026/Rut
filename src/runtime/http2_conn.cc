@@ -484,8 +484,8 @@ template <typename Size>
     if (!pending.try_set(enc.emit_pending_size_update(hblock))) return 0;
     BlockBytes hb = pending;
     char sbuf[3];
-    sbuf[0] = last_decimal_digit(status / 100);
-    sbuf[1] = last_decimal_digit(status / 10);
+    sbuf[0] = last_decimal_digit(divide_const<100>(status));
+    sbuf[1] = last_decimal_digit(divide_const<10>(status));
     sbuf[2] = last_decimal_digit(status);
     static_assert(kMaxPending +
                       hpack_field_bound(range_constant<7>(), range_constant<3>()).value() <=

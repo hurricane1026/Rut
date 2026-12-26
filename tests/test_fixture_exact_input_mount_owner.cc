@@ -2,6 +2,7 @@
 #include "../testing/test_buffer.h"
 #include "fixture_exact_input_mount_owner.h"
 #include "fixture_ipv4_topology.h"
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/mapped_unique.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
@@ -310,8 +311,9 @@ int run_exact_read_helper(const std::string& name, const char* argument = nullpt
     if (name == "max") {
         std::string bytes(8192, '\0');
         for (::safecpp::range_int<0> index; index < bytes.size(); ++index)
-            bytes[index.index()] = rut::test::pattern_char(
-                rut::test::checked_test_sum<unsigned char>(index.to_u64() % 251u, 1u));
+            bytes[index.index()] =
+                rut::test::pattern_char(rut::test::checked_test_sum<unsigned char>(
+                    ::safecpp::remainder_const<251u>(index.to_u64()), 1u));
         return write_all(STDOUT_FILENO, bytes) ? 0 : 126;
     }
     if (name == "nul") return write_all(STDOUT_FILENO, std::string("a\0b", 3)) ? 0 : 126;
@@ -1851,8 +1853,9 @@ int main(int argc, char** argv) {
     {
         std::string maximum(8192, '\0');
         for (::safecpp::range_int<0> index; index < maximum.size(); ++index)
-            maximum[index.index()] = rut::test::pattern_char(
-                rut::test::checked_test_sum<unsigned char>(index.to_u64() % 251u, 1u));
+            maximum[index.index()] =
+                rut::test::pattern_char(rut::test::checked_test_sum<unsigned char>(
+                    ::safecpp::remainder_const<251u>(index.to_u64()), 1u));
         ExactInputMountRecoveryController max_owner;
         ExactInputMountHandle max_handle;
         ExactInputReadObservation max_read;

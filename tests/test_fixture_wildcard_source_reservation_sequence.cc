@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 namespace directory = rut::test::fixture_private_directory_lease;
+#include "safecpp/checked_arithmetic.h"
 namespace reservation = rut::test::fixture_exact_tcp_reservation_lease;
 namespace source = rut::test::fixture_wildcard_source_lease;
 namespace {
@@ -298,7 +299,8 @@ ssize_t fault_pwrite(int fd, const void* buffer, std::size_t count, off_t offset
         errno = EINTR;
         return -1;
     }
-    const std::size_t bounded = context.write_calls == 2u && count > 1u ? count / 2u : count;
+    const std::size_t bounded =
+        context.write_calls == 2u && count > 1u ? ::safecpp::divide_const<2u>(count) : count;
     return pwrite(fd, buffer, bounded, offset);
 }
 

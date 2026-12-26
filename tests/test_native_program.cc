@@ -1539,7 +1539,8 @@ route GET "/ws" { return websocket(backend) { message in
                       WsOpcode::Text,
                       reinterpret_cast<const u8*>(payloads[i.index()]),
                       strlen(payloads[i.index()]),
-                      i.to<unsigned>() % 2 == 0) == expected[i.index()]);
+                      ::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0) ==
+              expected[i.index()]);
     }
     REQUIRE_EQ(owner.p->config.routes[0].ws_close_policy_count, 3u);
 }
@@ -3627,11 +3628,11 @@ TEST(native_program, websocket_general_expressions_survive_compiler_and_source_r
     for (bool client : {false, true}) {
         for (WsOpcode opcode : {WsOpcode::Text, WsOpcode::Binary}) {
             for (u32 len : {0u, 1u, 2u, 5u, 9u, 12u}) {
-                const auto expected =
-                    len == 12 ? WsFrameAction::Close
-                    : (client && len % 4 != 1) || (opcode == WsOpcode::Text && len == 5)
-                        ? WsFrameAction::Drop
-                        : WsFrameAction::Forward;
+                const auto expected = len == 12 ? WsFrameAction::Close
+                                      : (client && ::safecpp::remainder_const<4>(len) != 1) ||
+                                              (opcode == WsOpcode::Text && len == 5)
+                                          ? WsFrameAction::Drop
+                                          : WsFrameAction::Forward;
                 CHECK(handler(nullptr, opcode, payload, len, client) == expected);
                 CHECK(optional(nullptr, opcode, payload, len, client) ==
                       (!client || len == 1 ? WsFrameAction::Forward : WsFrameAction::Drop));

@@ -258,9 +258,9 @@ TEST(syscall_fault, clock_gettime_fixed_time_can_match_all_clock_ids) {
     const u64 fixed_us = test::checked_test_sum<unsigned long long>(monotonic_us(), 1000000ULL);
     SyscallFaultConfig fault_config;
     fault_config.clock_gettime_fixed = true;
-    fault_config.clock_gettime_sec = static_cast<time_t>(fixed_us / 1000000ULL);
+    fault_config.clock_gettime_sec = ::safecpp::bounded_quotient<1000000ULL>(fixed_us).to<time_t>();
     fault_config.clock_gettime_nsec =
-        ::rut::test::checked_test_product<long>(fixed_us % 1000000ULL, 1000ULL);
+        ::rut::test::checked_test_product<long>(remainder_const<1000000ULL>(fixed_us), 1000ULL);
 
     ScopedSyscallFault fault(fault_config);
     CHECK_EQ(realtime_us(), fixed_us);
@@ -396,9 +396,9 @@ TEST(syscall_fault, monotonic_us_clamps_first_success_after_clock_error) {
     fault_config.clock_gettime_failures = 1;
     fault_config.clock_gettime_fixed = true;
     fault_config.clock_gettime_sec =
-        test::checked_test_sum<i64>(last_monotonic / 1000000ULL, 10ULL);
-    fault_config.clock_gettime_nsec =
-        ::rut::test::checked_test_product<long>(last_monotonic % 1000000ULL, 1000ULL);
+        test::checked_test_sum<i64>(divide_const<1000000ULL>(last_monotonic), 10ULL);
+    fault_config.clock_gettime_nsec = ::rut::test::checked_test_product<long>(
+        remainder_const<1000000ULL>(last_monotonic), 1000ULL);
 
     ScopedSyscallFault fault(fault_config);
     const u64 failure_value = monotonic_us();

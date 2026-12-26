@@ -26,7 +26,8 @@ TEST(hir_generated_names, arena_owns_many_generated_names_until_final_release) {
         node->text = static_cast<char*>(names->arena.alloc(12));
         REQUIRE(node->text != nullptr);
         std::memset(node->text,
-                    ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 26)),
+                    ::rut::test::checked_test_sum<unsigned int>(
+                        'a', ::safecpp::remainder_const<26u>(i.to<unsigned>())),
                     12);
         REQUIRE(node->len.try_set(12));
         node->next = names->head;

@@ -2463,7 +2463,7 @@ TEST(http2_conn, fragmented_request_trailers_close_after_local_response) {
     CHECK(stream->state == Http2StreamState::HalfClosedLocal);
     u8 in[512];
     u32 inlen = 0;
-    const auto first = test::checked_test_integer<unsigned>(trailer_payload / 2);
+    const auto first = test::checked_test_integer<unsigned>(divide_const<2u>(trailer_payload));
     test::append_test_frame(in,
                             inlen,
                             put_frame_bounded,
@@ -2520,7 +2520,7 @@ TEST(http2_client, response_end_stream_keeps_open_request_half_closed_remote) {
     fragmented.on_headers = nullptr;
     REQUIRE(fragmented.open_stream(1) != nullptr);
     const auto payload_len = test::checked_test_difference(frame_len, kFrameHeaderSize);
-    const auto first = test::checked_test_integer<unsigned>(payload_len / 2);
+    const auto first = test::checked_test_integer<unsigned>(divide_const<2u>(payload_len));
     u8 fragments[256];
     u32 fragments_len = put_frame(fragments,
                                   Http2FrameType::Headers,
@@ -3062,8 +3062,10 @@ TEST(http2_conn, write_response_rejects_oversized_headers) {
     for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
         names[i.index()][0] = 'x';
         names[i.index()][1] = '-';
-        names[i.index()][2] = test::checked_test_sum<char>('a', i.to<unsigned>() / 10);
-        names[i.index()][3] = ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 10);
+        names[i.index()][2] =
+            test::checked_test_sum<char>('a', divide_const<10u>(i.to<unsigned>()));
+        names[i.index()][3] =
+            ::rut::test::checked_test_sum<char>('a', remainder_const<10u>(i.to<unsigned>()));
         hdrs[i.index()].name = Str{names[i.index()], 4};
         hdrs[i.index()].value = Str{val, sizeof(val)};
     }
@@ -3151,7 +3153,7 @@ TEST(http2_conn, header_writers_keep_zero_and_last_admitted_headers_bounded) {
     for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
         names[i.index()][0] = (i == 0 || i == 63) ? 'X' : 'x';
         names[i.index()][1] = '-';
-        names[i.index()][2] = "abcdefghijklmnopqrstuvwxyz"[i.value() % 26];
+        names[i.index()][2] = "abcdefghijklmnopqrstuvwxyz"[remainder_const<26>(i.value())];
         names[i.index()][3] = 0;
         headers[i.index()] = {{names[i.index()], 3}, {value, 1}};
     }

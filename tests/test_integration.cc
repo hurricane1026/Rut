@@ -9,6 +9,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -639,7 +640,8 @@ static bool test_certificate_sha256_hex(char out[65]) {
     if (!kOk) return false;
     static constexpr char kHex[] = "0123456789abcdef";
     for (const auto i : ::safecpp::checked_index_range<32>::constant<32>()) {
-        out[test::checked_test_product(i.to<unsigned>(), 2)] = kHex[digest[i.index()] >> 4];
+        out[test::checked_test_product(i.to<unsigned>(), 2)] =
+            kHex[::safecpp::shift_right_bits<4>(digest[i.index()])];
         out[test::checked_test_sum(test::checked_test_product(i.to<unsigned>(), 2), 1)] =
             kHex[digest[i.index()] & 0x0f];
     }
@@ -6801,7 +6803,7 @@ TEST(uring, precise_response_read_timer_expires_with_exact_transport_identity) {
             test::checked_test_difference<i64>(after.tv_sec, before.tv_sec), 1'000'000'000LL),
         test::checked_test_difference<i64>(after.tv_nsec, before.tv_nsec));
     const u64 elapsed_ms = test::checked_test_integer<size_t>(
-        (test::checked_test_sum<i64>(elapsed_ns, 999'999)) / 1'000'000);
+        ::safecpp::divide_const<1'000'000>(test::checked_test_sum<i64>(elapsed_ns, 999'999)));
     CHECK_GE(elapsed_ms, 30u);
     CHECK_LT(elapsed_ms, 500u);
     REQUIRE(tc.conn.consume_response_read_timer_completion(event.non_upstream_generation));
@@ -7318,7 +7320,8 @@ TEST(uring, full_sq_recv_submission_flushes_and_retries) {
     const auto n = test::checked_test_sum(backend.sq_ring_entries, 64);
     u32 ok = 0;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < n; ++i)
-        if (backend.add_recv(fds[0], i.to<unsigned>() % 4)) test::add_test_count(ok);
+        if (backend.add_recv(fds[0], ::safecpp::remainder_const<4>(i.to<unsigned>())))
+            test::add_test_count(ok);
     CHECK_EQ(ok, n);
     CHECK_EQ(backend.failure_code(), 0);
     CHECK_LE(backend.pending, backend.sq_ring_entries);
@@ -9075,8 +9078,9 @@ TEST(connection, verified_client_fingerprint_copies_for_h2_and_clears_on_reset) 
     downstream.tls_client_cert_sha256_valid = true;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(downstream.tls_client_cert_sha256);
          ++i)
-        downstream.tls_client_cert_sha256[i.index()] = ::rut::test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 6)));
+        downstream.tls_client_cert_sha256[i.index()] =
+            ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                'a', ::safecpp::remainder_const<6>(i.to<unsigned>())));
     stream.copy_downstream_transport_state_from(downstream);
     CHECK(stream.tls_client_cert_sha256_valid);
     CHECK_EQ(memcmp(stream.tls_client_cert_sha256,
@@ -10396,8 +10400,10 @@ void tls_key_update_message_callback(int write_p,
     while (test::checked_test_sum<size_t>(offset, 4u) <= message_len) {
         const u8 type = bytes[offset];
         const size_t body_len =
-            (range_int{bytes[test::checked_test_sum<size_t>(offset, 1u)]}.to_u64() << 16u) |
-            (range_int{bytes[test::checked_test_sum<size_t>(offset, 2u)]}.to_u64() << 8u) |
+            ::safecpp::shift_left_bits<16u>(
+                range_int{bytes[test::checked_test_sum<size_t>(offset, 1u)]}.to_u64()) |
+            ::safecpp::shift_left_bits<8u>(
+                range_int{bytes[test::checked_test_sum<size_t>(offset, 2u)]}.to_u64()) |
             test::checked_test_integer<size_t>(bytes[test::checked_test_sum<size_t>(offset, 3u)]);
         const size_t message_size = test::checked_test_sum<size_t>(body_len, 4u);
         if (message_size > test::checked_test_difference<size_t>(message_len, offset)) {
@@ -11807,8 +11813,9 @@ u32 h2_stream_reset_error(const u8* buf, u32 len, u32 stream_id) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.stream_id == stream_id &&
             h.length.value() == 4) {
             const u8* p = payload;
-            return (static_cast<u32>(p[0]) << 24) | (static_cast<u32>(p[1]) << 16) |
-                   (static_cast<u32>(p[2]) << 8) | p[3];
+            return ::safecpp::shift_left_bits<24>(::safecpp::range_int{p[0]}.to<unsigned>()) |
+                   ::safecpp::shift_left_bits<16>(::safecpp::range_int{p[1]}.to<unsigned>()) |
+                   ::safecpp::shift_left_bits<8>(::safecpp::range_int{p[2]}.to<unsigned>()) | p[3];
         }
     }
     return 0;
@@ -11838,9 +11845,11 @@ void dump_h2_tls_read_failure(const char* label,
     const u8* payload = nullptr;
     while (wire.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.length == 4) {
-            const u32 error = (static_cast<u32>(payload[0]) << 24) |
-                              (static_cast<u32>(payload[1]) << 16) |
-                              (static_cast<u32>(payload[2]) << 8) | payload[3];
+            const auto error =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<unsigned>()) |
+                payload[3];
             fprintf(stderr,
                     "  frame type=RST_STREAM stream=%u flags=%u len=%u error=%u\n",
                     h.stream_id,
@@ -11848,12 +11857,16 @@ void dump_h2_tls_read_failure(const char* label,
                     h.length.to<Http2WireFrameLength>(),
                     error);
         } else if (h.type == static_cast<u8>(Http2FrameType::Goaway) && h.length >= 8) {
-            const u32 last_stream = (static_cast<u32>(payload[0]) << 24) |
-                                    (static_cast<u32>(payload[1]) << 16) |
-                                    (static_cast<u32>(payload[2]) << 8) | payload[3];
-            const u32 error = (static_cast<u32>(payload[4]) << 24) |
-                              (static_cast<u32>(payload[5]) << 16) |
-                              (static_cast<u32>(payload[6]) << 8) | payload[7];
+            const auto last_stream =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<unsigned>()) |
+                payload[3];
+            const auto error =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[4]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[5]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[6]}.to<unsigned>()) |
+                payload[7];
             fprintf(stderr,
                     "  frame type=GOAWAY last_stream=%u len=%u error=%u\n",
                     last_stream,
@@ -13010,8 +13023,9 @@ static BoundedTlsConnectResult ssl_connect_with_deadline(Ops& ops,
             }
             const u64 remaining_us =
                 test::checked_test_difference<size_t>(deadline_us, wait_now_us);
-            const u64 rounded_ms =
-                test::checked_test_sum<size_t>(remaining_us / 1000u, (remaining_us % 1000u != 0));
+            const u64 rounded_ms = test::checked_test_sum<size_t>(
+                ::safecpp::divide_const<1000u>(remaining_us),
+                (::safecpp::remainder_const<1000u>(remaining_us) != 0));
             const int timeout_ms =
                 static_cast<int>(rounded_ms > static_cast<u64>(INT_MAX) ? INT_MAX : rounded_ms);
             const int wait_result = ops.wait(fd, wanted, timeout_ms);
@@ -13670,7 +13684,8 @@ static bool keepalive_bench_poll_until(int fd, short events, u64 deadline_ns, in
         }
         const u64 remaining_ns = test::checked_test_difference<u64>(deadline_ns, now);
         const u64 remaining_ms = test::checked_test_sum<u64>(
-            remaining_ns / 1'000'000u, remaining_ns % 1'000'000u != 0 ? 1u : 0u);
+            ::safecpp::divide_const<1'000'000u>(remaining_ns),
+            ::safecpp::remainder_const<1'000'000u>(remaining_ns) != 0 ? 1u : 0u);
         const int timeout_ms =
             remaining_ms > INT_MAX ? INT_MAX : test::checked_test_integer<int>(remaining_ms);
         struct pollfd descriptor{fd, events, 0};
@@ -14271,8 +14286,9 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
 
     if (completed > 0) {
         std::sort(lat_ns, lat_ns + completed);
-        const u32 kP50Idx = completed / 2;
-        const auto kP99Idx = test::checked_test_product(completed, 99) / 100;
+        const auto kP50Idx = ::safecpp::divide_const<2>(completed);
+        const auto kP99Idx =
+            ::safecpp::divide_const<100>(test::checked_test_product(completed, 99));
         const double rps = static_cast<double>(completed) * 1e9 / static_cast<double>(total_ns);
         const double p50_us = static_cast<double>(lat_ns[kP50Idx]) / 1e3;
         const double p99_us = static_cast<double>(lat_ns[kP99Idx]) / 1e3;
@@ -16791,7 +16807,7 @@ TEST(route, wait_ms_precision_sub_second) {
     // < t0.tv_nsec) doesn't wrap to a huge u64 when the tv_sec carry should
     // handle it.
     i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
-    i64 elapsed_ms = elapsed_ns / 1'000'000LL;
+    i64 elapsed_ms = ::safecpp::divide_const<1'000'000LL>(elapsed_ns);
 
     CHECK_GT(n, 0);
     const bool found_204 = buf_contains(buf, n, "204", 3);
@@ -16872,7 +16888,7 @@ TEST(route, let_across_wait_drives_return_real_socket) {
     struct timespec t1;
     clock_gettime(CLOCK_MONOTONIC, &t1);
     i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
-    i64 elapsed_ms = elapsed_ns / 1'000'000LL;
+    i64 elapsed_ms = ::safecpp::divide_const<1'000'000LL>(elapsed_ns);
 
     CHECK_GT(n, 0);
     const bool found_201 = buf_contains(buf, n, "201", 3);
@@ -16958,7 +16974,7 @@ TEST(route, wait_longer_than_keepalive_not_resumed_by_wheel) {
     // < t0.tv_nsec) doesn't wrap to a huge u64 when the tv_sec carry should
     // handle it.
     i64 elapsed_ns = test_elapsed_nanoseconds(t0, t1);
-    i64 elapsed_ms = elapsed_ns / 1'000'000LL;
+    i64 elapsed_ms = ::safecpp::divide_const<1'000'000LL>(elapsed_ns);
 
     CHECK_GT(n, 0);
     const bool found_204 = buf_contains(buf, n, "204", 3);
@@ -18041,8 +18057,8 @@ void settle_stopped_iouring_shard(ShardT& shard, SettlementTrace* trace = nullpt
                         settlement_event_generation_or_episode(events[i.index()]);
                     captured.reconstructed_token =
                         settlement_event_reconstructed_token(events[i.index()]);
-                    trace->event_next = (test::checked_test_sum(trace->event_next, 1u)) %
-                                        SettlementTrace::kMaxEvents;
+                    trace->event_next = ::safecpp::remainder_const<SettlementTrace::kMaxEvents>(
+                        test::checked_test_sum(trace->event_next, 1u));
                     if (trace->event_count < SettlementTrace::kMaxEvents)
                         test::add_test_count(trace->event_count);
                 }
@@ -18188,13 +18204,13 @@ void emit_settlement_trace_if_nonzero(FILE* output,
                     o.upstream_send_episode);
         }
     }
-    const auto first = (test::checked_test_difference(
-                           test::checked_test_sum(trace.event_next, SettlementTrace::kMaxEvents),
-                           trace.event_count)) %
-                       SettlementTrace::kMaxEvents;
+    const auto first =
+        ::safecpp::remainder_const<SettlementTrace::kMaxEvents>(test::checked_test_difference(
+            test::checked_test_sum(trace.event_next, SettlementTrace::kMaxEvents),
+            trace.event_count));
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < trace.event_count; ++i) {
-        const auto& e = trace.events[(test::checked_test_sum(first, i.to<unsigned>())) %
-                                     SettlementTrace::kMaxEvents];
+        const auto& e = trace.events[::safecpp::remainder_const<SettlementTrace::kMaxEvents>(
+            test::checked_test_sum(first, i.to<unsigned>()))];
         fprintf(output,
                 "[settlement-trace] cqe id=%u type=%u result=%d aux=%u more=%u "
                 "generation_episode_or_aux=%u reconstructed_token=0x%llx has_buf=%u buf_id=%u\n",
@@ -20396,7 +20412,8 @@ TEST(proxy_reuse, client_close_with_pipelined_request_after_deferred_return_free
         const i32 fd = connect_to(rig.port);
         REQUIRE_GE(fd, 0);
         REQUIRE(send_all(fd, kWire, sizeof(kWire) - 1));
-        if (i.to<unsigned>() % 3 != 0) usleep(test::checked_test_product(i.to<unsigned>(), 7));
+        if (::safecpp::remainder_const<3>(i.to<unsigned>()) != 0)
+            usleep(test::checked_test_product(i.to<unsigned>(), 7));
         close(fd);
     }
     // Allow normal close processing to run for the original bounded interval. active_count()
@@ -22866,7 +22883,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
         }
         CHECK(h.opcode == WsOpcode::Close);
         REQUIRE_EQ(h.payload_len, 125u);
-        CHECK_EQ(output[h.header_len], expected_code >> 8);
+        CHECK_EQ(output[h.header_len], ::safecpp::shift_right_bits<8>(expected_code));
         CHECK_EQ(output[test::checked_test_sum(h.header_len, 1)], expected_code & 0xffu);
         CHECK(memcmp(output + h.header_len + 2, reason, sizeof(reason)) == 0);
         for (::safecpp::range_int<0> i;
@@ -22874,7 +22891,7 @@ static void check_ws_close_reason_round_trip(rut::test::TestCase* _tc, bool bran
              ++i)
             usleep(1000);
         REQUIRE_EQ(backend.close_length.load(std::memory_order_acquire), 125u);
-        CHECK_EQ(backend.close_payload[0], expected_code >> 8);
+        CHECK_EQ(backend.close_payload[0], ::safecpp::shift_right_bits<8>(expected_code));
         CHECK_EQ(backend.close_payload[1], expected_code & 0xffu);
         CHECK(memcmp(backend.close_payload + 2, reason, sizeof(reason)) == 0);
         char tail[16];
@@ -24155,8 +24172,9 @@ TEST(route, add_response_header_set_rejects_count_over_per_set_cap) {
             char digits[4];
             u32 d = 0;
             while (v > 0) {
-                test::append_test_byte(digits, d) = test::checked_test_sum<char>('0', (v % 10));
-                v /= 10;
+                test::append_test_byte(digits, d) =
+                    test::checked_test_sum<char>('0', ::safecpp::remainder_const<10>(v));
+                v = ::safecpp::divide_const<10>(v);
             }
             for (::safecpp::range_int<0> k; k < d; ++k)
                 test::append_test_byte(key_bufs[i.index()], pos) =
@@ -24329,8 +24347,8 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
             } else {
                 while (code > 0) {
                     test::append_test_byte(digits, d) =
-                        test::checked_test_sum<char>('0', (code % 10));
-                    code /= 10;
+                        test::checked_test_sum<char>('0', ::safecpp::remainder_const<10>(code));
+                    code = ::safecpp::divide_const<10>(code);
                 }
             }
             for (::safecpp::range_int<0> k; k < d; ++k)
@@ -24365,9 +24383,11 @@ TEST(route, add_response_header_set_rejects_when_kv_array_full) {
     u32 over_val_lens[32];
     for (::safecpp::range_int<0, 33> i; i < 32; ++i) {
         overflow_bufs[i.index()][0] = 'Z';
-        overflow_bufs[i.index()][1] = test::checked_test_sum<char>('A', (i.to<unsigned>() / 10));
-        overflow_bufs[i.index()][2] = ::rut::test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() % 10)));
+        overflow_bufs[i.index()][1] =
+            test::checked_test_sum<char>('A', ::safecpp::divide_const<10>(i.to<unsigned>()));
+        overflow_bufs[i.index()][2] =
+            ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                '0', ::safecpp::remainder_const<10>(i.to<unsigned>())));
         over_keys[i.index()] = overflow_bufs[i.index()];
         over_key_lens[i.index()] = 3;
         over_vals[i.index()] = "v";
@@ -27697,7 +27717,7 @@ TEST(route, forward_set_path_streaming_post_body) {
 namespace {
 
 u8 req_body_byte(u32 i) {
-    return test::test_pattern_byte(i, 31u, (i >> 8));
+    return test::test_pattern_byte(i, 31u, ::safecpp::shift_right_bits<8>(i));
 }
 
 // Case-insensitive match of `name` (lowercase, ends with ':') at hdr[at..), which
@@ -27952,7 +27972,8 @@ struct WireRequest {
         while (left > 0 && pos < off) {
             const u32 pay = left > kChunkPayload ? kChunkPayload : left;
             u32 hex = 1;
-            for (auto v = range_int{pay}; v >= 16; v = range_int{v.to<unsigned>() / 16u})
+            for (auto v = range_int{pay}; v >= 16;
+                 v = range_int{::safecpp::divide_const<16u>(v.to<unsigned>())})
                 test::add_test_count(hex);
             const auto data_start = test::checked_test_sum(test::checked_test_sum(pos, hex), 2);
             if (off > data_start)
@@ -27983,7 +28004,7 @@ auto put_num(u8* out, decltype(WireRequest::len) at, size_t v) {
     u32 n = 0;
     do {
         test::append_test_byte(tmp, n) = bounded_remainder<Base>(v).at(digits);
-        v /= Base;
+        v = ::safecpp::divide_const<Base>(v);
     } while (v != 0);
     while (n > 0) {
         test::subtract_test_count(n);
@@ -32164,7 +32185,7 @@ route GET "/compiled-sentinel" { return 204 }
     CHECK_EQ(shard.shard_metrics.request_latency.count, 4u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 8u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     static constexpr struct {
         LogHttpMethod method;
@@ -32548,7 +32569,7 @@ route exact GET "/static" { return local_response({
     CHECK_EQ(shard.shard_metrics.request_latency.count, 5u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 10u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
     CHECK_EQ(shard.loop->active_count(), 0u);
     CHECK_EQ(shard.loop->pending_free_count, 0u);
     CHECK_EQ(shard.loop->pool.in_use(), 0u);
@@ -32807,7 +32828,7 @@ route exact "/static" { return local_response({
     CHECK_EQ(shard.shard_metrics.request_latency.count, 1u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 2u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -33143,7 +33164,7 @@ route exact "/static" { return local_response({
     CHECK_EQ(shard.shard_metrics.request_latency.count, 1u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 2u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -33477,7 +33498,7 @@ route exact "/static" { return local_response({
     CHECK_EQ(shard.shard_metrics.request_latency.count, 1u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 2u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -33814,7 +33835,7 @@ route exact "/static" { return local_response({
     CHECK_EQ(shard.shard_metrics.request_latency.count, 1u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 2u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -34210,7 +34231,7 @@ route "/" {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 1u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 2u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     REQUIRE_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -34420,7 +34441,7 @@ TEST(shard, serves_http2_jit_target_transform_after_timer_resume_fails_closed) {
             ? ::rut::test::checked_test_difference<unsigned long>(epoch_after, epoch_before)
             : 0;
     CHECK_GE(epoch_delta, 2u);
-    CHECK_EQ(epoch_delta % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(epoch_delta), 0u);
     usleep(100000);
     CHECK_EQ(backend.accepted_count.load(std::memory_order_acquire), 0u);
     CHECK_EQ(backend.request_count.load(std::memory_order_acquire), 0u);
@@ -40213,7 +40234,7 @@ route GET "/" {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 5u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 10u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
     CHECK_EQ(shard.loop->active_count(), 0u);
     CHECK_EQ(shard.loop->pending_free_count, 0u);
     CHECK_EQ(shard.loop->pool.in_use(), 0u);
@@ -42443,9 +42464,8 @@ TEST(route, public_ordinary_source_bounded_buffering_fragmented_success_reuses_d
     REQUIRE_LT(origin_header_len, kBoundedResponseBufferBytes);
     REQUIRE_GT(kBodyLen, admitted_body);
     const auto expected_fragments = test::checked_test_integer<unsigned>(
-        test::checked_test_difference<size_t>(
-            test::checked_test_sum<size_t>(origin.size(), kFragmentSize), 1u) /
-        kFragmentSize);
+        ::safecpp::divide_const<kFragmentSize>(test::checked_test_difference<size_t>(
+            test::checked_test_sum<size_t>(origin.size(), kFragmentSize), 1u)));
     REQUIRE_EQ(expected_fragments, 3u);
 
     RecordingUpstream backend;
@@ -43898,7 +43918,7 @@ TEST(
     CHECK_EQ(shard.shard_metrics.request_latency.count, 2u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_GE(final_epoch, 4u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     // Only the async ConnectCompletion path records passive health. Exactly two
     // failures therefore prove two real episodes and fence duplicate mutation.
@@ -44168,8 +44188,11 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     }
                     const u64 user_data = self->staged_sqe.user_data;
                     self->staged_send_type = static_cast<IoEventType>(user_data & 0xFFu);
-                    self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
-                    self->staged_send_generation = static_cast<u32>(user_data >> 32);
+                    self->staged_send_conn_id = ::safecpp::bounded_remainder<0x1000000u>(
+                                                    ::safecpp::shift_right_bits<8>(user_data))
+                                                    .to<unsigned>();
+                    self->staged_send_generation =
+                        ::safecpp::shift_right_bounded<32>(user_data).to<unsigned>();
                     const auto& send = loop->backend.send_state[self->conn_id];
                     self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
@@ -44361,7 +44384,8 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                 REQUIRE_EQ(metadata & ~kAllowedCqeMetadata, 0u);
                 REQUIRE_EQ(metadata & IORING_CQE_F_BUFFER, IORING_CQE_F_BUFFER);
                 const bool more = (cqe.flags & IORING_CQE_F_MORE) != 0;
-                const u16 buf_id = static_cast<u16>(cqe.flags >> IORING_CQE_BUFFER_SHIFT);
+                const u16 buf_id =
+                    ::safecpp::shift_right_bounded<IORING_CQE_BUFFER_SHIFT>(cqe.flags).to<u16>();
                 REQUIRE_LT(buf_id, kProvidedBufCount);
                 REQUIRE_LE(static_cast<u32>(cqe.res), kProvidedBufSize);
                 const u32 fragment_len = static_cast<u32>(cqe.res);
@@ -44461,7 +44485,7 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 2u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_GE(final_epoch, 4u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
     CHECK_EQ(runner.final_health.fails, 1u);
     CHECK_EQ(runner.final_health.eject_until_us, 0u);
     CHECK_FALSE(runner.final_health.active_down);
@@ -44831,8 +44855,11 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     }
                     const u64 user_data = self->staged_sqe.user_data;
                     self->staged_send_type = static_cast<IoEventType>(user_data & 0xFFu);
-                    self->staged_send_conn_id = static_cast<u32>((user_data >> 8) & 0xFFFFFFu);
-                    self->staged_send_generation = static_cast<u32>(user_data >> 32);
+                    self->staged_send_conn_id = ::safecpp::bounded_remainder<0x1000000u>(
+                                                    ::safecpp::shift_right_bits<8>(user_data))
+                                                    .to<unsigned>();
+                    self->staged_send_generation =
+                        ::safecpp::shift_right_bounded<32>(user_data).to<unsigned>();
                     const auto& send = loop->backend.send_state[self->conn_id];
                     self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
@@ -45039,7 +45066,8 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                 REQUIRE_EQ(metadata & ~kAllowedCqeMetadata, 0u);
                 REQUIRE_EQ(metadata & IORING_CQE_F_BUFFER, IORING_CQE_F_BUFFER);
                 const bool more = (cqe.flags & IORING_CQE_F_MORE) != 0;
-                const u16 buf_id = static_cast<u16>(cqe.flags >> IORING_CQE_BUFFER_SHIFT);
+                const u16 buf_id =
+                    ::safecpp::shift_right_bounded<IORING_CQE_BUFFER_SHIFT>(cqe.flags).to<u16>();
                 REQUIRE_LT(buf_id, kProvidedBufCount);
                 REQUIRE_LE(static_cast<u32>(cqe.res), kProvidedBufSize);
                 const u32 fragment_len = static_cast<u32>(cqe.res);
@@ -45142,7 +45170,7 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 2u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 4u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
 
     REQUIRE_EQ(runner.connect_failure_count, 2u);
     REQUIRE(runner.failure_episode_witness_valid);
@@ -45611,7 +45639,7 @@ TEST(route, ordinary_source_coalesced_strict_get_successor_iouring) {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 2u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_GE(final_epoch, 4u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
     CHECK_EQ(runner.final_health.fails, 1u);
     CHECK_EQ(runner.final_health.eject_until_us, 0u);
     CHECK_FALSE(runner.final_health.active_down);
@@ -46006,14 +46034,17 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                 const bool target_identity =
                                     static_cast<IoEventType>(user_data & 0xFFu) ==
                                         IoEventType::Send &&
-                                    static_cast<u32>((user_data >> 8) & 0xFFFFFFu) == self->conn_id;
+                                    ::safecpp::bounded_remainder<0x1000000u>(
+                                        ::safecpp::shift_right_bits<8>(user_data))
+                                            .to<unsigned>() == self->conn_id;
                                 if ((sqe.opcode == IORING_OP_SEND && sqe.fd == conn.fd) ||
                                     (direct_write_completion && target_identity)) {
                                     test::add_test_count(self->exact_target_send_sqe_count);
                                     self->exact_sq_identity =
                                         target_identity &&
                                         (kernel_send || direct_write_completion) &&
-                                        (user_data >> 32) == send.generation &&
+                                        ::safecpp::shift_right_bits<32>(user_data) ==
+                                            send.generation &&
                                         sqe.len == send.remaining;
                                 }
                             }
@@ -46207,7 +46238,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
     CHECK_EQ(shard.shard_metrics.request_latency.count, 2u);
     const u64 final_epoch = shard.epoch.epoch.load(std::memory_order_acquire);
     CHECK_EQ(final_epoch, 4u);
-    CHECK_EQ(final_epoch % 2u, 0u);
+    CHECK_EQ(::safecpp::remainder_const<2u>(final_epoch), 0u);
     CHECK_EQ(shard.loop->active_count(), 0u);
     CHECK_EQ(shard.loop->pending_free_count, 0u);
     CHECK_EQ(shard.loop->pool.in_use(), 0u);
@@ -51801,8 +51832,9 @@ TEST(
 
     std::vector<char> prefix(kPrefixLen);
     for (::safecpp::range_int<0, __int128_t{kPrefixLen} + 1> i; i < kPrefixLen; ++i)
-        prefix[i.index()] = ::rut::test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 26)));
+        prefix[i.index()] =
+            ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                'a', ::safecpp::remainder_const<26>(i.to<unsigned>())));
 
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
@@ -51958,8 +51990,9 @@ TEST(
 
     std::vector<char> prefix(kPrefixLen);
     for (::safecpp::range_int<0, __int128_t{kPrefixLen} + 1> i; i < kPrefixLen; ++i)
-        prefix[i.index()] = ::rut::test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('a', (i.to<unsigned>() % 26)));
+        prefix[i.index()] =
+            ::rut::test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+                'a', ::safecpp::remainder_const<26>(i.to<unsigned>())));
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: origin\r\n"
@@ -52099,8 +52132,8 @@ TEST(
 
     std::vector<char> body(kDeclaredBody);
     for (::safecpp::range_int<0, __int128_t{kDeclaredBody} + 1> i; i < kDeclaredBody; ++i)
-        body[i.index()] =
-            test::checked_test_sum<char>('a', test::checked_test_product(i.to_u64(), 7u) % 26u);
+        body[i.index()] = test::checked_test_sum<char>(
+            'a', ::safecpp::remainder_const<26u>(test::checked_test_product(i.to_u64(), 7u)));
     const std::string origin_header =
         "HTTP/1.1 200 OK\r\n"
         "Server: origin\r\n"

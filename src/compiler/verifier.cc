@@ -79,7 +79,7 @@ namespace {
             return false;
     }
     bool more_arms = true;
-    for (range_int<0, 2> arm; more_arms && arm < inst.operand_count / 3;
+    for (range_int<0, 2> arm; more_arms && arm < divide_const<3>(inst.operand_count);
          more_arms = arm.try_set((arm + range_constant<1>()).value())) {
         decltype(inst.operand_count) policy_op = 0;
         decltype(inst.operand_count) timeout_op = 0;

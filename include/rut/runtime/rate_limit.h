@@ -88,7 +88,7 @@ struct RateLimiter {
         if (emit_us == 0) return out;  // disabled
         ModularBits<u64> h = ModularBits<u64>{key} * ModularBits<u64>{0x9E3779B97F4A7C15ull};
         h ^= h.shift_right<29>();
-        Slot& s = slots[h.bits() % kSlots];
+        Slot& s = slots[remainder_const<kSlots>(h.bits())];
         if (s.key != key) {
             // Replacing active state would let alternating colliding keys refill
             // their buckets without waiting. Only a fully idle slot is reusable.
@@ -153,7 +153,7 @@ struct GlobalRateLimiter {
         if (emit_us == 0) return out;  // disabled
         ModularBits<u64> h = ModularBits<u64>{key} * ModularBits<u64>{0x9E3779B97F4A7C15ull};
         h ^= h.shift_right<29>();
-        std::atomic<u64>& slot = slots[h.bits() % kSlots];
+        std::atomic<u64>& slot = slots[remainder_const<kSlots>(h.bits())];
         u64 tat = slot.load(std::memory_order_relaxed);
         for (;;) {
             out.next_wait_us = detail::rate_limit_wait(tat, now_us, tau_us);

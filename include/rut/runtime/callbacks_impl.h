@@ -950,7 +950,7 @@ bool start_health_probe(Loop* loop, u16 upstream_idx, u32 backend_idx) {
     // free_health_probe -> free_conn, which removes the wheel entry, so a completed
     // probe can never leave a stale entry to fire later against a reused slot.
     const u32 kTimeoutSeconds =
-        target.hc_timeout_ms ? target.hc_timeout_ms / 1000 : loop->upstream_timeout;
+        target.hc_timeout_ms ? divide_const<1000>(target.hc_timeout_ms) : loop->upstream_timeout;
     loop->timer.add(&conn, kTimeoutSeconds);
     return true;
 }

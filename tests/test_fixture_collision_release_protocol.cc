@@ -2,6 +2,7 @@
 #include "../testing/test.h"
 #include "../testing/test_buffer.h"
 #include "fixture_collision_release_protocol.h"
+#include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
@@ -507,7 +508,7 @@ bool canonical_and_rejection_matrix() {
         worker::Frame wrong_sequence = event_frame(next.to_u64(), expected_token);
         set_field(wrong_sequence,
                   arithmetic::checked_test_difference<std::size_t>(
-                      wrong_sequence.payload.size() / sizeof(u64), 1u),
+                      ::safecpp::divide_const<sizeof(u64)>(wrong_sequence.payload.size()), 1u),
                   arithmetic::checked_test_sum<u64>(next.to_u64(), 101u));
         if (!frame_rejection_is_terminal(prefix, next.to_u64(), wrong_sequence)) return false;
 
@@ -524,8 +525,8 @@ bool canonical_and_rejection_matrix() {
                                    arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 1u),
                                    next.to_u64()))
             return false;
-        const std::size_t reordered =
-            (arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 3u)) % event_count;
+        const std::size_t reordered = ::safecpp::remainder_const<event_count>(
+            arithmetic::checked_test_sum<std::size_t>(next.to_u64(), 3u));
         if (reordered != next && !rejection_is_terminal(prefix, reordered, next.to_u64()))
             return false;
     }
@@ -554,7 +555,8 @@ bool send_fragments(int fd, const std::vector<unsigned char>& bytes) {
     std::size_t offset = 0u;
     while (offset != bytes.size()) {
         const std::size_t count = std::min<std::size_t>(
-            ::rut::test::checked_test_sum<unsigned long>((offset % 5u), 1u),
+            ::rut::test::checked_test_sum<unsigned long>(::safecpp::remainder_const<5u>(offset),
+                                                         1u),
             arithmetic::checked_test_difference<std::size_t>(bytes.size(), offset));
         const ssize_t sent = send(fd, bytes.data() + offset, count, MSG_NOSIGNAL);
         if (sent < 0 && errno == EINTR) continue;

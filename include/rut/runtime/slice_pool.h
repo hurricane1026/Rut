@@ -606,7 +606,7 @@ private:
         uintptr_t distance;
         if (sub_overflow(
                 reinterpret_cast<uintptr_t>(ptr), reinterpret_cast<uintptr_t>(region), &distance) ||
-            distance % SliceBytes != 0)
+            remainder_const<SliceBytes>(distance) != 0)
             return false;
         const auto index = bounded_quotient<SliceBytes>(distance);
         return index.value() < slices && out->try_set(index.value());

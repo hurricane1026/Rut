@@ -208,7 +208,7 @@ bool arm(Pair& pair, u32 index, u32 side, int operation) {
     }
     const u64 generation = pair.generation.raw();
     const auto token = slot.scaled_by<2>() + direction + range_constant<1>();
-    event.data.u64 = (generation << 32u) | token.to_u64();
+    event.data.u64 = shift_left_bits<32>(generation) | token.to_u64();
     return epoll_ctl(poll_fd, operation, direction.at(pair.fds), &event) == 0;
 }
 

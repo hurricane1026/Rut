@@ -360,7 +360,7 @@ static constexpr i64 kMaxHuffmanInput = (INT64_MAX - 7) / 30;
             RUT_TRAP("HPACK Huffman cursor reached its terminal value");
         const u8 kByte = src[slot.index()];
         // High nibble then low nibble — one FSM step each.
-        const u64 kHi = kByte >> 4u;
+        const u64 kHi = shift_right_bits<4u>(kByte);
         if (kFsm.fail[node][kHi]) return -1;  // EOS symbol in the stream
         const u16 kHiSymbol = kFsm.sym[node][kHi];
         if (kHiSymbol < kNoHuffmanByte && !emit(kHiSymbol)) return -1;

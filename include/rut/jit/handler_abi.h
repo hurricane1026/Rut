@@ -74,10 +74,10 @@ struct HandlerResult {
     u64 pack() const {
         u64 v = 0;
         v |= std::to_underlying(action);
-        v |= range_int{status_code}.to_u64() << 8u;
-        v |= range_int{upstream_id}.to_u64() << 24u;
-        v |= range_int{next_state}.to_u64() << 40u;
-        v |= range_int{std::to_underlying(yield_kind)}.to_u64() << 56u;
+        v |= shift_left_bits<8>(range_int{status_code}.to_u64());
+        v |= shift_left_bits<24>(range_int{upstream_id}.to_u64());
+        v |= shift_left_bits<40>(range_int{next_state}.to_u64());
+        v |= shift_left_bits<56>(range_int{std::to_underlying(yield_kind)}.to_u64());
         return v;
     }
 
@@ -85,10 +85,10 @@ struct HandlerResult {
     static HandlerResult unpack(u64 v) {
         HandlerResult r;
         r.action = HandlerAction{bounded_remainder<256>(v).to<u8>()};
-        r.status_code = bounded_remainder<u64{1} << 16u>(v >> 8u).to<u16>();
-        r.upstream_id = bounded_remainder<u64{1} << 16u>(v >> 24u).to<u16>();
-        r.next_state = bounded_remainder<u64{1} << 16u>(v >> 40u).to<u16>();
-        r.yield_kind = YieldKind{bounded_remainder<256>(v >> 56u).to<u8>()};
+        r.status_code = bounded_remainder<u64{1} << 16u>(shift_right_bits<8>(v)).to<u16>();
+        r.upstream_id = bounded_remainder<u64{1} << 16u>(shift_right_bits<24>(v)).to<u16>();
+        r.next_state = bounded_remainder<u64{1} << 16u>(shift_right_bits<40>(v)).to<u16>();
+        r.yield_kind = YieldKind{bounded_remainder<256>(shift_right_bits<56>(v)).to<u8>()};
         return r;
     }
 
@@ -132,7 +132,7 @@ struct HandlerResult {
     static HandlerResult make_yield_payload(u16 state, YieldKind kind, u32 payload) {
         return {HandlerAction::Yield,
                 bounded_remainder<u64{1} << 16u>(payload).to<u16>(),
-                bounded_remainder<u64{1} << 16u>(payload >> 16u).to<u16>(),
+                bounded_remainder<u64{1} << 16u>(shift_right_bits<16>(payload)).to<u16>(),
                 state,
                 kind};
     }

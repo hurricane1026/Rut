@@ -18,15 +18,16 @@ AccessLogEntry live_entry(u64 sequence) {
     entry.resp_size = test::checked_test_product<decltype(entry.resp_size)>(sequence, 3u);
     entry.upstream_us = test::checked_test_product<decltype(entry.upstream_us)>(sequence, 5u);
     entry.addr = static_cast<u32>(sequence ^ 0x0100007fu);
-    entry.status = ::rut::test::checked_test_sum<decltype(entry.status)>(200u, sequence % 300u);
-    entry.method = static_cast<u8>(sequence % 10u);
-    entry.shard_id = static_cast<u8>(sequence % 64u);
+    entry.status = ::rut::test::checked_test_sum<decltype(entry.status)>(
+        200u, remainder_const<300u>(sequence));
+    entry.method = bounded_remainder<10u>(sequence).to<u8>();
+    entry.shard_id = bounded_remainder<64u>(sequence).to<u8>();
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.path); ++i)
         entry.path[i.index()] = test::checked_test_sum<char>(
-            'a', test::checked_test_sum<size_t>(sequence, i.to<unsigned>()) % 26u);
+            'a', remainder_const<26u>(test::checked_test_sum<size_t>(sequence, i.to<unsigned>())));
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < sizeof(entry.upstream); ++i)
         entry.upstream[i.index()] = test::checked_test_sum<char>(
-            'A', test::checked_test_sum<size_t>(sequence, i.to<unsigned>()) % 26u);
+            'A', remainder_const<26u>(test::checked_test_sum<size_t>(sequence, i.to<unsigned>())));
     entry.target_length = kAccessLogCompleteTargetMax;
     entry.target_state = AccessLogTargetState::Complete;
     return entry;

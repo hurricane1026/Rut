@@ -82,9 +82,11 @@ public:
     [[nodiscard]] T& back() { return (*this)[last_index()]; }
     [[nodiscard]] const T& back() const { return (*this)[last_index()]; }
 
-    [[nodiscard]] T& operator[](i64 i) { return chunks_[i / kChunkSize][i % kChunkSize]; }
+    [[nodiscard]] T& operator[](i64 i) {
+        return chunks_[divide_const<kChunkSize>(i)][remainder_const<kChunkSize>(i)];
+    }
     [[nodiscard]] const T& operator[](i64 i) const {
-        return chunks_[i / kChunkSize][i % kChunkSize];
+        return chunks_[divide_const<kChunkSize>(i)][remainder_const<kChunkSize>(i)];
     }
 
     // Integer address comparisons also handle pointers belonging to another pool
@@ -124,7 +126,8 @@ public:
         uintptr_t offset;
         if (sub_overflow(address, begin, &offset)) return UINT32_MAX;
         Count entry;
-        if (offset % sizeof(T) != 0 || !entry.try_set(offset / sizeof(T)) || entry >= kChunkSize ||
+        if (remainder_const<sizeof(T)>(offset) != 0 ||
+            !entry.try_set(divide_const<sizeof(T)>(offset)) || entry >= kChunkSize ||
             entry >= (range_int{len} - range_int{chunk_start}).value())
             return UINT32_MAX;
         Count result;

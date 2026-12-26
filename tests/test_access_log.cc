@@ -1037,10 +1037,11 @@ TEST(batch, many_entries_text) {
     ring.init();
     u32 count = 200;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i)
-        ring.push(make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
-                             test::checked_test_product(i.to<unsigned>(), 10),
-                             0,
-                             "/batch"));
+        ring.push(
+            make_entry(test::checked_test_sum<u16>(200, remainder_const<5u>(i.to<unsigned>())),
+                       test::checked_test_product(i.to<unsigned>(), 10),
+                       0,
+                       "/batch"));
 
     i32 fds[2];
     REQUIRE(pipe(fds) == 0);
@@ -1093,10 +1094,11 @@ TEST(batch, flushes_when_batch_overflows) {
     for (::safecpp::range_int<0, __int128_t{AccessLogRing::kCapacity} + 1> i;
          i < AccessLogRing::kCapacity;
          ++i) {
-        AccessLogEntry entry = make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
-                                          test::checked_test_sum(i.to<unsigned>(), 1000),
-                                          7,
-                                          long_path);
+        AccessLogEntry entry =
+            make_entry(test::checked_test_sum<u16>(200, remainder_const<5u>(i.to<unsigned>())),
+                       test::checked_test_sum(i.to<unsigned>(), 1000),
+                       7,
+                       long_path);
         ::safecpp::range_int<0, sizeof(entry.upstream)> j;
         while (upstream[j.index()] && j < sizeof(entry.upstream) - 1) {
             entry.upstream[j.index()] = upstream[j.index()];
@@ -1172,7 +1174,7 @@ TEST(zstd, compressed_output_is_smaller) {
 
     // Compressed should be significantly smaller.
     CHECK(zstd_size > 0);
-    CHECK(zstd_size < plain_size / 2);
+    CHECK(zstd_size < divide_const<2>(plain_size));
 }
 
 TEST(zstd, plain_and_decompressed_text_match_complete_and_marker_states) {
@@ -1403,10 +1405,11 @@ TEST(zstd, stop_completes_frame_under_backpressure) {
     ring.init();
     // Push enough entries to generate meaningful compressed output.
     for (::safecpp::range_int<0, 101> i; i < 100; ++i)
-        ring.push(make_entry(test::checked_test_sum<u16>(200, (i.to<unsigned>() % 5)),
-                             test::checked_test_product(i.to<unsigned>(), 10),
-                             0,
-                             "/api/backpressure"));
+        ring.push(
+            make_entry(test::checked_test_sum<u16>(200, remainder_const<5u>(i.to<unsigned>())),
+                       test::checked_test_product(i.to<unsigned>(), 10),
+                       0,
+                       "/api/backpressure"));
 
     i32 fds[2];
     REQUIRE(pipe(fds) == 0);

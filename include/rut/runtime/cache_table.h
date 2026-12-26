@@ -67,11 +67,11 @@ struct CacheTable {
         if (!input.try_set(requested)) return {};
         const auto count = input.max(range_constant<kWays>()) - range_constant<1>();
         u64 bits = count.to_u64();
-        bits |= bits >> 1u;
-        bits |= bits >> 2u;
-        bits |= bits >> 4u;
-        bits |= bits >> 8u;
-        bits |= bits >> 16u;
+        bits |= shift_right_bits<1>(bits);
+        bits |= shift_right_bits<2>(bits);
+        bits |= shift_right_bits<4>(bits);
+        bits |= shift_right_bits<8>(bits);
+        bits |= shift_right_bits<16>(bits);
         return bounded_remainder<kMappedSlotEnd>(bits) + range_constant<1>();
     }
 
@@ -264,7 +264,7 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
                                  .bits();
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
-            const auto folded = bounded_remainder<(u64{1} << 32u)>(a ^ (a >> 32u));
+            const auto folded = bounded_remainder<(u64{1} << 32u)>(a ^ shift_right_bits<32>(a));
             s = CacheTable::mix(folded.to_u64(), b ^ clock_seed);
         }
         reg.seed.store(s, std::memory_order_relaxed);

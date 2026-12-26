@@ -218,7 +218,8 @@ u64 IoUringBackend::encode_user_data(u32 conn_id, IoEventType type) {
 }
 
 u64 IoUringBackend::encode_user_data(u32 conn_id, IoEventType type, u32 aux) {
-    return (range_int{aux}.to_u64() << 32u) | ((range_int{conn_id}.to_u64() & 0xFFFFFFu) << 8u) |
+    return shift_left_bits<32u>(range_int{aux}.to_u64()) |
+           shift_left_bits<8u>(range_int{conn_id}.to_u64() & 0xFFFFFFu) |
            range_int{std::to_underlying(type)}.to_u64();
 }
 
@@ -236,8 +237,8 @@ void IoUringBackend::decode_user_data(u64 data, u32& conn_id, IoEventType& type)
 
 void IoUringBackend::decode_user_data(u64 data, u32& conn_id, IoEventType& type, u32& aux) {
     type = IoEventType{bounded_remainder<256>(data).to<u8>()};
-    conn_id = bounded_remainder<0x1000000>(data >> 8u).to<unsigned>();
-    aux = bounded_remainder<1ULL << 32u>(data >> 32u).to<unsigned>();
+    conn_id = bounded_remainder<0x1000000>(shift_right_bits<8u>(data)).to<unsigned>();
+    aux = bounded_remainder<1ULL << 32u>(shift_right_bits<32u>(data)).to<unsigned>();
 }
 
 void IoUringBackend::decode_user_data(
@@ -2223,7 +2224,9 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         if ((cqe.flags & IORING_CQE_F_BUFFER) == 0 || cqe.res < 0 ||
             range_int{cqe.res}.value() > range_constant<kProvidedBufSize>().value())
             return false;
-        const u16 buf_id = bounded_remainder<65536>(cqe.flags >> IORING_CQE_BUFFER_SHIFT).to<u16>();
+        const u16 buf_id =
+            bounded_remainder<65536>(shift_right_bits<IORING_CQE_BUFFER_SHIFT>(cqe.flags))
+                .to<u16>();
         return buf_id < kProvidedBufCount;
     };
     auto add_terminal_window = [&](CompletionUserData user_data, CqTail tail_exclusive) {
@@ -2432,7 +2435,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 if (cqe->flags & IORING_CQE_F_BUFFER) {
                     decltype(IoEvent::buf_id) id = 0;
                     if ((type != IoEventType::Recv && type != IoEventType::UpstreamRecv) ||
-                        !range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id) ||
+                        !range_int{shift_right_bits<IORING_CQE_BUFFER_SHIFT>(cqe->flags)}.to(&id) ||
                         !provided_buffer_id_valid(id)) {
                         protocol_failure();
                         break;
@@ -2455,7 +2458,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                 (aux == 0 && conn.recv_terminal_harvested)) {
                 if (cqe->flags & IORING_CQE_F_BUFFER) {
                     decltype(IoEvent::buf_id) id = 0;
-                    if (!range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id))
+                    if (!range_int{shift_right_bits<IORING_CQE_BUFFER_SHIFT>(cqe->flags)}.to(&id))
                         RUT_TRAP("invalid buffer id");
                     const SelectedBuffer discarded(*this, id);
                 }
@@ -2604,7 +2607,8 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
                (conns[conn_id].recv_generation != 0 && !conns[conn_id].recv_armed))))) {
             if (positive_downstream_recv) {
                 const u16 buf_id =
-                    bounded_remainder<65536>(cqe->flags >> IORING_CQE_BUFFER_SHIFT).to<u16>();
+                    bounded_remainder<65536>(shift_right_bits<IORING_CQE_BUFFER_SHIFT>(cqe->flags))
+                        .to<u16>();
                 const SelectedBuffer discarded(*this, buf_id);
             }
             if (deferred_downstream_recv.active) deferred_downstream_recv = {};
@@ -2653,7 +2657,7 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         // otherwise the provided buffer ring drains and recv stalls.
         if (cqe->flags & IORING_CQE_F_BUFFER) {
             decltype(IoEvent::buf_id) id = 0;
-            if (!range_int{cqe->flags >> IORING_CQE_BUFFER_SHIFT}.to(&id))
+            if (!range_int{shift_right_bits<IORING_CQE_BUFFER_SHIFT>(cqe->flags)}.to(&id))
                 RUT_TRAP("invalid buffer id");
             const SelectedBuffer selected(*this, id);
 

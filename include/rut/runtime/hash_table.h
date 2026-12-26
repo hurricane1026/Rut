@@ -110,11 +110,11 @@ struct HashTable {
         const auto doubled = cap.scaled_by<2>();
         const auto floor_minus_one = doubled.max(range_constant<kMinSlots>()) - range_constant<1>();
         u64 bits = floor_minus_one.to_u64();
-        bits |= bits >> 1u;
-        bits |= bits >> 2u;
-        bits |= bits >> 4u;
-        bits |= bits >> 8u;
-        bits |= bits >> 16u;
+        bits |= shift_right_bits<1>(bits);
+        bits |= shift_right_bits<2>(bits);
+        bits |= shift_right_bits<4>(bits);
+        bits |= shift_right_bits<8>(bits);
+        bits |= shift_right_bits<16>(bits);
         const auto rounded = bounded_remainder<kMaxSlots>(bits) + range_constant<1>();
         SlotCount out;
         if (!out.try_set(rounded.value())) return {};
@@ -581,7 +581,7 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
                                  .bits();
             const u64 a = reinterpret_cast<u64>(&reg);
             const u64 b = reinterpret_cast<u64>(&reg.seed);
-            const auto folded = bounded_remainder<(u64{1} << 32u)>(a ^ (a >> 32u));
+            const auto folded = bounded_remainder<(u64{1} << 32u)>(a ^ shift_right_bits<32>(a));
             s = HashTable::mix_u64(folded.to_u64(), b ^ clock_seed);
         }
         reg.seed.store(s, std::memory_order_relaxed);

@@ -253,9 +253,9 @@ bool jwt_certificate_bound(json::Document& document, Str claims, Str certificate
     for (const auto i : ::safecpp::checked_index_range<32>::constant<32>()) {
         const u8 kHigh = kNibble(*hex++);
         const u8 kLow = kNibble(*hex++);
-        digest[i.index()] =
-            bounded_remainder<256>((range_int{kHigh}.to_u64() << 4u) | range_int{kLow}.to_u64())
-                .to<u8>();
+        digest[i.index()] = bounded_remainder<256>(shift_left_bits<4u>(range_int{kHigh}.to_u64()) |
+                                                   range_int{kLow}.to_u64())
+                                .to<u8>();
     }
     u8 encoded[45]{};
     u32 length = 0;

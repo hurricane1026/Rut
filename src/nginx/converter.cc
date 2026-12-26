@@ -1528,7 +1528,7 @@ FrontendResult<bool> validate_proxy_read_timeout(const Server& server) {
         return unsupported(model_span(server), lit_str("invalid proxy_read_timeout spans"));
     }
     if (timeout.milliseconds < 1000 || timeout.milliseconds > 63000 ||
-        timeout.milliseconds % 1000 != 0) {
+        remainder_const<1000>(timeout.milliseconds) != 0) {
         return unsupported(timeout.value_span, lit_str("invalid proxy_read_timeout milliseconds"));
     }
     return true;
@@ -1879,9 +1879,9 @@ public:
 
     bool put_ipv4_host(u32 address) {
         const u8 octets[4] = {
-            bounded_remainder<256>(address >> 24u).to<u8>(),
-            bounded_remainder<256>(address >> 16u).to<u8>(),
-            bounded_remainder<256>(address >> 8u).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<24u>(address)).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<16u>(address)).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<8u>(address)).to<u8>(),
             bounded_remainder<256>(address).to<u8>(),
         };
         return put_ipv4(octets);

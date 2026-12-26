@@ -307,7 +307,7 @@ void* write_transfer(void* argument) {
     auto& transfer = *reinterpret_cast<Transfer*>(argument);
     u8 bytes[4113];
     for (::safecpp::range_int<0, __int128_t{sizeof(bytes)} + 1> i; i < sizeof(bytes); ++i)
-        bytes[i.index()] = bounded_remainder<251>(i.to_u64() % 4096).to<u8>();
+        bytes[i.index()] = bounded_remainder<251>(remainder_const<4096>(i.to_u64())).to<u8>();
     // Send 4096-byte chunks until the remaining suffix fits in one final send.
     // The quotient fits in i64 even when size spans the full size_t domain.
     constexpr i64 kMaxChunks = __int128_t{UINT64_MAX} / 4096 + 1;
@@ -380,7 +380,8 @@ bool exchange(int sender,
                 ok = false;
                 break;
             }
-            if (bytes[i.index()] != bounded_remainder<251>(position % 4096).to<u8>()) {
+            if (bytes[i.index()] !=
+                bounded_remainder<251>(remainder_const<4096>(position)).to<u8>()) {
                 if (ok) {
                     const unsigned byte = bytes[i.index()];
                     fprintf(stderr, "payload mismatch at %zu: %u\n", position, byte);

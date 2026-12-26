@@ -17,7 +17,7 @@ inline std::string base64url(const unsigned char* bytes, std::size_t length) {
     std::size_t rounded = 0, capacity = 0;
     if (safecpp::add_overflow(length, 0, &input_bytes) ||
         safecpp::add_overflow(length, 2u, &rounded) ||
-        safecpp::mul_overflow(rounded / 3u, 4u, &encoded_bytes) ||
+        safecpp::mul_overflow(safecpp::divide_const<3u>(rounded), 4u, &encoded_bytes) ||
         safecpp::add_overflow(encoded_bytes, 1u, &capacity))
         return {};
     std::string result(capacity, '\0');

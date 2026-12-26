@@ -227,7 +227,7 @@ u64 detail::PasswordBinding::generation(const ConnectionBase& conn, Http2Conn* h
                                                          i64* length) {
     if (status != JwtRs256IssueStatus::Issued) return status;
     timespec published{};
-    const u64 published_ms = monotonic_us() / 1000;
+    const u64 published_ms = divide_const<1000>(monotonic_us());
     if (clock_gettime(CLOCK_REALTIME, &published) == 0 && published.tv_nsec >= 0 &&
         published.tv_nsec < 1000000000 &&
         jwt_sign_publication_valid(signing.last_issued(),
@@ -254,7 +254,7 @@ JwtRs256IssueStatus jwt_issue_for_request(void* connection,
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
     const u64 generation = auth_request_generation(connection);
-    const u64 now_ms = monotonic_us() / 1000;
+    const u64 now_ms = divide_const<1000>(monotonic_us());
     timespec realtime{};
     if (!generation || !now_ms || !current_scope->gateway->signing_gateway() ||
         clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
@@ -292,7 +292,7 @@ JwtRs256IssueStatus jwt_reissue_for_request(void* connection,
     if (!length) return JwtRs256IssueStatus::Invalid;
     *length = 0;
     const u64 generation = auth_request_generation(connection);
-    const u64 now_ms = monotonic_us() / 1000;
+    const u64 now_ms = divide_const<1000>(monotonic_us());
     timespec realtime{};
     if (!generation || !now_ms || !current_scope->gateway->signing_gateway() ||
         clock_gettime(CLOCK_REALTIME, &realtime) != 0 || realtime.tv_sec <= 0 ||
@@ -335,7 +335,7 @@ ForwardAuthReply forward_auth_for_request(void* connection,
                                                           credential,
                                                           method,
                                                           target,
-                                                          monotonic_us() / 1000,
+                                                          divide_const<1000>(monotonic_us()),
                                                           timeout_ms);
 }
 PasswordGatewayReply verify_password_for_request(void* connection,
@@ -359,7 +359,7 @@ HttpCallReply http_call_for_request(void* connection,
     HttpCallWorker::TimeoutMs timeout;
     if (!connection_id.try_set(conn.id) || !timeout.try_set(timeout_ms)) return {};
     auto reply = current_scope->gateway->http_calls.call(
-        connection_id, generation, endpoint, request, monotonic_us() / 1000, timeout);
+        connection_id, generation, endpoint, request, divide_const<1000>(monotonic_us()), timeout);
     if (reply.status == NetReply::kPending) current_scope->pending = true;
     return reply;
 }
@@ -630,7 +630,7 @@ NetReply net_call_for_request(void* connection,
                                                           endpoint,
                                                           bytes,
                                                           amount,
-                                                          monotonic_us() / 1000,
+                                                          divide_const<1000>(monotonic_us()),
                                                           timeout_ms,
                                                           conn->request_config.config_ptr());
     if (reply.status == NetReply::kPending)

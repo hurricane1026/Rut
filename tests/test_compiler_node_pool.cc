@@ -168,7 +168,7 @@ TEST(node_pool, address_index_distinguishes_pools_and_rejects_uncommitted_slots)
     NodePool<u64> left, right;
     for (::safecpp::range_int<0, 32770> i; i < 32769; ++i) {
         REQUIRE(left.push(i.to<unsigned>()));
-        if (i.to<unsigned>() % 3 == 0)
+        if (remainder_const<3u>(i.to<unsigned>()) == 0)
             REQUIRE(right.push(test::checked_test_sum(i.to<unsigned>(), 1)));
     }
     for (auto i = ::rut::checked_loop_start<UINT32_MAX + 1LL>(left.len); i > 0; --i) {

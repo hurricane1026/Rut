@@ -228,8 +228,9 @@ static int remaining_command_ms(std::int64_t deadline, int maximum = 30000) {
     const std::int64_t now = exact_read_monotonic_ns();
     std::int64_t remaining = 0;
     if (now <= 0 || deadline <= now || safecpp::sub_overflow(deadline, now, &remaining)) return 0;
-    std::int64_t milliseconds = remaining / kNanosecondsPerMillisecond;
-    if (remaining % kNanosecondsPerMillisecond != 0 && !safecpp::try_add_to(&milliseconds, 1))
+    std::int64_t milliseconds = ::safecpp::divide_const<kNanosecondsPerMillisecond>(remaining);
+    if (::safecpp::remainder_const<kNanosecondsPerMillisecond>(remaining) != 0 &&
+        !safecpp::try_add_to(&milliseconds, 1))
         return maximum;
     int timeout = 0;
     return safecpp::add_overflow(std::min<std::int64_t>(milliseconds, maximum), 0, &timeout)
@@ -1095,7 +1096,8 @@ static bool exact_read_send_receipt(int fd, const ExactReadSupervisorReceipt& re
         const pid_t traced = waitpid(worker, &trace_status, WNOHANG | __WALL);
         if (traced == worker) {
             if (WIFSTOPPED(trace_status)) {
-                const unsigned event = static_cast<unsigned>(trace_status) >> 16u;
+                const unsigned event = ::safecpp::shift_right_bits<16u>(
+                    ::rut::test::checked_test_integer<unsigned>(trace_status));
                 if (event == PTRACE_EVENT_EXEC) {
                     exec_observed = true;
                     if (ptrace(PTRACE_DETACH, worker, nullptr, nullptr) != 0)
@@ -1287,7 +1289,8 @@ static bool run_exact_read_command_until_impl(const std::vector<std::string>& ar
         return false;
     std::int64_t remaining_ns = 0;
     if (safecpp::sub_overflow(final_deadline_ns, now_ns, &remaining_ns)) return false;
-    const auto reserve_ms = std::clamp<std::int64_t>(remaining_ns / 2000000LL, 50, 200);
+    const auto reserve_ms =
+        std::clamp<std::int64_t>(::safecpp::divide_const<2000000LL>(remaining_ns), 50, 200);
     std::int64_t cleanup_reserve_ns = 0;
     std::int64_t begin_cleanup_ns = 0;
     if (safecpp::mul_overflow(reserve_ms, kNanosecondsPerMillisecond, &cleanup_reserve_ns) ||
@@ -1713,7 +1716,7 @@ static bool high_entropy_token(std::string& token) {
     static constexpr char hex[] = "0123456789abcdef";
     token.clear();
     for (unsigned char byte : bytes) {
-        token.push_back(hex[byte >> 4]);
+        token.push_back(hex[::safecpp::shift_right_bits<4>(byte)]);
         token.push_back(hex[byte & 15]);
     }
     return true;
@@ -2640,7 +2643,7 @@ static bool collect_ipv4_conflicts(const std::string& ip_path,
 static bool valid_gateway(const std::string& subnet, const std::string& gateway) {
     u32 low = 0, high = 0, value = 0;
     if (!parse_cidr(subnet, low, high) || !parse_ipv4(gateway, value)) return false;
-    const u32 first_octet = value >> 24;
+    const auto first_octet = ::safecpp::shift_right_bits<24>(value);
     return value > low && value < high && first_octet != 0 && first_octet != 127;
 }
 
@@ -2655,9 +2658,10 @@ static bool choose_address(const std::string& subnet,
              ::rut::checked_loop_start<UINT32_MAX + 1LL>(rut::test::checked_test_sum(low, 1u));
          candidate < high;
          ++candidate) {
-        if (candidate == gateway_value || ((candidate.to<unsigned>() >> 24) & 0xffu) == 127u ||
-            ((candidate.to<unsigned>() >> 24) & 0xffu) == 0u || candidate == low ||
-            candidate == high)
+        if (candidate == gateway_value ||
+            (::safecpp::shift_right_bits<24>(candidate.to<unsigned>()) & 0xffu) == 127u ||
+            (::safecpp::shift_right_bits<24>(candidate.to<unsigned>()) & 0xffu) == 0u ||
+            candidate == low || candidate == high)
             continue;
         in_addr value{htonl(candidate.to<unsigned>())};
         char printed[INET_ADDRSTRLEN]{};
@@ -7103,8 +7107,10 @@ static bool nginx_proc_endpoint(std::string_view text,
         u64 raw = 0u;
         if (!nginx_proc_exact_hex(text.substr(0u, address_width), address_width, raw)) return false;
         const u32 value = static_cast<u32>(raw);
-        ipv4 = ((value & 0x000000ffu) << 24u) | ((value & 0x0000ff00u) << 8u) |
-               ((value & 0x00ff0000u) >> 8u) | ((value & 0xff000000u) >> 24u);
+        ipv4 = ::safecpp::shift_left_bits<24u>(value & 0x000000ffu) |
+               ::safecpp::shift_left_bits<8u>(value & 0x0000ff00u) |
+               ::safecpp::shift_right_bits<8u>(value & 0x00ff0000u) |
+               ::safecpp::shift_right_bits<24u>(value & 0xff000000u);
         return true;
     }
     u64 half = 0u;
@@ -8225,8 +8231,9 @@ static bool valid_builder_topology(const HeldTopologySnapshot& snapshot, std::st
         !parse_ipv4(snapshot.positive_ip, positive) || !format_ipv4(positive, canonical_positive) ||
         canonical_positive != snapshot.positive_ip || !parse_ipv4(snapshot.guard_ip, guard) ||
         !format_ipv4(guard, canonical_guard) || canonical_guard != snapshot.guard_ip ||
-        positive == 0u || guard == 0u || positive == guard || (positive >> 24u) == 127u ||
-        (guard >> 24u) == 127u) {
+        positive == 0u || guard == 0u || positive == guard ||
+        ::safecpp::shift_right_bits<24u>(positive) == 127u ||
+        ::safecpp::shift_right_bits<24u>(guard) == 127u) {
         error = "builder topology request was not canonical, nonloopback, distinct and live";
         return false;
     }

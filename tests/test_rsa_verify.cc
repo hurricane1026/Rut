@@ -169,7 +169,7 @@ TEST(rsa_verify, key_widths_binary_empty_limits_and_strict_encoding) {
             for (u32 index : positions) {
                 // A leading 1 can exceed a non-byte-aligned modulus; that
                 // representative is already covered by the explicit s == n test.
-                if (index == 0 && width % 8 != 0) continue;
+                if (index == 0 && remainder_const<8>(width) != 0) continue;
                 em[index] ^= 1;
                 REQUIRE(RSA_private_encrypt(signature_len, em, signature, rsa, RSA_NO_PADDING) ==
                         static_cast<int>(signature_len));

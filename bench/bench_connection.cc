@@ -140,14 +140,14 @@ int main() {
     out_u64(alloc_count);
     out(" connections\n");
     out("  RSS before: ");
-    out_u64_comma(rss_before / 1024);
+    out_u64_comma(divide_const<1024>(rss_before));
     out(" KB\n");
     out("  RSS after:  ");
-    out_u64_comma(rss_after / 1024);
+    out_u64_comma(divide_const<1024>(rss_after));
     out(" KB\n");
     out("  RSS delta:  ");
     if (decreased) out("-");
-    out_u64_comma(rss_delta / 1024);
+    out_u64_comma(divide_const<1024>(rss_delta));
     out(" KB\n");
     out("  Per-conn:   ");
     u64 per_conn = 0;

@@ -509,24 +509,24 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
                   "children count must stay within per-node cap");
     static char fill_paths[kFillRoutes][12] = {};
     for (::safecpp::range_int<0, __int128_t{kFillRoutes} + 1> i; i < kFillRoutes; ++i) {
-        const unsigned p = i.to<unsigned>() / kChildren;
-        const unsigned c = i.to<unsigned>() % kChildren;
+        const unsigned p = divide_const<kChildren>(i.to<unsigned>());
+        const unsigned c = remainder_const<kChildren>(i.to<unsigned>());
         u32 n = 0;
         test::append_test_byte(fill_paths[i.index()], n) = '/';
         test::append_test_byte(fill_paths[i.index()], n) = 'p';
         test::append_test_byte(fill_paths[i.index()], n) =
-            test::checked_test_sum<char>('0', p / 10);
+            test::checked_test_sum<char>('0', divide_const<10u>(p));
         test::append_test_byte(fill_paths[i.index()], n) =
-            test::checked_test_sum<char>('0', p % 10);
+            test::checked_test_sum<char>('0', remainder_const<10u>(p));
         test::append_test_byte(fill_paths[i.index()], n) = '/';
         test::append_test_byte(fill_paths[i.index()], n) = 'c';
         if (c >= 100)
             test::append_test_byte(fill_paths[i.index()], n) =
-                test::checked_test_sum<char>('0', c / 100);
+                test::checked_test_sum<char>('0', divide_const<100u>(c));
         test::append_test_byte(fill_paths[i.index()], n) =
-            test::checked_test_sum<char>('0', (c / 10) % 10);
+            test::checked_test_sum<char>('0', remainder_const<10u>(divide_const<10u>(c)));
         test::append_test_byte(fill_paths[i.index()], n) =
-            test::checked_test_sum<char>('0', c % 10);
+            test::checked_test_sum<char>('0', remainder_const<10u>(c));
         REQUIRE(t.insert(
             Str{fill_paths[i.index()], n}, 0, test::checked_test_integer<u16>(i.to<unsigned>())));
     }
@@ -540,8 +540,8 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
     while (t.node_count() <= RouteTrie::kMaxNodes - kDeepSegs) {
         topup_paths[topup][0] = '/';
         topup_paths[topup][1] = 't';
-        topup_paths[topup][2] = test::checked_test_sum<char>('0', topup / 10);
-        topup_paths[topup][3] = test::checked_test_sum<char>('0', topup % 10);
+        topup_paths[topup][2] = test::checked_test_sum<char>('0', divide_const<10u>(topup));
+        topup_paths[topup][3] = test::checked_test_sum<char>('0', remainder_const<10u>(topup));
         REQUIRE(t.insert(Str{topup_paths[topup], 4}, 0, 0));
         test::add_test_count(topup);
         REQUIRE(topup < 128);  // guard against infinite loop
@@ -560,7 +560,7 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
         test::append_test_byte(deep_path, dpi) = '/';
         test::append_test_byte(deep_path, dpi) = 'z';
         test::append_test_byte(deep_path, dpi) =
-            test::checked_test_sum<char>('a', i.to<unsigned>() % 26);
+            test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
     }
     CHECK(!t.insert(Str{deep_path, dpi}, 0, 999));
     CHECK_EQ(t.node_count(), before);
@@ -602,9 +602,12 @@ TEST(route_trie, insert_atomic_on_child_cap_overflow) {
     char paths[kN][8] = {};
     for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
         paths[i.index()][0] = '/';
-        paths[i.index()][1] = test::checked_test_sum<char>('0', (i.to<unsigned>() / 100) % 10);
-        paths[i.index()][2] = test::checked_test_sum<char>('0', (i.to<unsigned>() / 10) % 10);
-        paths[i.index()][3] = test::checked_test_sum<char>('0', i.to<unsigned>() % 10);
+        paths[i.index()][1] = test::checked_test_sum<char>(
+            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>())));
+        paths[i.index()][2] = test::checked_test_sum<char>(
+            '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>())));
+        paths[i.index()][3] =
+            test::checked_test_sum<char>('0', remainder_const<10u>(i.to<unsigned>()));
         REQUIRE(t.insert(
             Str{paths[i.index()], 4}, 0, test::checked_test_integer<u16>(i.to<unsigned>())));
     }
@@ -616,7 +619,8 @@ TEST(route_trie, insert_atomic_on_child_cap_overflow) {
     for (::safecpp::range_int<0, 101> i; i < 100; ++i) {
         overflow_paths[i.index()][0] = '/';
         overflow_paths[i.index()][1] = 'z';
-        overflow_paths[i.index()][2] = test::checked_test_sum<char>('a', (i.to<unsigned>() % 26));
+        overflow_paths[i.index()][2] =
+            test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
         CHECK(!t.insert(Str{overflow_paths[i.index()], 3}, 0, 0));
     }
     CHECK_EQ(t.node_count(), saturated_count);
@@ -724,9 +728,12 @@ TEST(route_trie, compact_parameter_count_at_capacity) {
         paths[i.index()][0] = '/';
         paths[i.index()][1] = ':';
         paths[i.index()][2] = 'p';
-        paths[i.index()][3] = test::checked_test_sum<char>('0', i.to<unsigned>() / 100);
-        paths[i.index()][4] = test::checked_test_sum<char>('0', (i.to<unsigned>() / 10) % 10);
-        paths[i.index()][5] = test::checked_test_sum<char>('0', i.to<unsigned>() % 10);
+        paths[i.index()][3] =
+            test::checked_test_sum<char>('0', divide_const<100u>(i.to<unsigned>()));
+        paths[i.index()][4] = test::checked_test_sum<char>(
+            '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>())));
+        paths[i.index()][5] =
+            test::checked_test_sum<char>('0', remainder_const<10u>(i.to<unsigned>()));
         bool inserted = t.insert(Str{paths[i.index()], 6},
                                  kRouteMethodGet,
                                  test::checked_test_integer<u16>(i.to<unsigned>()));

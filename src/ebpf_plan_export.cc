@@ -55,7 +55,8 @@ struct Writer {
                 text("\\");
                 bytes(data + i.value(), 1);
             } else if (kByte < 32) {
-                const char kEscaped[] = {'\\', 'u', '0', '0', kHex[kByte >> 4u], kHex[kByte & 15u]};
+                const char kEscaped[] = {
+                    '\\', 'u', '0', '0', kHex[shift_right_bits<4u>(kByte)], kHex[kByte & 15u]};
                 bytes(kEscaped, sizeof(kEscaped));
             } else
                 bytes(data + i.value(), 1);

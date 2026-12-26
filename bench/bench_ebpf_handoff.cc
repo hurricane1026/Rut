@@ -123,7 +123,8 @@ struct ThreadMeasurement {
 };
 u8 payload(u32 offset) {
     return bounded_remainder<251>(
-               (ModularBits{offset} * ModularBits{131u} + ModularBits{offset / 4096u}).bits())
+               (ModularBits{offset} * ModularBits{131u} + ModularBits{divide_const<4096u>(offset)})
+                   .bits())
         .to<u8>();
 }
 struct Writer {

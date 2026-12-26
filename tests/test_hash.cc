@@ -1,4 +1,5 @@
 #include "../src/runtime/password_internal.h"
+#include "rut/common/modular_int.h"
 #include "rut/runtime/consistent_hash.h"
 #include "rut/runtime/hash.h"
 #include "rut/runtime/password.h"
@@ -846,10 +847,11 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
     spec.hash_status = 1;
     constexpr Str seed = lit_str("0123456789abcdef0123456789abcdef");
     for (::safecpp::range_int<0, 100001> k; k < 100000; ++k) {
-        const u8 key[] = {::safecpp::bounded_remainder<256>(k.to_u64() >> 24).to<u8>(),
-                          ::safecpp::bounded_remainder<256>(k.to_u64() >> 16).to<u8>(),
-                          ::safecpp::bounded_remainder<256>(k.to_u64() >> 8).to<u8>(),
-                          ::safecpp::bounded_remainder<256>(k.to_u64()).to<u8>()};
+        const u8 key[] = {
+            ::safecpp::bounded_remainder<256>(shift_right_bits<24u>(k.to_u64())).to<u8>(),
+            ::safecpp::bounded_remainder<256>(shift_right_bits<16u>(k.to_u64())).to<u8>(),
+            ::safecpp::bounded_remainder<256>(shift_right_bits<8u>(k.to_u64())).to<u8>(),
+            ::safecpp::bounded_remainder<256>(k.to_u64()).to<u8>()};
         REQUIRE(consistent_hash_digest(
             {reinterpret_cast<const char*>(key), 4}, 1, seed, spec.hash_digest));
         const u32 old = select_consistent_hash(spec, addresses, weights, 2, 3);

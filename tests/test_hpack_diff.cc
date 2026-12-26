@@ -229,12 +229,12 @@ TEST(hpack_diff, fuzz_both_directions) {
     KV kvs[8];
 
     for ([[maybe_unused]] const auto iter : ::safecpp::checked_index_range<500>::constant<500>()) {
-        const auto nh = test::checked_test_sum(1u, rnd() % 6);
+        const auto nh = test::checked_test_sum(1u, remainder_const<6>(rnd()));
         u32 sp = 0;
         bool fit = true;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
-            const auto nl = test::checked_test_sum(1u, rnd() % 16);
-            const auto vl = test::checked_test_sum(1u, rnd() % 48);
+            const auto nl = test::checked_test_sum(1u, remainder_const<16>(rnd()));
+            const auto vl = test::checked_test_sum(1u, remainder_const<48>(rnd()));
             auto end = sp;
             if (!try_add_to(&end, nl) || !try_add_to(&end, vl) || !try_add_to(&end, 2u) ||
                 end > sizeof(src)) {
@@ -243,13 +243,15 @@ TEST(hpack_diff, fuzz_both_directions) {
             }
             char* nm = src + sp;
             for (::safecpp::range_int<0> j; j < nl; ++j)
-                test::append_test_byte(src, sp) = test::checked_test_sum<char>('a', rnd() % 26u);
+                test::append_test_byte(src, sp) =
+                    test::checked_test_sum<char>('a', remainder_const<26u>(rnd()));
             test::append_test_byte(src, sp) = '\0';
             char* vl_p = src + sp;
             // Printable values (nghttp2 validates header field values somewhat;
             // keep them clean so the differential is about HPACK, not validation).
             for (::safecpp::range_int<0> j; j < vl; ++j)
-                test::append_test_byte(src, sp) = test::checked_test_sum<char>(0x20, rnd() % 0x5eu);
+                test::append_test_byte(src, sp) =
+                    test::checked_test_sum<char>(0x20, remainder_const<0x5eu>(rnd()));
             test::append_test_byte(src, sp) = '\0';
             kvs[i.index()].name = nm;
             kvs[i.index()].value = vl_p;

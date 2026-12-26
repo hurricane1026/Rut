@@ -52,7 +52,8 @@ WaitResult wait_for(int fd, short events, std::int64_t deadline) {
         std::int64_t left = 0;
         int ms = 30000;
         if (!sub_overflow(deadline, now, &left) && left <= 30'000'000'000LL) {
-            if (!try_add_to(&left, 999999) || add_overflow(left / 1000000, 0, &ms))
+            if (!try_add_to(&left, 999999) ||
+                add_overflow(::safecpp::divide_const<1000000>(left), 0, &ms))
                 return {-1, EOVERFLOW};
         }
         pollfd p{fd, events, 0};

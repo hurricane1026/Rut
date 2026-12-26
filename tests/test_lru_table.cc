@@ -160,7 +160,7 @@ TEST(lru_table, churn_matches_reference) {
         const char key = index.to<char>();
         auto& record = index.at(records);
         const i64 now = step.value();
-        const auto action = bounded_remainder<5>(bits >> 8u);
+        const auto action = bounded_remainder<5>(shift_right_bits<8u>(bits));
         if (action < 3) {
             if (!record.present && count == 7) {
                 Record* oldest = nullptr;
@@ -175,7 +175,7 @@ TEST(lru_table, churn_matches_reference) {
                 REQUIRE(oldest != nullptr);
                 (expired ? expired : oldest)->present = false;
             }
-            const char value = bounded_remainder<128>(bits >> 16u).to<char>();
+            const char value = bounded_remainder<128>(shift_right_bits<16u>(bits)).to<char>();
             REQUIRE(t.set(&key, 1, &value, 1, now));
             record = {true, now, (step + range_constant<23>()).value(), value};
         } else {

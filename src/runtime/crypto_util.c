@@ -39,7 +39,7 @@ rut_crypto_flag_v1 rut_crypto_digest_hex_v1(rut_crypto_digest_id_v1 algorithm,
                 static const uint8_t hex[] = "0123456789abcdef";
                 const int64_t digest_length = digest_len;
                 for (int64_t i = 0; i < digest_length; rut_advance_i64(&i)) {
-                    *output++ = hex[digest[i] >> 4];
+                    *output++ = hex[SAFECPP_SHR_CONST(digest[i], 4u)];
                     *output++ = hex[digest[i] & 15];
                 }
                 OPENSSL_cleanse(digest, sizeof(digest));
@@ -124,7 +124,8 @@ rut_crypto_flag_v1 rut_crypto_base64_encode_v1(const uint8_t* input,
     const int input_len = raw_input_len;
     if (input_len < 0 || input_len > 1024 * 1024) return 0;
     int padded, needed;
-    if (SAFECPP_ADD_OVERFLOW(input_len, 2, &padded) || SAFECPP_MUL_OVERFLOW(padded / 3, 4, &needed))
+    if (SAFECPP_ADD_OVERFLOW(input_len, 2, &padded) ||
+        SAFECPP_MUL_OVERFLOW(SAFECPP_DIV_CONST(padded, 3), 4, &needed))
         return 0;
     rut_crypto_size_v1 expected_len = 0;
     __builtin_memcpy(&expected_len, &needed, sizeof(expected_len));

@@ -1184,8 +1184,10 @@ TEST(jwt_rs256, revocation_configuration_rejects_malformed_duplicate_and_oversiz
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
             if (i.to<unsigned>()) writer.put(',');
             writer.put('"');
-            writer.put(test::checked_test_sum<char>('A', i.to<unsigned>() / 26));
-            writer.put(::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26));
+            writer.put(
+                test::checked_test_sum<char>('A', ::safecpp::divide_const<26u>(i.to<unsigned>())));
+            writer.put(::rut::test::checked_test_sum<char>(
+                'a', ::safecpp::remainder_const<26u>(i.to<unsigned>())));
             writer.put('"');
         }
         writer.put(']');

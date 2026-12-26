@@ -282,9 +282,9 @@ private:
         uintptr_t offset;
         if (sub_overflow(
                 reinterpret_cast<uintptr_t>(obj), reinterpret_cast<uintptr_t>(objects), &offset) ||
-            offset >= objects_size || offset % sizeof(T) != 0)
+            offset >= objects_size || remainder_const<sizeof(T)>(offset) != 0)
             return false;
-        return out_slot->try_set(offset / sizeof(T));
+        return out_slot->try_set(divide_const<sizeof(T)>(offset));
     }
 
     void quarantine_slot() {

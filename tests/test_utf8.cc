@@ -1,4 +1,5 @@
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/common/utf8.h"
 #include "test.h"
@@ -72,23 +73,24 @@ TEST(utf8, every_multibyte_payload) {
     // patterns. RFC 3629 defines which payloads are legal for each width.
     // https://www.rfc-editor.org/rfc/rfc3629#section-4
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x800; ++cp) {
-        const u8 kBytes[] = {::rut::test::checked_test_integer<u8>(0xC0 | (cp.to<unsigned>() >> 6)),
-                             continuation(cp.to<unsigned>())};
+        const u8 kBytes[] = {
+            ::rut::test::checked_test_integer<u8>(0xC0 | shift_right_bits<6>(cp.to<unsigned>())),
+            continuation(cp.to<unsigned>())};
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x80);
     }
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x10000; ++cp) {
         const u8 kBytes[] = {
-            ::rut::test::checked_test_integer<u8>(0xE0 | (cp.to<unsigned>() >> 12)),
-            continuation(cp.to<unsigned>() >> 6),
+            ::rut::test::checked_test_integer<u8>(0xE0 | shift_right_bits<12>(cp.to<unsigned>())),
+            continuation(shift_right_bits<6>(cp.to<unsigned>())),
             continuation(cp.to<unsigned>())};
         const bool kSurrogate = cp >= 0xD800 && cp <= 0xDFFF;
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x800 && !kSurrogate);
     }
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> cp; cp < 0x200000; ++cp) {
         const u8 kBytes[] = {
-            ::rut::test::checked_test_integer<u8>(0xF0 | (cp.to<unsigned>() >> 18)),
-            continuation(cp.to<unsigned>() >> 12),
-            continuation(cp.to<unsigned>() >> 6),
+            ::rut::test::checked_test_integer<u8>(0xF0 | shift_right_bits<18>(cp.to<unsigned>())),
+            continuation(shift_right_bits<12>(cp.to<unsigned>())),
+            continuation(shift_right_bits<6>(cp.to<unsigned>())),
             continuation(cp.to<unsigned>())};
         REQUIRE_EQ(utf8_valid(kBytes, sizeof(kBytes)), cp >= 0x10000 && cp <= 0x10FFFF);
     }

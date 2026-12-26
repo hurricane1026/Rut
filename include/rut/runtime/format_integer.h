@@ -70,11 +70,11 @@ inline constexpr i64 kWideFormatIntegerBufferSize = 40;
     // magnitude is at most 170, and each lower chunk fits in 18 digits.
     constexpr i64 kChunkDigits = 18;
     constexpr i64 kChunkBase = 1'000'000'000'000'000'000;
-    const __uint128_t upper = magnitude / kChunkBase;
+    const __uint128_t upper = divide_const<kChunkBase>(magnitude);
     u64 low_value, middle_value, high_value;
-    if (add_overflow(magnitude % kChunkBase, __uint128_t{0}, &low_value) ||
-        add_overflow(upper % kChunkBase, __uint128_t{0}, &middle_value) ||
-        add_overflow(upper / kChunkBase, __uint128_t{0}, &high_value))
+    if (add_overflow(remainder_const<kChunkBase>(magnitude), __uint128_t{0}, &low_value) ||
+        add_overflow(remainder_const<kChunkBase>(upper), __uint128_t{0}, &middle_value) ||
+        add_overflow(divide_const<kChunkBase>(upper), __uint128_t{0}, &high_value))
         return {};
     range_int<0, kChunkBase> low, middle;
     range_int<0, 171> high;

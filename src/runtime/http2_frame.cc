@@ -28,22 +28,22 @@ void write_u24(u8* p, i64 input) {
     range_int<0, 1ULL << 24u> value;
     if (!value.try_set(input)) return;
     const auto v = value.to_u64();
-    p[0] = bounded_remainder<256>(v >> 16u).to<u8>();
-    p[1] = bounded_remainder<256>(v >> 8u).to<u8>();
+    p[0] = bounded_remainder<256>(shift_right_bits<16u>(v)).to<u8>();
+    p[1] = bounded_remainder<256>(shift_right_bits<8u>(v)).to<u8>();
     p[2] = bounded_remainder<256>(v).to<u8>();
 }
 void write_u32(u8* p, i64 input) {
     range_int<0, UINT32_MAX + 1LL> value;
     if (!value.try_set(input)) return;
     const auto v = value.to_u64();
-    p[0] = bounded_remainder<256>(v >> 24u).to<u8>();
-    p[1] = bounded_remainder<256>(v >> 16u).to<u8>();
-    p[2] = bounded_remainder<256>(v >> 8u).to<u8>();
+    p[0] = bounded_remainder<256>(shift_right_bits<24u>(v)).to<u8>();
+    p[1] = bounded_remainder<256>(shift_right_bits<16u>(v)).to<u8>();
+    p[2] = bounded_remainder<256>(shift_right_bits<8u>(v)).to<u8>();
     p[3] = bounded_remainder<256>(v).to<u8>();
 }
 void write_u16(u8* p, u16 v) {
     const u64 wide = v;
-    p[0] = bounded_remainder<256>(wide >> 8u).to<u8>();
+    p[0] = bounded_remainder<256>(shift_right_bits<8u>(wide)).to<u8>();
     p[1] = bounded_remainder<256>(wide).to<u8>();
 }
 
@@ -98,7 +98,8 @@ const u8 kClientPreface[kClientPrefaceLen] = {0x50, 0x52, 0x49, 0x20, 0x2a, 0x20
 
 [[nodiscard]] Http2Error parse_settings(const u8* payload, i64 len, Http2Settings* s) {
     range_int<0, range_constant<kMaxAllowedFrameSize>().value() + 1> payload_len;
-    if (!payload_len.try_set(len) || len % 6 != 0) return Http2Error::FrameSizeError;
+    if (!payload_len.try_set(len) || remainder_const<6>(len) != 0)
+        return Http2Error::FrameSizeError;
     for (::safecpp::range_int<0> i; i < payload_len.divided_by<6>().value(); ++i) {
         const u16 kId = read_u16(payload);
         const auto kVal = read_u32(payload + 2);

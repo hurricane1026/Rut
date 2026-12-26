@@ -1,5 +1,6 @@
 #include "fixture_exact_tcp_reservation_lease.h"
 
+#include "safecpp/modular_int.h"
 #include "safecpp/range_int.h"
 #include <algorithm>
 #include <array>
@@ -130,7 +131,7 @@ bool set_zero_option(int descriptor, int option, int& error_number) {
 }  // namespace
 
 bool eligible_ipv4(std::uint32_t address, unsigned interface_flags) {
-    const std::uint32_t first_octet = address >> 24u;
+    const auto first_octet = ::safecpp::shift_right_bits<24u>(address);
     return (interface_flags & IFF_UP) != 0u && (interface_flags & IFF_LOOPBACK) == 0u &&
            address != INADDR_ANY && address != INADDR_BROADCAST && first_octet != 127u &&
            !(first_octet >= 224u && first_octet <= 239u);

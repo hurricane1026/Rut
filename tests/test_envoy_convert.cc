@@ -56,7 +56,7 @@ FrontendResult<envoy::RutSource>* lower_result_slot() {
     static FrontendResult<envoy::RutSource> slots[kLowerResultSlots];
     static u32 next = 0;
     FrontendResult<envoy::RutSource>* slot = &slots[next];
-    next = (test::checked_test_sum(next, 1u)) % kLowerResultSlots;
+    next = ::safecpp::remainder_const<kLowerResultSlots>(test::checked_test_sum(next, 1u));
     return slot;
 }
 
@@ -1215,7 +1215,7 @@ TracedRun run_converter_with_rewrites(const char* executable,
             if (stop_signal != (SIGTRAP | 0x80)) {
                 // A ptrace event stop (e.g. a re-exec) carries no signal to
                 // deliver; a genuine signal-delivery stop is passed through.
-                if ((status >> 16) == 0) deliver = stop_signal;
+                if (status >= 0 && status <= 0xffff) deliver = stop_signal;
                 continue;
             }
             __ptrace_syscall_info info{};

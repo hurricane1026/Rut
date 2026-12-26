@@ -80,7 +80,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const bool prepend_preface = (mode & 1u) != 0u;
     const bool client_mode = (mode & 2u) != 0u;
     const auto chunk_step =
-        range_constant<1>() + bounded_remainder<32>(range_int{mode}.to_u64() >> 2u);
+        range_constant<1>() + bounded_remainder<32>(shift_right_bits<2u>(range_int{mode}.to_u64()));
 
     FuzzByteBuf wire;
     if (!client_mode && prepend_preface) {

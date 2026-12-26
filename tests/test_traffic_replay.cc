@@ -1342,8 +1342,10 @@ TEST(replay_gap, format_static_response_wire_format) {
         // Verify status line contains the code.
         CHECK_GE(len, 12u);
         if (len >= 12u) {
-            const auto hundreds = range_constant<'0'>() + bounded_remainder<10>(tc.code / 100u);
-            const auto tens = range_constant<'0'>() + bounded_remainder<10>(tc.code / 10u);
+            const auto hundreds =
+                range_constant<'0'>() + bounded_remainder<10>(divide_const<100u>(tc.code));
+            const auto tens =
+                range_constant<'0'>() + bounded_remainder<10>(divide_const<10u>(tc.code));
             const auto ones = range_constant<'0'>() + bounded_remainder<10>(tc.code);
             CHECK_EQ(data[9], hundreds.value());
             CHECK_EQ(data[10], tens.value());
@@ -1537,7 +1539,8 @@ TEST(replay_gap, upstream_name_truncation_boundary) {
     RouteConfig cfg;
     char long_name[32];
     for (::safecpp::range_int<0, 24> i; i < 23; ++i)
-        long_name[i.index()] = ::rut::test::checked_test_sum<char>('a', i.to<unsigned>() % 26);
+        long_name[i.index()] =
+            ::rut::test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
     long_name[23] = '\0';
 
     auto up = cfg.add_upstream(long_name, 0x7F000001, 9999);

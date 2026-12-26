@@ -260,16 +260,16 @@ struct Writer {
         if (cp < 0x80)
             put_byte(bounded_remainder<128>(cp).to<u8>());
         else if (cp < 0x800) {
-            put_byte(bounded_remainder<256>(0xc0u | (cp >> 6u)).to<u8>());
+            put_byte(bounded_remainder<256>(0xc0u | shift_right_bits<6>(cp)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else if (cp < 0x10000) {
-            put_byte(bounded_remainder<256>(0xe0u | (cp >> 12u)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6u) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0xe0u | shift_right_bits<12>(cp)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (shift_right_bits<6>(cp) & 63u)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         } else {
-            put_byte(bounded_remainder<256>(0xf0u | (cp >> 18u)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 12u) & 63u)).to<u8>());
-            put_byte(bounded_remainder<256>(0x80u | ((cp >> 6u) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0xf0u | shift_right_bits<18>(cp)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (shift_right_bits<12>(cp) & 63u)).to<u8>());
+            put_byte(bounded_remainder<256>(0x80u | (shift_right_bits<6>(cp) & 63u)).to<u8>());
             put_byte(bounded_remainder<256>(0x80u | (cp & 63u)).to<u8>());
         }
     }
@@ -465,7 +465,7 @@ inline bool quote(Str s, Writer& out) {
         } else if (cp < 32) {
             constexpr char digits[] = "0123456789abcdef";
             out.text(lit_str("\\u00"));
-            out.put(digits[cp >> 4u]);
+            out.put(digits[shift_right_bits<4>(cp)]);
             out.put(digits[cp & 15u]);
         } else
             out.utf8(cp);

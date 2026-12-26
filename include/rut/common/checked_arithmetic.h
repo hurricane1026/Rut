@@ -5,8 +5,10 @@
 namespace rut {
 
 using ::safecpp::add_overflow;
+using ::safecpp::divide_const;
 using ::safecpp::ModularBits;
 using ::safecpp::mul_overflow;
+using ::safecpp::remainder_const;
 using ::safecpp::sub_overflow;
 using ::safecpp::TelemetryCounter;
 using ::safecpp::try_add_to;

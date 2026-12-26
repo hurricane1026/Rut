@@ -844,7 +844,7 @@ inline bool verify_valid_block_target(const Function& fn, BlockId target) {
 inline u8 verify_yield_timer_kind(const Instruction& inst) {
     const u64 packed = verify_unsigned_bits(inst.imm.i64_val);
     range_int<0, 256> kind_byte;
-    if (!kind_byte.try_set((packed >> 48u) & 0xffu)) return 0;
+    if (!kind_byte.try_set(shift_right_bits<48>(packed) & 0xffu)) return 0;
     u8 kind = kind_byte.to<u8>();
     if (kind == 0) kind = std::to_underlying(jit::YieldKind::Timer);
     return kind;
@@ -853,7 +853,7 @@ inline u8 verify_yield_timer_kind(const Instruction& inst) {
 inline u16 verify_yield_timer_next_state(const Instruction& inst) {
     const u64 packed = verify_unsigned_bits(inst.imm.i64_val);
     range_int<0, 65536> state;
-    if (!state.try_set((packed >> 32u) & 0xffffu)) return 0;
+    if (!state.try_set(shift_right_bits<32>(packed) & 0xffffu)) return 0;
     return state.to<u16>();
 }
 

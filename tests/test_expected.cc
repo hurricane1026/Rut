@@ -1,4 +1,5 @@
 #include "core/expected.h"
+#include "rut/common/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
 #include "test.h"
 
@@ -508,7 +509,7 @@ TEST(size, alignment) {
     CHECK(r.has_value());
     CHECK_EQ(r.value().v, 42);
     auto addr = reinterpret_cast<uintptr_t>(&r.value().v);
-    CHECK_EQ(addr % 64, 0u);
+    CHECK_EQ(::safecpp::remainder_const<64>(addr), 0u);
 }
 
 // ── 14. make_unexpected ─────────────────────────────────────────────

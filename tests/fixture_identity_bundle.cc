@@ -578,7 +578,8 @@ static void close_rights_in_message(const struct msghdr& message) {
             bytes > (kBundleFdCount + 1) * sizeof(int))
             continue;
         const int* values = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (const int* end = values + bytes / sizeof(int); values != end; ++values)
+        for (const int* end = values + ::safecpp::divide_const<sizeof(int)>(bytes); values != end;
+             ++values)
             if (*values >= 0) close(*values);
     }
 }

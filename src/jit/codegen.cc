@@ -1265,7 +1265,7 @@ struct Ctx {
         // Pack: action=ReturnStatus, status_code=code, rest=0
         u64 packed = 0;
         packed |= std::to_underlying(HandlerAction::ReturnStatus);  // action
-        packed |= range_int{code}.to_u64() << 8u;                   // status_code
+        packed |= shift_left_bits<8u>(range_int{code}.to_u64());    // status_code
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1284,8 +1284,8 @@ struct Ctx {
 
     LLVMValueRef make_result_forward(u16 upstream) {
         u64 packed = 0;
-        packed |= std::to_underlying(HandlerAction::Forward);  // action
-        packed |= range_int{upstream}.to_u64() << 24u;         // upstream_id
+        packed |= std::to_underlying(HandlerAction::Forward);          // action
+        packed |= shift_left_bits<24u>(range_int{upstream}.to_u64());  // upstream_id
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -1301,10 +1301,10 @@ struct Ctx {
     // where ms can exceed u16. See HandlerResult::make_yield_payload.
     LLVMValueRef make_result_yield(u16 next_state, u8 yield_kind, u32 payload) {
         u64 packed = 0;
-        packed |= std::to_underlying(HandlerAction::Yield);  // action
-        packed |= range_int{payload}.to_u64() << 8u;         // status + upstream slots
-        packed |= range_int{next_state}.to_u64() << 40u;     // next_state
-        packed |= range_int{yield_kind}.to_u64() << 56u;     // yield_kind
+        packed |= std::to_underlying(HandlerAction::Yield);              // action
+        packed |= shift_left_bits<8u>(range_int{payload}.to_u64());      // status + upstream slots
+        packed |= shift_left_bits<40u>(range_int{next_state}.to_u64());  // next_state
+        packed |= shift_left_bits<56u>(range_int{yield_kind}.to_u64());  // yield_kind
         return LLVMConstInt(i64_ty, packed, 0);
     }
 
@@ -6098,8 +6098,12 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             } else {
                 const i64 packed = inst.imm.i64_val;
                 const auto status_u = bounded_remainder<0x10000u>(unsigned_bits(packed)).to_u64();
-                body_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 16u).to<u16>();
-                headers_idx_imm = bounded_remainder<65536>(unsigned_bits(packed) >> 32u).to<u16>();
+                body_idx_imm =
+                    bounded_remainder<65536>(shift_right_bits<16u>(unsigned_bits(packed)))
+                        .to<u16>();
+                headers_idx_imm =
+                    bounded_remainder<65536>(shift_right_bits<32u>(unsigned_bits(packed)))
+                        .to<u16>();
                 status = LLVMConstInt(c.i32_ty, status_u, 0);
             }
             LLVMValueRef action =
@@ -6109,13 +6113,13 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
                 LLVMBuildShl(c.builder, status_ext, LLVMConstInt(c.i64_ty, 8, 0), "st.shl");
             LLVMValueRef result = LLVMBuildOr(c.builder, action, status_shifted, "result.st");
             if (body_idx_imm != 0) {
-                LLVMValueRef body_slot =
-                    LLVMConstInt(c.i64_ty, range_int{body_idx_imm}.to_u64() << 24u, 0);
+                LLVMValueRef body_slot = LLVMConstInt(
+                    c.i64_ty, shift_left_bits<24u>(range_int{body_idx_imm}.to_u64()), 0);
                 result = LLVMBuildOr(c.builder, result, body_slot, "result.body");
             }
             if (headers_idx_imm != 0) {
-                LLVMValueRef headers_slot =
-                    LLVMConstInt(c.i64_ty, range_int{headers_idx_imm}.to_u64() << 40u, 0);
+                LLVMValueRef headers_slot = LLVMConstInt(
+                    c.i64_ty, shift_left_bits<40u>(range_int{headers_idx_imm}.to_u64()), 0);
                 result = LLVMBuildOr(c.builder, result, headers_slot, "result.headers");
             }
             c.emit_parse_unprime();
@@ -6130,7 +6134,8 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             range_int<0, 65536> policy;
             if (!policy.try_set(raw_id)) policy = range_constant<0>();
             const auto policy_id = policy.to_u64();
-            const u64 packed = std::to_underlying(HandlerAction::Redirect) | (policy_id << 24u);
+            const u64 packed =
+                std::to_underlying(HandlerAction::Redirect) | shift_left_bits<24u>(policy_id);
             c.emit_parse_unprime();
             LLVMBuildRet(c.builder, LLVMConstInt(c.i64_ty, packed, 0));
             break;
@@ -6305,8 +6310,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         case rir::Opcode::YieldTimer: {
             const u64 packed = unsigned_bits(inst.imm.i64_val);
             const auto payload = bounded_remainder<(u64{1} << 32u)>(packed).to<unsigned>();
-            const auto next_state = bounded_remainder<0x10000u>(packed >> 32u).to<u16>();
-            u8 yield_kind = bounded_remainder<0x100u>(packed >> 48u).to<u8>();
+            const auto next_state =
+                bounded_remainder<0x10000u>(shift_right_bits<32u>(packed)).to<u16>();
+            u8 yield_kind = bounded_remainder<0x100u>(shift_right_bits<48u>(packed)).to<u8>();
             if (yield_kind == 0) yield_kind = std::to_underlying(YieldKind::Timer);
             if (c.cur_fn->uses_event_frame) {
                 auto pc =
@@ -6326,8 +6332,9 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             }
             const u64 packed = checked_packed.to_u64();
             const u64 timer_ms = packed & 0xffffffu;
-            const u64 timer_arm = (packed >> 24u) & 0xffu;
-            const u16 next_state = bounded_remainder<0x10000u>(packed >> 32u).to<u16>();
+            const u64 timer_arm = shift_right_bits<24u>(packed) & 0xffu;
+            const u16 next_state =
+                bounded_remainder<0x10000u>(shift_right_bits<32u>(packed)).to<u16>();
             if (!c.call_frame || !c.call_dispatch || !c.cur_fn->has_explicit_resume_blocks ||
                 next_state == 0 || next_state > c.cur_fn->yield_count ||
                 next_state >= rir::Function::kMaxResumeBlocks ||

@@ -45,8 +45,8 @@ static bool slice_is_in_use(const SlicePool& pool, const u8* ptr) {
         ::rut::test::checked_test_difference<unsigned long>(address, base) >= bytes)
         return false;
     const u64 offset = ::rut::test::checked_test_difference<unsigned long>(address, base);
-    if (offset % SlicePool::kSliceSize != 0) return false;
-    return pool.in_use_map[offset / SlicePool::kSliceSize] != 0;
+    if (remainder_const<SlicePool::kSliceSize>(offset) != 0) return false;
+    return pool.in_use_map[divide_const<SlicePool::kSliceSize>(offset)] != 0;
 }
 
 static Str cstr(const char* value) {
@@ -238,7 +238,8 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     constexpr u32 kBodySize = 9 * 1024;
     u8 source[kBodySize];
     for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
-        source[i.index()] = ::rut::test::checked_test_integer<u8>(i.to<unsigned>() % 251);
+        source[i.index()] =
+            ::rut::test::checked_test_integer<u8>(remainder_const<251u>(i.to<unsigned>()));
     u8 response[4096]{};
     H2Dispatch<SmallLoop> dispatch{loop.get(), conn, response, sizeof(response), 0, false};
     REQUIRE(h2_stage_owned_response(dispatch,
@@ -268,8 +269,9 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
         const u32 written = h2_pump_outbound(*h2, response, sizeof(response), &status);
         REQUIRE(written >= kFrameHeaderSize);
         REQUIRE_EQ(response[3], static_cast<u8>(Http2FrameType::Data));
-        const u32 frame_len = (static_cast<u32>(response[0]) << 16) |
-                              (static_cast<u32>(response[1]) << 8) | response[2];
+        const auto frame_len =
+            shift_left_bits<16u>(::safecpp::range_int{response[0]}.to<unsigned>()) |
+            shift_left_bits<8u>(::safecpp::range_int{response[1]}.to<unsigned>()) | response[2];
         REQUIRE_EQ(written,
                    ::rut::test::checked_test_sum<unsigned int>(kFrameHeaderSize, frame_len));
         REQUIRE(test::checked_test_sum(received_len, frame_len) <= kBodySize);
@@ -283,8 +285,8 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
     REQUIRE_EQ(received_len, kBodySize);
     bool body_matches = true;
     for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
-        body_matches &= received.data()[i.index()] ==
-                        ::rut::test::checked_test_integer<u8>(i.to<unsigned>() % 251);
+        body_matches &= received.data()[i.index()] == ::rut::test::checked_test_integer<u8>(
+                                                          remainder_const<251u>(i.to<unsigned>()));
     CHECK(body_matches);
     CHECK(h2->jit_outbound_slice.empty());
     CHECK_FALSE(slice_is_in_use(pool, owned_slice));
@@ -305,7 +307,8 @@ route POST "/echo" {
     constexpr u32 kBodySize = 9 * 1024;
     std::string body(kBodySize, '\0');
     for (::safecpp::range_int<0, __int128_t{kBodySize} + 1> i; i < kBodySize; ++i)
-        body[i.index()] = ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 23));
+        body[i.index()] =
+            ::rut::test::checked_test_sum<char>('a', remainder_const<23u>(i.to<unsigned>()));
     std::string request =
         "POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: " + std::to_string(kBodySize) +
         "\r\n\r\n" + body;
@@ -894,10 +897,10 @@ TEST(json_network, jwt_decode_verifies_hs256_and_returns_claims) {
                 test::checked_test_sum<size_t>(i.to_u64(), 2) < input.size()
                     ? byte_value(input[test::checked_test_sum<size_t>(i.to_u64(), 2)])
                     : 0u;
-            out += alphabet[left >> 2];
-            out += alphabet[((left & 3) << 4) | (middle >> 4)];
+            out += alphabet[shift_right_bits<2u>(left)];
+            out += alphabet[shift_left_bits<4u>(left & 3u) | shift_right_bits<4u>(middle)];
             if (test::checked_test_sum<size_t>(i.to_u64(), 1) < input.size())
-                out += alphabet[((middle & 15) << 2) | (right >> 6)];
+                out += alphabet[shift_left_bits<2u>(middle & 15u) | shift_right_bits<6u>(right)];
             if (test::checked_test_sum<size_t>(i.to_u64(), 2) < input.size())
                 out += alphabet[right & 63];
         }
@@ -1359,8 +1362,9 @@ route POST "/validate" {
         const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), &status);
         REQUIRE_GT(sent, 0u);
         if (wire[3] == static_cast<u8>(Http2FrameType::Data)) {
-            const u32 frame_len =
-                (static_cast<u32>(wire[0]) << 16) | (static_cast<u32>(wire[1]) << 8) | wire[2];
+            const auto frame_len =
+                shift_left_bits<16u>(::safecpp::range_int{wire[0]}.to<unsigned>()) |
+                shift_left_bits<8u>(::safecpp::range_int{wire[1]}.to<unsigned>()) | wire[2];
             REQUIRE(test::checked_test_sum(h2_token_len, frame_len) <= expected_h2_token_len);
             __builtin_memcpy(h2_token.data() + h2_token_len, wire + kFrameHeaderSize, frame_len);
             test::add_test_count(h2_token_len, frame_len);
@@ -1704,11 +1708,12 @@ route GET "/identity" {
 )rut",
                          source_path.c_str()));
     const auto encode = [](const std::string& input) {
-        std::string output(test::checked_test_sum<size_t>(
-                               test::checked_test_product<size_t>(
-                                   4, ((test::checked_test_sum<size_t>(input.size(), 2)) / 3)),
-                               1),
-                           '\0');
+        std::string output(
+            test::checked_test_sum<size_t>(
+                test::checked_test_product<size_t>(
+                    4, divide_const<3u>(test::checked_test_sum<size_t>(input.size(), 2))),
+                1),
+            '\0');
         const int count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(output.data()),
                                           reinterpret_cast<const unsigned char*>(input.data()),
                                           static_cast<int>(input.size()));
@@ -1922,11 +1927,12 @@ route GET "/bad-config" {
     conn->json_arena.backend.pool = &pool;
 
     const auto encode = [](const std::string& input) {
-        std::string output(test::checked_test_sum<size_t>(
-                               test::checked_test_product<size_t>(
-                                   4, ((test::checked_test_sum<size_t>(input.size(), 2)) / 3)),
-                               1),
-                           '\0');
+        std::string output(
+            test::checked_test_sum<size_t>(
+                test::checked_test_product<size_t>(
+                    4, divide_const<3u>(test::checked_test_sum<size_t>(input.size(), 2))),
+                1),
+            '\0');
         const int count = EVP_EncodeBlock(reinterpret_cast<unsigned char*>(output.data()),
                                           reinterpret_cast<const unsigned char*>(input.data()),
                                           static_cast<int>(input.size()));
