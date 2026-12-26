@@ -5425,3 +5425,10 @@ The [AI RAG example](../examples/ai-rag.rut) composes the existing HTTPS
 client and AI proxy helpers with an external retriever and two pinned public
 references. Its [contract](ai-rag.md) defines scoring, binding and limitations.
 This adds no language syntax.
+
+### Fixed AI output judge
+
+The [AI judge example](../examples/ai-judge.rut) composes the existing HTTPS
+client and AI proxy helpers with a separate synchronous evaluation endpoint.
+Its [contract](ai-judge.md) defines score, binding and failure behavior. This
+adds no language syntax.
