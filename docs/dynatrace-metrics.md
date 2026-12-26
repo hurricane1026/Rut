@@ -27,10 +27,12 @@ and [metric ingestion protocol](https://docs.dynatrace.com/latest/ingest/extend-
 describe the endpoint and line format.
 
 The metrics response must be HTTP 202 with one JSON Content-Type, safe connection
-headers and a closed JSON object containing integer `linesOk` equal to 1 and
-integer `linesInvalid` equal to 0. Any error, warnings, additional field,
-malformed response, timeout or service failure returns 503. A valid acknowledgement
-returns the validated primary body. Neither call is retried. Dynatrace describes
+headers and a closed JSON object containing integer `linesOk` equal to 1,
+integer `linesInvalid` equal to 0 and optional `error` and `warnings` fields
+that must be absent or JSON `null`. Any non-null `error` or `warnings`,
+additional field, malformed response, timeout or service failure returns 503. A
+valid acknowledgement returns the validated primary body. Neither call is
+retried. Dynatrace describes
 202 as accepted for background processing. A timeout can happen after acceptance
 and a client retry can increase the counter again. This synchronous profile has
 no deduplication, durable queue, batching or exactly-once guarantee. Both calls

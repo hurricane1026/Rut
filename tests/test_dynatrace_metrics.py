@@ -57,8 +57,15 @@ def main():
                 if mode == 'extra':
                     result['private'] = 'sensitive'
             else:
-                result = {'linesOk': 1, 'linesInvalid': 0}
-                if mode == 'bad-ok':
+                result = {'linesOk': 1, 'linesInvalid': 0, 'error': None, 'warnings': None}
+                if mode == 'no-optional':
+                    del result['error']
+                    del result['warnings']
+                elif mode == 'error-null-only':
+                    del result['warnings']
+                elif mode == 'warnings-null-only':
+                    del result['error']
+                elif mode == 'bad-ok':
                     result['linesOk'] = 0
                 elif mode == 'bad-invalid':
                     result['linesInvalid'] = 1
@@ -69,13 +76,27 @@ def main():
                 elif mode == 'string':
                     result['linesOk'] = '1'
                 elif mode == 'error':
-                    result['error'] = None
+                    result['error'] = {'code': 400, 'message': 'sensitive'}
+                elif mode == 'error-string':
+                    result['error'] = 'sensitive'
                 elif mode == 'warnings':
-                    result['warnings'] = None
+                    result['warnings'] = ['sensitive']
+                elif mode == 'warnings-empty':
+                    result['warnings'] = []
                 elif mode == 'extra':
+                    result['other'] = 'sensitive'
+                elif mode == 'extra-no-optional':
+                    del result['error']
+                    del result['warnings']
+                    result['other'] = 'sensitive'
+                elif mode == 'extra-error-only':
+                    del result['warnings']
                     result['other'] = 'sensitive'
                 elif mode == 'missing':
                     del result['linesInvalid']
+                elif mode == 'missing-with-extra':
+                    del result['linesInvalid']
+                    result['other'] = 'sensitive'
             wire = json.dumps(result).encode()
             if mode == 'duplicate':
                 wire = wire[:-1] + b',"linesOk":1}'
@@ -164,13 +185,14 @@ def main():
                 assert json.loads(response) == {'id': '1', 'name': 'primary'}
 
         for h2 in (False, True):
-            for mode in ('ok', 'plain'):
+            for mode in ('ok', 'plain', 'no-optional', 'error-null-only', 'warnings-null-only'):
                 state.update(primary='ok', metrics=mode)
                 send({'id': '1'}, 200, ['/main', '/api/v2/metrics/ingest'], h2)
             for mode in ('bad-ok', 'bad-invalid', 'ok-float', 'invalid-bool', 'string', 'error',
-                         'warnings', 'extra', 'missing', 'duplicate', 'malformed', 'status',
-                         'wrong-status', 'type', 'duplicate-type', 'encoding', 'connection',
-                         'disconnect', 'timeout'):
+                         'error-string', 'warnings', 'warnings-empty', 'extra',
+                         'extra-no-optional', 'extra-error-only', 'missing', 'missing-with-extra',
+                         'duplicate', 'malformed', 'status', 'wrong-status', 'type',
+                         'duplicate-type', 'encoding', 'connection', 'disconnect', 'timeout'):
                 state.update(primary='ok', metrics=mode)
                 send({'id': '1'}, 503, ['/main', '/api/v2/metrics/ingest'], h2)
             for mode in ('mismatch', 'extra', 'status', 'type', 'duplicate-type', 'encoding',

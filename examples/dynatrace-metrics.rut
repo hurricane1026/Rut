@@ -56,12 +56,27 @@ func makeReport() -> Json {
     guard let headers = json.member(base,"Authorization",auth) else { nil }
     json.value({method:"POST",headers:headers,body:"rut.lookup.validated.count,operation=lookup count,delta=1"})
 }
+func optionalNull(_ doc: Json, _ pointer: str) -> bool {
+    guard let value = json.get(doc, pointer) else { true }
+    json.kind(value).or("") == "null"
+}
+func ackShape(_ ack: Json) -> bool {
+    guard json.kind(ack).or("") == "object" else { false }
+    guard optionalNull(ack, "/error") && optionalNull(ack, "/warnings") else { false }
+    let hasError = json.get(ack, "/error") != nil
+    let hasWarnings = json.get(ack, "/warnings") != nil
+    if hasError {
+        if hasWarnings { shape(ack, 4) } else { shape(ack, 3) }
+    } else {
+        if hasWarnings { shape(ack, 3) } else { shape(ack, 2) }
+    }
+}
 func report() -> bool {
     guard let msg = makeReport() else { false }
     let pending = httpCall(env("METRICS"),msg,500)
     guard let reply = pending else { false }
     guard let ack = received(reply) else { false }
-    shape(ack,2) && json.int(json.get(ack,"/linesOk").or(ack)).or(-1) == 1 && json.int(json.get(ack,"/linesInvalid").or(ack)).or(-1) == 0
+    ackShape(ack) && json.int(json.get(ack,"/linesOk").or(ack)).or(-1) == 1 && json.int(json.get(ack,"/linesInvalid").or(ack)).or(-1) == 0
 }
 @requestBodyLimit(max: 2kb)
 route POST "/audit" {
