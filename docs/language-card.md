@@ -5534,3 +5534,9 @@ This adds no language syntax.
 The [OpenFunction example](../examples/openfunction.rut) makes one fixed GET
 request to a verified HTTPS endpoint. Its [contract](openfunction.md) defines
 response validation, Basic credential handling and limits. This adds no syntax.
+
+### Fixed Dynatrace metric
+
+The [Dynatrace metrics example](../examples/dynatrace-metrics.rut) sends one
+fixed metric after a validated lookup. Its [contract](dynatrace-metrics.md)
+defines acknowledgement, secret handling and delivery limits. This adds no syntax.
