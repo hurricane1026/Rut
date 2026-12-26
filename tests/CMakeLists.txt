@@ -6213,6 +6213,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
             set_tests_properties(test_consumer_subscription_${backend}_O${subscription_opt} PROPERTIES
                 LABELS "integration;auth" TIMEOUT 90 SKIP_RETURN_CODE 77)
         endforeach()
+        foreach(ai_meter_opt 0 2)
+            add_test(NAME test_ai_token_meter_${backend}_O${ai_meter_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_token_meter.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${backend} --opt ${ai_meter_opt})
+            set_tests_properties(test_ai_token_meter_${backend}_O${ai_meter_opt} PROPERTIES
+                LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
         add_test(NAME test_wolf_auth_${backend}
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_wolf_auth.py
                 --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR} --backend ${backend})

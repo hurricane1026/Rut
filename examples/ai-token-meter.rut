@@ -1,0 +1,73 @@
+import "clients/redis-client.rut"
+import "middleware/ai_proxy.rut"
+func code(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => if reply.frame == b":1\r\n" { 1 } else {
+            if reply.frame == b":0\r\n" { 0 } else { -1 }
+        }
+        _ => -1
+    }
+}
+func budget(_ id: str, _ value: Bytes) -> i32 {
+    let script = b"local k=KEYS[1] local id=ARGV[1] local v=ARGV[2] local function bad() return redis.error_reply('bad ledger') end local function valid(x) local z=string.gsub(x,'%-','') return #x==36 and #z==32 and string.match(z,'^[a-f0-9]+$') and string.sub(x,9,9)=='-' and string.sub(x,14,14)=='-' and string.sub(x,19,19)=='-' and string.sub(x,24,24)=='-' and string.sub(x,15,15)=='4' and string.match(string.sub(x,20,20),'^[89ab]$') end local function cost(x) if x=='hold' then return 128 end if #x>8 then return 0 end local a,b=string.match(x,'^([1-9][0-9]*):([1-9][0-9]*)$') if not a or tonumber(a)>4096 or tonumber(b)>128 then return 0 end return tonumber(b) end if not valid(id) or cost(v)==0 then return bad() end local n=redis.call('HLEN',k) if n==0 then if v~='hold' then return bad() end redis.call('HSET',k,id,v) redis.call('PEXPIRE',k,60000) return 1 end local t=redis.call('PTTL',k) if n>129 or t<0 or t>60000 then return bad() end local rows=redis.call('HGETALL',k) local used=0 for i=1,#rows,2 do local c=cost(rows[i+1]) if c==0 or not valid(rows[i]) then return bad() end used=used+c end if used>256 then return bad() end local old=redis.call('HGET',k,id) if v=='hold' then if old then return bad() end if used>128 then return 0 end elseif old~='hold' then return bad() end redis.call('HSET',k,id,v) return 1"
+    guard let command = redisFamilyCommand(script,b"rut:example:tokens:v1",Bytes(id),value) else { -1 }
+    let opening = tcp(env("TOKEN_REDIS_ENDPOINT"),1000)
+    guard let conn = opening else { -1 }
+    let response = redisExecuteScalarWire(conn,command)
+    let closed = conn.close()
+    code(response)
+}
+func amount(_ usage: Json, _ path: str, _ bound: i64) -> i32 {
+    guard let field = json.get(usage,path) else { nil }
+    guard let value = json.int(field) else { nil }
+    guard value >= 1 && value <= bound else { nil }
+    i32(value)
+}
+func report(_ doc: Json) -> str {
+    guard let usage = json.get(doc,"/usage") else { nil }
+    guard ai_proxy.shape(usage,3) else { nil }
+    guard let p = amount(usage,"/prompt_tokens",4096) else { nil }
+    guard let c = amount(usage,"/completion_tokens",128) else { nil }
+    guard let t = amount(usage,"/total_tokens",4224) else { nil }
+    guard t == p &+ c else { nil }
+    guard let a = formatInt(p) else { nil }
+    guard let b = formatInt(c) else { nil }
+    a + ":" + b
+}
+func checked(_ doc: Json) -> str {
+    guard let data = json.remove(doc,"/usage") else { nil }
+    guard let answer = ai_proxy.output("chat",data) else { nil }
+    ai_proxy.encode("chat",answer)
+}
+func client(_ doc: Json) -> Json {
+    guard ai_proxy.shape(doc,1) else { nil }
+    guard let prompt = ai_proxy.promptText(doc) else { nil }
+    ai_proxy.requestFor("chat",prompt)
+}
+func settle(_ id: str, _ reply: Json) -> str {
+    guard let doc = ai_proxy.result(reply) else { nil }
+    let validation = checked(doc)
+    guard let body = validation else { nil }
+    let units = report(doc)
+    guard let charge = units else { nil }
+    guard budget(id,Bytes(charge)) == 1 else { "" }
+    body
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let input = json.parse(req.body) else { return 400 }
+    guard let message = client(input) else { return 422 }
+    let pending = uuid()
+    guard let id = pending else { return 503 }
+    let permit = budget(id,b"hold")
+    guard permit == 1 else { if permit == 0 { return 429 } else { return 503 } }
+    let call = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = call else { return 502 }
+    let result = settle(id,reply)
+    guard let body = result else { return 502 }
+    guard body != "" else { return 503 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+
+route "/" { return 404 }
