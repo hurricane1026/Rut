@@ -497,11 +497,18 @@ public:
 
 // Compact 4-byte storage aliases for structs and binary layouts that require
 // sizeof == 4 while preserving full compile-time range proofs.
+namespace detail {
+
+using CompactI32Storage = i32;  // SAFECPP_32BIT: ABI compact 4-byte signed struct/layout storage
+using CompactU32Storage = u32;  // SAFECPP_32BIT: ABI compact 4-byte unsigned struct/layout storage
+
+}  // namespace detail
+
 template <i64 Begin, __int128_t End = kI32ExclusiveEnd>
-using range_i32 = range_int<Begin, End, i32>;  // SAFECPP_32BIT: compact 4-byte signed range_int
+using range_i32 = range_int<Begin, End, detail::CompactI32Storage>;
 
 template <i64 Begin, __int128_t End = kU32ExclusiveEnd>
-using range_u32 = range_int<Begin, End, u32>;  // SAFECPP_32BIT: compact 4-byte unsigned range_int
+using range_u32 = range_int<Begin, End, detail::CompactU32Storage>;
 
 // Construct the exact singleton range for a compile-time i64 value.
 template <i64 Value>
