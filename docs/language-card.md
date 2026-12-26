@@ -5540,3 +5540,10 @@ response validation, Basic credential handling and limits. This adds no syntax.
 The [Dynatrace metrics example](../examples/dynatrace-metrics.rut) sends one
 fixed metric after a validated lookup. Its [contract](dynatrace-metrics.md)
 defines acknowledgement, secret handling and delivery limits. This adds no syntax.
+
+### Fixed Consul discovery
+
+The [Consul discovery example](../examples/consul-discovery.rut) selects from
+two fixed verified HTTPS endpoints using a bounded Consul health response. Its
+[contract](consul-discovery.md) defines checks, trust and failure behavior.
+This adds no language syntax.
