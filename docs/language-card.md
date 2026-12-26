@@ -5390,3 +5390,10 @@ cache contract](ai-result-cache.md) for key isolation and failure handling.
 The [semantic cache example](../examples/ai-semantic-cache.rut) uses a fixed
 public prompt vocabulary and trusted lookup and store services. See [the
 contract](ai-semantic-cache.md) for score validation and operational limits.
+
+### Fixed AI model pool
+
+The [model pool example](../examples/ai-model-pool.rut) composes the existing
+AI proxy helpers with a verified HTTPS health decision and per-shard weighted
+selection. Its [contract](ai-model-pool.md) describes freshness, trust and
+failure behavior. This adds no language syntax.

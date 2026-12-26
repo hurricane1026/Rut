@@ -1,0 +1,59 @@
+import "middleware/ai_proxy.rut"
+let cursor = Hash<str,i64>(capacity: 1,maxKeyBytes: 16)
+func checkRequest(_ key: str) -> Json {
+    guard let doc = json.value({pool:"alpha-beta-v1",nonce:key}) else { nil }
+    guard let body = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func fresh(_ doc: Json) -> bool {
+    guard let issued = json.int(json.get(doc,"/issued").or(doc)) else { false }
+    guard let expires = json.int(json.get(doc,"/expires").or(doc)) else { false }
+    guard let times = json.value({iss:"rut",aud:"rut",sub:"rut",iat:issued,exp:expires}) else { false }
+    jwtClaimsValidWithLifetime(times,"rut","rut",i64(5),i64(10))
+}
+func advance(_ current: i64) -> i64 {
+    if current == 0 { 1 } else { if current == 1 { 2 } else { 0 } }
+}
+func selectModel(_ reply: Json, _ key: str) -> str {
+    guard let doc = ai_proxy.result(reply) else { nil }
+    guard ai_proxy.shape(doc,6) && ai_proxy.field(doc,"/nonce").or("") == key && ai_proxy.field(doc,"/pool").or("") == "alpha-beta-v1" && fresh(doc) else { nil }
+    guard let chat = json.bool(json.get(doc,"/chat").or(doc)) else { nil }
+    guard let messages = json.bool(json.get(doc,"/messages").or(doc)) else { nil }
+    guard chat || messages else { nil }
+    let current = cursor.get("models").or(0)
+    guard cursor.set("models",advance(current)) else { nil }
+    if chat && (!messages || current != 2) { "chat" } else { "messages" }
+}
+func choose(_ key: str) -> str {
+    guard let msg = checkRequest(key) else { nil }
+    let pending = httpCall(env("HEALTH_ENDPOINT"),msg,500)
+    guard let reply = pending else { nil }
+    selectModel(reply,key)
+}
+func prompt(_ doc: Json) -> str {
+    guard ai_proxy.shape(doc,1) else { nil }
+    ai_proxy.promptText(doc)
+}
+func render(_ model: str, _ reply: Json) -> str {
+    let pending = ai_proxy.checkedAnswer(model,reply)
+    guard let answer = pending else { nil }
+    ai_proxy.encode(model,answer)
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let text = prompt(doc) else { return 422 }
+    let nonce = uuid()
+    guard let key = nonce else { return 503 }
+    let selected = choose(key)
+    guard let model = selected else { return 503 }
+    guard let message = ai_proxy.requestFor(model,text) else { return 503 }
+    let pending = ai_proxy.invoke(model == "chat",message)
+    guard let reply = pending else { return 502 }
+    let checked = render(model,reply)
+    guard let body = checked else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
