@@ -6609,6 +6609,25 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
     endforeach()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter_FOUND)
+    foreach(meter_backend epoll io_uring)
+        foreach(meter_opt 0 2)
+            add_test(NAME test_redis_report_meter_${meter_backend}_opt${meter_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_report_meter.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${meter_backend} --opt ${meter_opt})
+            set_tests_properties(test_redis_report_meter_${meter_backend}_opt${meter_opt} PROPERTIES
+                LABELS "integration;network" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+            add_test(NAME test_redis_report_meter_live_${meter_backend}_opt${meter_opt}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_redis_report_meter.py
+                    --server $<TARGET_FILE:rut> --testdata ${RUT_TLS_TESTDATA_DIR}
+                    --backend ${meter_backend} --opt ${meter_opt} --real-redis)
+            set_tests_properties(test_redis_report_meter_live_${meter_backend}_opt${meter_opt} PROPERTIES
+                LABELS "integration;network;docker" TIMEOUT 300 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+        endforeach()
+    endforeach()
+endif()
+
 # Capability ledger: expected current gaps, with supported controls.
 # Passing these tests does not mean Kong routing parity has been achieved.
 if(RUT_ENABLE_JIT)
