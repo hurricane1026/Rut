@@ -116,7 +116,7 @@ K048 的[有界 JSON 请求校验示例](request-schema.md)组合复用字段校
 | K063 | 服务整体保护额度 | 部分支持 | 全局 `@rateLimit` 与 `max_inflight` | 缺 `P4` 精确全局额度与自定义降级 | S3.1 |
 | K064 | 根据响应计量值扣减额度 | 部分支持 | [固定 HTTPS 只读报告示例](redis-report-meter.md)校验源站计量头后以 Redis 原子扣减服务余额 | 仅固定非敏感报告与服务余额，不支持通用 `forward` 响应计量、金融或个人账户及故障转移保证 | S3.1 |
 | K065 | GraphQL 查询成本限额 | 部分支持 | [固定操作共享成本限额示例](graphql-cost-limit.md) | 两个固定操作和 Redis 共享固定窗，通用 GraphQL 成本分析待实现 | S4.1 |
-| K066 | AI Token 限额 | 缺失 | 无 | `P2`（SSE 流式钩子）+ `P4`（预算扣减）+ `.rut` 模块 | S4.1 |
+| K066 | AI Token 限额 | 部分支持 | 固定共享输出上限，见 [AI token quota](ai-token-quota.md) | 流式计量、实际用量结算和多租户配额未提供 | S4.1 |
 
 ## 6. 转换、适配与接口编排（K067–K078）
 

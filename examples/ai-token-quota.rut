@@ -1,0 +1,62 @@
+import "clients/redis-client.rut"
+import "middleware/ai_proxy.rut"
+func capText(_ doc: Json) -> str {
+    guard ai_proxy.shape(doc,2) && ai_proxy.promptText(doc) != nil else { nil }
+    guard let field = json.get(doc,"/maxTokens") else { nil }
+    guard let value = json.int(field) else { nil }
+    guard value == 32 || value == 128 else { nil }
+    formatInt(i32(value))
+}
+func cappedBody(_ prompt: str, _ cap: str) -> str {
+    guard let base = ai_proxy.templateFor(true) else { nil }
+    guard let number = json.number(cap) else { nil }
+    guard let capped = json.set(base,"/max_completion_tokens",number) else { nil }
+    guard let message = json.value({role:"user",content:prompt}) else { nil }
+    guard let doc = json.set(capped,"/messages/0",message) else { nil }
+    json(doc)
+}
+func messageFor(_ doc: Json, _ cap: str) -> Json {
+    guard let text = ai_proxy.promptText(doc) else { nil }
+    guard let body = cappedBody(text,cap) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func code(_ result: RedisResult) -> i32 {
+    match result {
+        .reply(reply) => if reply.frame == b":1\r\n" { 1 } else {
+            if reply.frame == b":0\r\n" { 0 } else { -1 }
+        }
+        _ => -1
+    }
+}
+func reserve(_ cap: str) -> i32 {
+    let script = b"local k=KEYS[1] local n=ARGV[1] if (n~='32' and n~='128') or ARGV[2]~='60000' then return redis.error_reply('bad cap') end local v=redis.call('GET',k) if not v then redis.call('SET',k,n,'PX',ARGV[2]) return 1 end local t=redis.call('PTTL',k) if not string.match(v,'^[1-9][0-9]*$') or #v>3 or tonumber(v)>192 or tonumber(v)%32~=0 or t<0 or t>60000 then return redis.error_reply('bad state') end if tonumber(v)+tonumber(n)>192 then return 0 end redis.call('INCRBY',k,n) return 1"
+    guard let command = redisFamilyCommand(script,b"rut:example:token:v1",Bytes(cap),b"60000") else { -1 }
+    let opening = tcp(env("TOKEN_REDIS_ENDPOINT"),1000)
+    guard let conn = opening else { -1 }
+    let response = redisExecuteScalarWire(conn,command)
+    let closed = conn.close()
+    code(response)
+}
+func normalize(_ reply: Json) -> str {
+    let pending = ai_proxy.checkedAnswer("chat",reply)
+    guard let answer = pending else { nil }
+    ai_proxy.encode("chat",answer)
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    let limit = capText(doc)
+    guard let cap = limit else { return 422 }
+    guard let message = messageFor(doc,cap) else { return 503 }
+    let permit = reserve(cap)
+    guard permit != 0 else { return 429 }
+    guard permit == 1 else { return 503 }
+    let pending = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = pending else { return 502 }
+    let verified = normalize(reply)
+    guard let body = verified else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
