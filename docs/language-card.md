@@ -5481,3 +5481,9 @@ The [Zipkin tracing example](../examples/zipkin-trace.rut) propagates a bounded
 version 00 traceparent and can send a single span to a fixed verified HTTPS
 collector. Its [contract](zipkin-trace.md) defines sampling trust and costs.
 This adds no language syntax.
+
+### Fixed Splunk HEC audit event
+
+The [Splunk audit example](../examples/splunk-audit.rut) sends one fixed event
+after a validated read-only lookup. Its [contract](splunk-audit.md) describes
+acknowledgement, failure and secret handling. This adds no language syntax.
