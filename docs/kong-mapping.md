@@ -192,7 +192,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K108 | 云内容安全与提示注入检测（AWS/Azure/GCP/Lakera） | 缺失 | 无 | `P1`（`httpCall`）+ `.rut` 签名与客户端 | S4.1 |
 | K109 | AI 个人敏感信息脱敏（PII） | 部分支持 | 固定非流式输入输出启发式替换，见 [AI redaction](ai-redaction.md) | 通用 PII 识别、流式处理和可配置策略未提供 | S4.1 |
 | K110 | 提示词压缩 | 部分支持 | 固定外部压缩服务与有界非流式代理，见 [AI compression](ai-compression.md) | 内置压缩模型、通用策略和语义保真验证未提供 | S4.1 |
-| K111 | 检索增强与上下文注入（RAG） | 缺失 | 无 | `P1`（向量库 `httpCall`）+ `P2`（体改写）+ `.rut` | S4.1 |
+| K111 | 检索增强与上下文注入（RAG） | 部分支持 | 固定公开语料和外部检索服务，见 [AI RAG](ai-rag.md) | 通用语料、访问控制、索引管理与语义正确性验证未提供 | S4.1 |
 | K112 | LLM 缓存（语义缓存） | 部分支持 | 固定公共标签和受信相似度服务，见 [AI semantic cache](ai-semantic-cache.md) | 通用嵌入、私有数据和供应商实现未提供 | S4.1 |
 | K113 | LLM 改写请求 | 部分支持 | 固定翻译请求及独立业务 HTTPS 调用，见 [AI rewrite](ai-rewrite.md) | 通用改写、原请求修改及流式协议未提供 | S4.1 |
 | K114 | LLM 改写响应 | 部分支持 | 固定公共文章摘要，见 [AI response rewrite](ai-response-rewrite.md) | 通用响应改写、流式协议和私有文章授权未提供 | S4.1 |

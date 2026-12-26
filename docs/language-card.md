@@ -5418,3 +5418,10 @@ The [AI compression example](../examples/ai-compression.rut) composes the
 existing HTTPS client and AI proxy helpers with a trusted external compressor.
 Its [contract](ai-compression.md) defines size limits, binding and failure
 behavior. This adds no language syntax.
+
+### Fixed public-reference AI retrieval
+
+The [AI RAG example](../examples/ai-rag.rut) composes the existing HTTPS
+client and AI proxy helpers with an external retriever and two pinned public
+references. Its [contract](ai-rag.md) defines scoring, binding and limitations.
+This adds no language syntax.
