@@ -5521,3 +5521,10 @@ This adds no language syntax.
 The [Cloud Logging example](../examples/cloud-logging.rut) writes one fixed
 event after a validated read-only lookup. Its [contract](cloud-logging.md)
 defines acknowledgement, secret handling and delivery limits. This adds no syntax.
+
+### Fixed Azure Functions adapter
+
+The [Azure Functions example](../examples/azure-function.rut) sends one
+bounded lookup to a fixed verified HTTPS function endpoint. Its
+[contract](azure-function.md) defines validation, secret handling and limits.
+This adds no language syntax.
