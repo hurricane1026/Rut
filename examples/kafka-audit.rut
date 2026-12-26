@@ -1,0 +1,40 @@
+import "../lib/clients/kafka_rest.rut"
+
+func primaryResult(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard kafka_rest.connectionValid(reply) && json.get(reply,"/headers/content-encoding/0") == nil else { nil }
+    guard let h = json.get(reply,"/headers/content-type") else { nil }
+    guard json.count(h).or(-1) == 1 && kafka_rest.field(h,"/0").or("").matches(re"(?i)^application/json$") else { nil }
+    guard let body = kafka_rest.field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+func checked(_ reply: Json,_ key: str) -> str {
+    guard let doc = primaryResult(reply) else { nil }
+    guard kafka_rest.shape(doc,2) && kafka_rest.field(doc,"/id").or("") == key else { nil }
+    guard let name = kafka_rest.field(doc,"/name") else { nil }
+    guard name.matches(re"^[a-z]{1,32}$") else { nil }
+    json(doc)
+}
+func readOrigin(_ doc: Json,_ key: str) -> str {
+    guard let body = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\",\"Accept\":\"application/json\"}") else { nil }
+    guard let message = json.value({method:"POST",headers:headers,body:body}) else { nil }
+    let pending = httpCall(env("PRIMARY"),message,500)
+    guard let reply = pending else { nil }
+    checked(reply,key)
+}
+@requestBodyLimit(max: 2kb)
+route POST "/audit" {
+    guard req.path == "/audit" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let key = kafka_rest.field(doc,"/id") else { return 422 }
+    guard kafka_rest.shape(doc,1) && key.matches(re"^[0-9]{1,4}$") else { return 422 }
+    let pending = readOrigin(doc,key)
+    guard let body = pending else { return 502 }
+    guard let event = json.value({operation:"lookup",upstreamStatus:200}) else { return 503 }
+    let delivered = kafka_rest.produce(event)
+    guard delivered else { return 503 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
