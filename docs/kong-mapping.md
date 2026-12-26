@@ -163,7 +163,7 @@ K080 的[固定公开状态 Redis 示例](redis-availability-cache.md)仅缓存�
 | K089 | 文件、HTTP、TCP、UDP、Syslog 日志 | 部分支持 | 固定格式文件 `accessLog`；固定端点 [net-clients.md](net-clients.md) | `P5`（`log.emit`）+ `P1`（`fire`）+ `.rut` 格式化 | S2.2 / S3.3 |
 | K090 | Kafka 日志 | 部分支持 | 固定去敏成功事件经 Kafka REST 发送，见 [Kafka audit](kafka-audit.md) | 通用访问日志、后台投递及持久队列未提供 | S4.2 |
 | K091 | RocketMQ/ClickHouse/ES/Loki/Splunk/Loggly 等 | 部分支持 | 固定 Splunk HEC 同步事件示例，见 [Splunk audit](splunk-audit.md) | 异步投递、持久化确认与其他后端未提供 | S3.3 / S4.2 |
-| K092 | 云日志（SLS/CLS/GCP Logging） | 缺失 | 无 | `P1`（`fire`）+ HMAC 签名 + `.rut` 模块 | S3.3 |
+| K092 | 云日志（SLS/CLS/GCP Logging） | 部分支持 | 固定 Google Cloud Logging 同步写入，见 [Cloud Logging](cloud-logging.md) | 其他服务、自动令牌刷新及异步投递未提供 | S3.3 |
 | K093 | 错误日志集中收集与轮转 | 部分支持 | 启动期日志与进程信号 | 缺运行时日志导出与轮转策略（`P5`） | S3.3 |
 | K094 | 节点状态、运行时诊断与健康接口 | 部分支持 | `/metrics` 端点 | 缺可编程健康/诊断接口（`P5`） | S4.2 |
 | K095 | 企业 APM（AppDynamics 等） | 缺失 | 无 | 依赖外部代理/HTTP 上报（`P1`）与追踪底座（`P5`） | S3.3 |
