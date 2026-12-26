@@ -2,6 +2,7 @@
 """Generated public portal and its fixed OpenAPI contract."""
 import argparse
 import copy
+import html
 import http.client
 import json
 import os
@@ -93,14 +94,24 @@ def main():
             for h2 in (False, True):
                 status, raw = fetch(port, '/portal', h2)
                 assert status == 200
+                html_body = raw.decode('utf-8')
                 page = Page()
-                page.feed(raw.decode('utf-8'))
+                page.feed(html_body)
                 assert page.links == ['/openapi.json']
                 assert 'script' not in page.tags and 'iframe' not in page.tags
-                assert expected['info']['title'] in page.text
-                assert expected['info']['description'] in page.text
+                info = expected['info']
+                get_op = expected['paths']['/reports']['get']
+                summary = get_op['summary']
+                response_description = get_op['responses']['200']['description']
+                assert info['title'] in page.text
+                assert info['description'] in page.text
+                assert f"Version {info['version']}" in page.text
                 assert 'GET /reports' in page.text
-                assert 'Read the example report' in page.text
+                assert summary in page.text
+                assert f'200 application/json — {response_description}' in page.text
+                for value in (info['title'], info['description'], info['version'],
+                              summary, response_description):
+                    assert html.escape(value, quote=True) in html_body
                 status, raw = fetch(port, '/openapi.json', h2)
                 assert status == 200 and json.loads(raw) == expected
                 status, raw = fetch(port, '/reports', h2)
@@ -123,7 +134,10 @@ def main():
         temp = pathlib.Path(directory)
         alternate = copy.deepcopy(spec)
         alternate['info']['title'] = 'Reports "<script>alert(1)</script>" & \\(value) 東京'
+        alternate['info']['version'] = '2.1.0-beta'
         alternate['info']['description'] = "Text <b> & 'quoted' \\ marker"
+        alternate['paths']['/reports']['get']['summary'] = 'Read <orders> & "metrics"'
+        alternate['paths']['/reports']['get']['responses']['200']['description'] = 'Bounded & escaped report'
         source = temp / 'input.json'
         generated = temp / 'portal.rut'
         source.write_text(json.dumps(alternate, ensure_ascii=False), encoding='utf-8')
