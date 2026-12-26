@@ -189,6 +189,7 @@ gracefully before exiting.
 | `--opt N` | JIT optimization level: `0` (low, fastest startup) .. `3` (high) | `2` |
 | `--allow-limited-chunked-requests` | Opt in to bounded HTTP/1 chunked requests on eligible `@requestBodyLimit` routes | off |
 | `--pool-prealloc N` | Pre-commit N buffer slices per shard | `0` (lazy) |
+| `--http-cache-entries-per-shard N` | HTTP response cache entries shared by routes on each shard; power of two from 4 to 1024, four-way set associative. Values below 64 limit entries but do not reduce the 64-entry embedded storage. | `64` |
 | `--max-connections-per-shard N` | Maximum connection slots allocated by each shard (Linux; macOS accepts only the default) | `16384` |
 | `--upstream-keepalive-idle-timeout N` | Idle lifetime in seconds for pooled plaintext HTTP/1 upstream connections; `0` disables expiry | downstream keepalive timeout (60 seconds by default) |
 | `--upstream-keepalive-max-requests N` | Maximum clean completed requests per pooled plaintext HTTP/1 upstream socket; `0` means unlimited | `0` |

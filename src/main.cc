@@ -546,6 +546,7 @@ template <typename EventLoopType>
                                                  bool upstream_idle_timeout_set,
                                                  u32 upstream_idle_timeout,
                                                  u32 upstream_pool_capacity,
+                                                 i64 http_cache_capacity,
                                                  i32 upstream_max_requests,
                                                  TlsServerContext* tls_server,
                                                  bool allow_io_uring_fallback,
@@ -654,8 +655,12 @@ template <typename EventLoopType>
         auto& shard = slot.at(shards);
         shard.owns_listen_fd = true;
 
-        auto rc =
-            shard.init(shard_id, lfd, pool_prealloc, connection_capacity, upstream_pool_capacity);
+        auto rc = shard.init(shard_id,
+                             lfd,
+                             pool_prealloc,
+                             connection_capacity,
+                             upstream_pool_capacity,
+                             http_cache_capacity);
         if (rc) {
             if (signing_startup_config)
                 shard.automatic_password_gateway.configure_signer(signing_startup_config->key,
@@ -1298,6 +1303,8 @@ int main(int argc, char** argv) {
     bool allow_limited_chunked_requests = false;
     u32 pool_prealloc = 0;  // 0 = fully lazy
     u32 connection_capacity = kDefaultConnectionCapacity;
+    i64 http_cache_capacity = MemoryHttpCacheStore::kCapacity;
+    bool http_cache_capacity_specified = false;
     bool upstream_idle_timeout_set = false;
     u32 upstream_idle_timeout = 0;
     u32 upstream_pool_capacity = UpstreamPool::kMaxConns;
@@ -1353,7 +1360,8 @@ int main(int argc, char** argv) {
 
     // Simple arg parsing: [port] [program.rut | --compile PATH]
     //                      [--shards N] [--no-pin] [--drain N]
-    //                      [--max-connections-per-shard N] [--upstream-keepalive-pool-size N]
+    //                      [--max-connections-per-shard N] [--http-cache-entries-per-shard N]
+    //                      [--upstream-keepalive-pool-size N]
     //                      [--tls-cert PATH] [--tls-key PATH] [--tls-client-ca PATH]
     //                      [--tls-client-crl PATH] [--tls-client-crl-verify-issuer]
     //                      [--consumer-registry-file PATH]
@@ -1582,6 +1590,31 @@ int main(int argc, char** argv) {
                     }
                 }
                 if (!parsed.to(&pool_prealloc)) return 1;
+            } else if (str_eq(argv[i.index()], "--http-cache-entries-per-shard")) {
+                if (http_cache_capacity_specified || !is_all_digits(argv[next.index()])) {
+                    write_str(
+                        "--http-cache-entries-per-shard requires one power of two from 4 to "
+                        "1024\n");
+                    return 1;
+                }
+                range_int<0, 1025> parsed;
+                for (const char* p = argv[next.index()]; *p; ++p) {
+                    if (!append_cli_digit(parsed, *p)) {
+                        write_str(
+                            "--http-cache-entries-per-shard requires one power of two from 4 to "
+                            "1024\n");
+                        return 1;
+                    }
+                }
+                if (!MemoryHttpCacheStore::valid_capacity(parsed.value())) {
+                    write_str(
+                        "--http-cache-entries-per-shard requires one power of two from 4 to "
+                        "1024\n");
+                    return 1;
+                }
+                http_cache_capacity = parsed.value();
+                http_cache_capacity_specified = true;
+                i = next;
             } else if (str_eq(argv[i.index()], "--max-connections-per-shard")) {
                 if (next >= argc) {
                     write_str("--max-connections-per-shard capacity requires an argument\n");
@@ -1768,6 +1801,7 @@ int main(int argc, char** argv) {
                 str_eq(argv[i.index()], "--access-log-syslog-format") ||
                 str_eq(argv[i.index()], "--opt") ||
                 str_eq(argv[i.index()], "--consumer-registry-file") ||
+                str_eq(argv[i.index()], "--http-cache-entries-per-shard") ||
                 str_eq(argv[i.index()], "--max-connections-per-shard") ||
                 str_eq(argv[i.index()], "--upstream-keepalive-pool-size")) {
                 if (str_eq(argv[i.index()], "--max-connections-per-shard"))
@@ -2201,6 +2235,7 @@ int main(int argc, char** argv) {
                                           upstream_idle_timeout_set,
                                           upstream_idle_timeout,
                                           upstream_pool_capacity,
+                                          http_cache_capacity,
                                           upstream_max_requests,
                                           tls_server.get(),
                                           false,
@@ -2239,6 +2274,7 @@ int main(int argc, char** argv) {
             upstream_idle_timeout_set,
             upstream_idle_timeout,
             upstream_pool_capacity,
+            http_cache_capacity,
             upstream_max_requests,
             tls_server.get(),
             tls_server != nullptr && backend_selection == BackendSelection::Auto,
@@ -2266,6 +2302,7 @@ int main(int argc, char** argv) {
                                                  upstream_idle_timeout_set,
                                                  upstream_idle_timeout,
                                                  upstream_pool_capacity,
+                                                 http_cache_capacity,
                                                  upstream_max_requests,
                                                  tls_server.get(),
                                                  false,
@@ -2293,6 +2330,7 @@ int main(int argc, char** argv) {
                                              upstream_idle_timeout_set,
                                              upstream_idle_timeout,
                                              upstream_pool_capacity,
+                                             http_cache_capacity,
                                              upstream_max_requests,
                                              tls_server.get(),
                                              false,
