@@ -1,0 +1,115 @@
+func field(_ doc: Json,_ path: str) -> str {
+    guard let f = json.get(doc,path) else { nil }
+    json.string(f)
+}
+func kind(_ doc: Json,_ path: str) -> str {
+    guard let f = json.get(doc,path) else { nil }
+    json.kind(f)
+}
+func validId(_ id: Json) -> bool {
+    if json.kind(id).or("") == "string" {
+        guard let text = json.string(id) else { false }
+        Bytes(text).count <= 128
+    } else { json.int(id) != nil }
+}
+func formatReply(_ id: Json,_ value: Json) -> str {
+    guard let version = json.value("2.0") else { nil }
+    guard let v = json.member(value,"jsonrpc",version) else { nil }
+    guard let out = json.member(v,"id",id) else { nil }
+    json(out)
+}
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply,"/headers/proxy-connection/0") == nil && json.get(reply,"/headers/connection/1") == nil else { false }
+    guard let conn = json.get(reply,"/headers/connection/0") else { true }
+    guard let value = json.string(conn) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func source(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard field(reply,"/headers/content-type/0").or("").matches(re"(?i)^application/json$") && json.get(reply,"/headers/content-type/1") == nil else { nil }
+    guard json.get(reply,"/headers/content-encoding/0") == nil && connectionValid(reply) else { nil }
+    guard let body = field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+func shape(_ doc: Json,_ n: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == n
+}
+func validMessage(_ msg: Json,_ role: str) -> bool {
+    guard shape(msg,4) && field(msg,"/kind").or("") == "message" && field(msg,"/role").or("") == role else { false }
+    guard field(msg,"/messageId").or("").matches(re"^[a-zA-Z0-9_-]{1,64}$") else { false }
+    guard let parts = json.get(msg,"/parts") else { false }
+    guard json.kind(parts).or("") == "array" && json.count(parts).or(0) == 1 else { false }
+    guard let part = json.at(parts,0) else { false }
+    guard shape(part,2) && field(part,"/kind").or("") == "text" else { false }
+    guard let text = field(part,"/text") else { false }
+    text.trim() != "" && Bytes(text).count <= 512
+}
+func validParams(_ doc: Json) -> bool {
+    guard let params = json.get(doc,"/params") else { false }
+    guard shape(params,1) else { false }
+    guard let message = json.get(params,"/message") else { false }
+    validMessage(message,"user")
+}
+func sendAgent(_ doc: Json) -> Json {
+    guard let body = json(doc) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    guard let msg = json.value({method:"POST",headers:headers,body:body}) else { nil }
+    httpCall(env("AGENT_ENDPOINT"),msg,1000)
+}
+func sameID(_ a: Json,_ b: Json) -> bool {
+    if let left = json.string(a) {
+        guard let right = json.string(b) else { false }
+        left == right
+    } else {
+        guard let left = json.int(a) else { false }
+        guard let right = json.int(b) else { false }
+        left == right
+    }
+}
+func relay(_ doc: Json,_ id: Json) -> str {
+    let pending = sendAgent(doc)
+    guard let reply = pending else { nil }
+    guard let response = source(reply) else { nil }
+    guard shape(response,3) && field(response,"/jsonrpc").or("") == "2.0" else { nil }
+    guard let rid = json.get(response,"/id") else { nil }
+    guard validId(rid) && json.kind(rid).or("") == json.kind(id).or("") && sameID(rid,id) else { nil }
+    guard let result = json.get(response,"/result") else { nil }
+    guard validMessage(result,"agent") else { nil }
+    json(response)
+}
+func validEnvelope(_ doc: Json) -> bool {
+    guard json.kind(doc).or("") == "object" && field(doc,"/jsonrpc").or("") == "2.0" else { false }
+    guard let method = field(doc,"/method") else { false }
+    guard !method.isEmpty else { false }
+    guard let id = json.get(doc,"/id") else { false }
+    guard validId(id) else { false }
+    if let params = json.get(doc,"/params") {
+        json.kind(params).or("") == "object" && json.count(doc).or(-1) == 4
+    } else { json.count(doc).or(-1) == 3 }
+}
+func handle(_ doc: Json,_ id: Json) -> str {
+    guard let missing = json.parse("{\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}") else { nil }
+    guard let invalid = json.parse("{\"error\":{\"code\":-32602,\"message\":\"Invalid params\"}}") else { nil }
+    guard field(doc,"/method").or("") == "message/send" else { formatReply(id,missing) }
+    guard shape(doc,4) && validParams(doc) else { formatReply(id,invalid) }
+    relay(doc,id)
+}
+route GET "/.well-known/agent-card.json" {
+    guard req.path == "/.well-known/agent-card.json" else { return 404 }
+    let card = "{\"protocolVersion\":\"0.3.0\",\"name\":\"Public catalog agent\",\"description\":\"Public catalog questions\",\"version\":\"1.0\",\"url\":\"https://catalog.example/a2a\",\"preferredTransport\":\"JSONRPC\",\"capabilities\":{\"streaming\":false,\"pushNotifications\":false},\"defaultInputModes\":[\"text/plain\"],\"defaultOutputModes\":[\"text/plain\"],\"skills\":[{\"id\":\"catalog\",\"name\":\"Catalog\",\"description\":\"Public product information\",\"tags\":[\"catalog\"]}],\"securitySchemes\":{\"bearer\":{\"type\":\"http\",\"scheme\":\"bearer\"}},\"security\":[{\"bearer\":[]}]}"
+    return response(200,body:card,headers:{"Content-Type":"application/json"})
+}
+@requestBodyLimit(max: 2kb)
+route POST "/a2a" {
+    guard req.path == "/a2a" && req.uniqueHeader("Content-Type").or("") == "application/json" && req.headerCount("Content-Encoding")==0 else { return 415 }
+    guard let identity = consumerAuthenticate(req.uniqueHeader("Authorization").or(""),env("AUTH_REGISTRY"),"bearer") else { return response(401,headers:{"WWW-Authenticate":"Bearer"}) }
+    guard jwtHasGroup(identity,"agent") else { return 403 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard validEnvelope(doc) else { return 400 }
+    guard let id = json.get(doc,"/id") else { return 400 }
+    let pending = handle(doc,id)
+    guard let body = pending else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
