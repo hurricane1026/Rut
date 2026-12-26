@@ -685,7 +685,7 @@ i32 recheck_loopback_reachable(u16 port, i64 deadline_ns) {
                     test::checked_test_difference<i64>(until_ns, monotonic_ns());
                 if (remaining_ns <= 0) break;
                 struct pollfd ready{fd, POLLOUT, 0};
-                const i32 polled = poll(
+                const int polled = poll(
                     &ready,
                     1,
                     test::checked_test_sum<int>(

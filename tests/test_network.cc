@@ -11209,7 +11209,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
             test::add_test_count(input_len, payload_len);
         };
     append_frame(Http2FrameType::Headers, http2_flag::kEndHeaders, 1, block, block_len);
-    const u32 split = divide_const<2u>(block_len);
+    const auto split = divide_const<2u>(block_len);
     append_frame(Http2FrameType::Headers, 0, 3, block, split);
     append_frame(Http2FrameType::Continuation,
                  http2_flag::kEndHeaders,
@@ -14547,7 +14547,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     conn->send_armed = false;
     if (conn->pending_ops > 0) ::rut::test::subtract_test_count(conn->pending_ops);
     const u32 kSendLen = header_end;
-    const u32 kPartialHeader = divide_const<2u>(kSendLen);
+    const auto kPartialHeader = divide_const<2u>(kSendLen);
     REQUIRE_GT(kPartialHeader, 0u);
     on_response_sent<IoUringEventLoop>(
         &loop, *conn, {conn->id, static_cast<i32>(kPartialHeader), 0, 0, IoEventType::Send, 0});
@@ -46673,7 +46673,7 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
             conn.id, episode, episode == conn.upstream_episode ? conn.recv_flight.generation() : 0);
         cqe.res = static_cast<i32>(len);
         cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
-                                              ::safecpp::range_int{buf_id}.to<u32>());
+                                              ::safecpp::range_int{buf_id}.to<unsigned>());
         __atomic_store_n(
             backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     };
@@ -48498,7 +48498,7 @@ struct RawDownstreamRecvBatch {
         cqe.res = static_cast<i32>(len);
         cqe.flags =
             IORING_CQE_F_BUFFER |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()) |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()) |
             (more ? IORING_CQE_F_MORE : 0u);
         __atomic_store_n(guard.loop->backend.cq_tail,
                          wrap_seq<RingSeqTag>(cursor).next().raw(),
@@ -49463,7 +49463,7 @@ TEST(iouring_downstream_recv_barrier, tls_ciphertext_and_upstream_classification
         cqe.res = static_cast<i32>(len);
         cqe.flags =
             IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>());
         __atomic_store_n(fixture.guard.loop->backend.cq_tail,
                          wrap_seq<RingSeqTag>(cursor).next().raw(),
                          __ATOMIC_RELEASE);
@@ -62652,9 +62652,9 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
         loop->backend.pending = 0;
     };
     inject_cqe(
-        ::safecpp::range_constant<sizeof(kFragment) - 1u>().to<i32>(),
+        ::safecpp::range_constant<sizeof(kFragment) - 1u>().to<int>(),
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     neutral.copy_witness = IoEventCopyWitness::Invalid;
     neutral.copy_deadline_generation = 77;
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -62669,10 +62669,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
 
     auto expect_zero_copy = [&]() {
         const u32 before = conn.upstream_recv_buf.len();
-        inject_cqe(
-            1,
-            IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+        inject_cqe(1,
+                   IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+                       shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                           ::safecpp::range_int{buf_id}.to<unsigned>()));
         REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
         CHECK_EQ(neutral.result, -ENOBUFS);
         CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62713,7 +62713,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     inject_cqe(
         1,
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62725,7 +62725,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     inject_cqe(
         1,
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62739,7 +62739,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     inject_cqe(
         test::checked_test_sum<IoEvent::Result>(kProvidedBufSize, 1u),
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62756,7 +62756,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     inject_cqe(
         4,
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62771,16 +62771,17 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     inject_cqe(
         1,
         IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
     CHECK_EQ(conn.upstream_recv_buf.len(), full_len);
 
-    inject_cqe(1,
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()),
-               test::checked_test_difference(conn.upstream_episode, 1u));
+    inject_cqe(
+        1,
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>()),
+        test::checked_test_difference(conn.upstream_episode, 1u));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, 1);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -76806,8 +76807,8 @@ TEST(response_buffering_runtime,
     cqe.user_data = IoUringBackend::recv_user_data(
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
-    cqe.flags = IORING_CQE_F_BUFFER |
-                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
+    cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                                          ::safecpp::range_int{buf_id}.to<unsigned>());
     __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
 
@@ -76928,8 +76929,8 @@ TEST(response_buffering_runtime, backend_wait_overflow_allocation_failure_is_ato
     cqe.user_data = IoUringBackend::recv_user_data(
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
-    cqe.flags = IORING_CQE_F_BUFFER |
-                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
+    cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                                          ::safecpp::range_int{buf_id}.to<unsigned>());
     __atomic_store_n(
         loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
@@ -79915,8 +79916,9 @@ TEST(iouring_retirement, provided_more_target_first_and_unowned_records_are_isol
     cqe.user_data =
         encode_upstream_event_token({conn->id, IoEventType::UpstreamRecv, kRetiringEpisode, 0});
     cqe.res = sizeof(kOldBytes) - 1;
-    cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
+    cqe.flags =
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+        shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<unsigned>());
     __atomic_store_n(
         loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     // Keep the synthetic CQE isolated from the queued timer/cancel SQEs.
@@ -83505,8 +83507,8 @@ TEST(iouring_episode, malformed_upstream_cqe_is_tagged_stale_and_returns_buffer)
     cqe.user_data =
         static_cast<u64>(static_cast<u8>(IoEventType::UpstreamRecv)) | (static_cast<u64>(0) << 8);
     cqe.res = 5;
-    cqe.flags = IORING_CQE_F_BUFFER |
-                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
+    cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                                          ::safecpp::range_int{buf_id}.to<unsigned>());
     __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
     IoEvent events[8]{};
@@ -91045,7 +91047,7 @@ TEST(response_headers, head_large_config_body_never_arms_segmented_send) {
     header_end = find_test_http_header_end(conn->send_buf.data(), conn->send_buf.len());
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(conn->send_buf.len(), header_end);
-    const u32 partial = divide_const<2u>(header_end);
+    const auto partial = divide_const<2u>(header_end);
     REQUIRE_GT(partial, 0u);
     on_response_sent<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Send, partial));
     CHECK_EQ(conn->send_progress, partial);

@@ -269,9 +269,9 @@ TEST(json_network, large_http2_dynamic_body_survives_flow_control) {
         const u32 written = h2_pump_outbound(*h2, response, sizeof(response), &status);
         REQUIRE(written >= kFrameHeaderSize);
         REQUIRE_EQ(response[3], static_cast<u8>(Http2FrameType::Data));
-        const u32 frame_len = shift_left_bits<16u>(::safecpp::range_int{response[0]}.to<u32>()) |
-                              shift_left_bits<8u>(::safecpp::range_int{response[1]}.to<u32>()) |
-                              response[2];
+        const auto frame_len =
+            shift_left_bits<16u>(::safecpp::range_int{response[0]}.to<unsigned>()) |
+            shift_left_bits<8u>(::safecpp::range_int{response[1]}.to<unsigned>()) | response[2];
         REQUIRE_EQ(written,
                    ::rut::test::checked_test_sum<unsigned int>(kFrameHeaderSize, frame_len));
         REQUIRE(test::checked_test_sum(received_len, frame_len) <= kBodySize);
@@ -1362,9 +1362,9 @@ route POST "/validate" {
         const u32 sent = h2_pump_outbound(*h2, wire, sizeof(wire), &status);
         REQUIRE_GT(sent, 0u);
         if (wire[3] == static_cast<u8>(Http2FrameType::Data)) {
-            const u32 frame_len = shift_left_bits<16u>(::safecpp::range_int{wire[0]}.to<u32>()) |
-                                  shift_left_bits<8u>(::safecpp::range_int{wire[1]}.to<u32>()) |
-                                  wire[2];
+            const auto frame_len =
+                shift_left_bits<16u>(::safecpp::range_int{wire[0]}.to<unsigned>()) |
+                shift_left_bits<8u>(::safecpp::range_int{wire[1]}.to<unsigned>()) | wire[2];
             REQUIRE(test::checked_test_sum(h2_token_len, frame_len) <= expected_h2_token_len);
             __builtin_memcpy(h2_token.data() + h2_token_len, wire + kFrameHeaderSize, frame_len);
             test::add_test_count(h2_token_len, frame_len);

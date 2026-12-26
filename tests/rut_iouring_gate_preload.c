@@ -487,7 +487,7 @@ static int setup_params_valid(const struct io_uring_params* params) {
         params->cq_off.flags != 10U * sizeof(uint32_t) ||
         params->cq_off.overflow != 11U * sizeof(uint32_t) || params->cq_off.cqes != 64U ||
         params->cq_off.resv1 != 0 || params->cq_off.user_addr != 0 ||
-        SAFECPP_REM_CONST(params->sq_off.array, _Alignof(uint32_t)) != 0 ||
+        SAFECPP_REM_CONST(params->sq_off.array, _Alignof(rut_iouring_gate_ring_word)) != 0 ||
         SAFECPP_REM_CONST(params->cq_off.cqes, _Alignof(struct io_uring_cqe)) != 0)
         return 0;
     return 1;

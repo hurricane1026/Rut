@@ -56,7 +56,7 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     // 9 actions: tick; remove either owner; arm/refresh either owner at
     // offsets 0, 1, 63. Repeated remove and re-arm exercise intrusive links.
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> step; step < depth; ++step) {
-        u32 action = remainder_const<9>(sequence);
+        auto action = remainder_const<9>(sequence);
         sequence = divide_const<9>(sequence);
         if (action == 0) {
             tick();

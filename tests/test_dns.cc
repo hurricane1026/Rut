@@ -132,8 +132,8 @@ struct Peer {
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
                 u8 prefix[2]{};
                 if (recv(client, prefix, 2, MSG_WAITALL) == 2) {
-                    const u32 length =
-                        shift_left_bits<8u>(range_int{prefix[0]}.to<u32>()) | prefix[1];
+                    const auto length =
+                        shift_left_bits<8u>(range_int{prefix[0]}.to<unsigned>()) | prefix[1];
                     if (length <= sizeof(packet) - 16 &&
                         recv(client, packet, length, MSG_WAITALL) == length) {
                         __atomic_add_fetch(&p.tcp_queries, 1u, __ATOMIC_RELAXED);

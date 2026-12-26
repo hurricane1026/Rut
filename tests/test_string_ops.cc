@@ -103,10 +103,10 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
     for ([[maybe_unused]] const auto sample :
          ::safecpp::checked_index_range<4096>::constant<4096>()) {
         char text[96], old[12], replacement[12], expected[1200];
-        const u32 size = remainder_const<sizeof(text)>(next());
+        const auto size = remainder_const<sizeof(text)>(next());
         const auto old_size =
             ::rut::test::checked_test_sum(1u, remainder_const<sizeof(old)>(next()));
-        const u32 new_size = remainder_const<sizeof(replacement)>(next());
+        const auto new_size = remainder_const<sizeof(replacement)>(next());
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size; ++i)
             text[i.index()] = ::rut::test::checked_test_integer<char>(remainder_const<4>(next()));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < old_size; ++i)

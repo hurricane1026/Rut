@@ -138,16 +138,18 @@ bool send_frame(int fd, const Frame& frame, int timeout_ms) {
 }
 
 bool valid_frame_header(const unsigned char* header, const Token& expected) {
-    const u32 magic = ::safecpp::range_int{header[0]}.to<u32>() |
-                      ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[1]}.to<u32>()) |
-                      ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[2]}.to<u32>()) |
-                      ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[3]}.to<u32>());
+    const auto magic =
+        ::safecpp::range_int{header[0]}.to<unsigned>() |
+        ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[1]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[2]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[3]}.to<unsigned>());
     const u16 version = ::safecpp::range_int{header[4]}.to<u16>() |
                         ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[5]}.to<u16>());
-    const u32 length = ::safecpp::range_int{header[8]}.to<u32>() |
-                       ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[9]}.to<u32>()) |
-                       ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[10]}.to<u32>()) |
-                       ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[11]}.to<u32>());
+    const auto length =
+        ::safecpp::range_int{header[8]}.to<unsigned>() |
+        ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[9]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[10]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[11]}.to<unsigned>());
     return magic == kMagic && version == kVersion && length <= kMaxPayload &&
            std::equal(header + 12, header + kHeaderBytes, expected.bytes.begin());
 }
@@ -157,10 +159,11 @@ bool receive_frame_until(int fd, Frame& frame, std::chrono::steady_clock::time_p
     if (!read_exact_until(fd, header.data(), header.size(), deadline)) return false;
     frame.type = ::safecpp::range_int{header[6]}.to<u16>() |
                  ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[7]}.to<u16>());
-    const u32 length = ::safecpp::range_int{header[8]}.to<u32>() |
-                       ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[9]}.to<u32>()) |
-                       ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[10]}.to<u32>()) |
-                       ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[11]}.to<u32>());
+    const auto length =
+        ::safecpp::range_int{header[8]}.to<unsigned>() |
+        ::safecpp::shift_left_bits<8>(::safecpp::range_int{header[9]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<16>(::safecpp::range_int{header[10]}.to<unsigned>()) |
+        ::safecpp::shift_left_bits<24>(::safecpp::range_int{header[11]}.to<unsigned>());
     std::copy(header.begin() + 12, header.end(), frame.token.bytes.begin());
     if (length > kMaxPayload || !valid_frame_header(header.data(), frame.token)) return false;
     frame.payload.assign(length, 0);

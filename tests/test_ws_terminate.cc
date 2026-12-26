@@ -2377,7 +2377,7 @@ TEST(ws_terminate, handler_close_emits_close_and_stops) {
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK(h.opcode == WsOpcode::Close);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1], 1000u);
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<unsigned>()) | pl[1], 1000u);
     CHECK_EQ(st.echo_close_code, 1000u);
 }
 
@@ -2604,7 +2604,7 @@ TEST(ws_terminate, handler_close_emits_configured_code) {
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK(h.opcode == WsOpcode::Close);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1],
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<unsigned>()) | pl[1],
              1008u);                      // forward leg carries 1008
     CHECK_EQ(st.echo_close_code, 1008u);  // echo leg will too
 }
@@ -2653,7 +2653,7 @@ TEST(ws_terminate, handler_close_tiny_message_keeps_code_when_room) {
     u8 pl[8];
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1], 1008u);
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<unsigned>()) | pl[1], 1008u);
 }
 
 TEST(ws_terminate, peer_close_reply_owns_exact_payload_in_both_roles) {

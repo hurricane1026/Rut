@@ -11813,9 +11813,9 @@ u32 h2_stream_reset_error(const u8* buf, u32 len, u32 stream_id) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.stream_id == stream_id &&
             h.length.value() == 4) {
             const u8* p = payload;
-            return ::safecpp::shift_left_bits<24>(::safecpp::range_int{p[0]}.to<u32>()) |
-                   ::safecpp::shift_left_bits<16>(::safecpp::range_int{p[1]}.to<u32>()) |
-                   ::safecpp::shift_left_bits<8>(::safecpp::range_int{p[2]}.to<u32>()) | p[3];
+            return ::safecpp::shift_left_bits<24>(::safecpp::range_int{p[0]}.to<unsigned>()) |
+                   ::safecpp::shift_left_bits<16>(::safecpp::range_int{p[1]}.to<unsigned>()) |
+                   ::safecpp::shift_left_bits<8>(::safecpp::range_int{p[2]}.to<unsigned>()) | p[3];
         }
     }
     return 0;
@@ -11845,10 +11845,10 @@ void dump_h2_tls_read_failure(const char* label,
     const u8* payload = nullptr;
     while (wire.next(h, payload)) {
         if (h.type == static_cast<u8>(Http2FrameType::RstStream) && h.length == 4) {
-            const u32 error =
-                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<u32>()) |
-                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<u32>()) |
-                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<u32>()) |
+            const auto error =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<unsigned>()) |
                 payload[3];
             fprintf(stderr,
                     "  frame type=RST_STREAM stream=%u flags=%u len=%u error=%u\n",
@@ -11857,15 +11857,15 @@ void dump_h2_tls_read_failure(const char* label,
                     h.length.to<Http2WireFrameLength>(),
                     error);
         } else if (h.type == static_cast<u8>(Http2FrameType::Goaway) && h.length >= 8) {
-            const u32 last_stream =
-                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<u32>()) |
-                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<u32>()) |
-                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<u32>()) |
+            const auto last_stream =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[0]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[1]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[2]}.to<unsigned>()) |
                 payload[3];
-            const u32 error =
-                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[4]}.to<u32>()) |
-                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[5]}.to<u32>()) |
-                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[6]}.to<u32>()) |
+            const auto error =
+                ::safecpp::shift_left_bits<24>(::safecpp::range_int{payload[4]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<16>(::safecpp::range_int{payload[5]}.to<unsigned>()) |
+                ::safecpp::shift_left_bits<8>(::safecpp::range_int{payload[6]}.to<unsigned>()) |
                 payload[7];
             fprintf(stderr,
                     "  frame type=GOAWAY last_stream=%u len=%u error=%u\n",
@@ -14286,7 +14286,7 @@ TEST(proxy_tls_iouring, keepalive_latency_bench) {
 
     if (completed > 0) {
         std::sort(lat_ns, lat_ns + completed);
-        const u32 kP50Idx = ::safecpp::divide_const<2>(completed);
+        const auto kP50Idx = ::safecpp::divide_const<2>(completed);
         const auto kP99Idx =
             ::safecpp::divide_const<100>(test::checked_test_product(completed, 99));
         const double rps = static_cast<double>(completed) * 1e9 / static_cast<double>(total_ns);
@@ -44190,9 +44190,9 @@ TEST(route, ordinary_source_validated_failure_late_successor_iouring) {
                     self->staged_send_type = static_cast<IoEventType>(user_data & 0xFFu);
                     self->staged_send_conn_id = ::safecpp::bounded_remainder<0x1000000u>(
                                                     ::safecpp::shift_right_bits<8>(user_data))
-                                                    .to<u32>();
+                                                    .to<unsigned>();
                     self->staged_send_generation =
-                        ::safecpp::shift_right_bounded<32>(user_data).to<u32>();
+                        ::safecpp::shift_right_bounded<32>(user_data).to<unsigned>();
                     const auto& send = loop->backend.send_state[self->conn_id];
                     self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
@@ -44857,9 +44857,9 @@ TEST(route, ordinary_source_validated_failure_late_strict_successor_iouring) {
                     self->staged_send_type = static_cast<IoEventType>(user_data & 0xFFu);
                     self->staged_send_conn_id = ::safecpp::bounded_remainder<0x1000000u>(
                                                     ::safecpp::shift_right_bits<8>(user_data))
-                                                    .to<u32>();
+                                                    .to<unsigned>();
                     self->staged_send_generation =
-                        ::safecpp::shift_right_bounded<32>(user_data).to<u32>();
+                        ::safecpp::shift_right_bounded<32>(user_data).to<unsigned>();
                     const auto& send = loop->backend.send_state[self->conn_id];
                     self->staged_response = send.src.data();
                     self->staged_response_len = send.remaining;
@@ -46036,7 +46036,7 @@ TEST(route, ordinary_source_coalesced_exact_strict_get_successor_iouring) {
                                         IoEventType::Send &&
                                     ::safecpp::bounded_remainder<0x1000000u>(
                                         ::safecpp::shift_right_bits<8>(user_data))
-                                            .to<u32>() == self->conn_id;
+                                            .to<unsigned>() == self->conn_id;
                                 if ((sqe.opcode == IORING_OP_SEND && sqe.fd == conn.fd) ||
                                     (direct_write_completion && target_identity)) {
                                     test::add_test_count(self->exact_target_send_sqe_count);

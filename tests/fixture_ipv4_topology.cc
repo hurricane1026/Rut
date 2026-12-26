@@ -2643,7 +2643,7 @@ static bool collect_ipv4_conflicts(const std::string& ip_path,
 static bool valid_gateway(const std::string& subnet, const std::string& gateway) {
     u32 low = 0, high = 0, value = 0;
     if (!parse_cidr(subnet, low, high) || !parse_ipv4(gateway, value)) return false;
-    const u32 first_octet = ::safecpp::shift_right_bits<24>(value);
+    const auto first_octet = ::safecpp::shift_right_bits<24>(value);
     return value > low && value < high && first_octet != 0 && first_octet != 127;
 }
 

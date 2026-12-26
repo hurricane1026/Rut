@@ -3898,10 +3898,11 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
         error = "stalling control did not reach readiness";
         ok = false;
     }
-    const u16 port = ::safecpp::bounded_remainder<65536>(
-                         ::safecpp::shift_left_bits<8>(::safecpp::range_int{ready[1]}.to<u32>()) |
-                         ::safecpp::range_int{ready[2]}.to<u32>())
-                         .to<u16>();
+    const u16 port =
+        ::safecpp::bounded_remainder<65536>(
+            ::safecpp::shift_left_bits<8>(::safecpp::range_int{ready[1]}.to<unsigned>()) |
+            ::safecpp::range_int{ready[2]}.to<unsigned>())
+            .to<u16>();
     // The control never exits on its own: the parent must treat it as an
     // abnormal stall and reap the whole owned tree plus its container.
     if (!reap_forked_control_tree(child, container)) {
@@ -4145,8 +4146,8 @@ struct HeldLoopbackPorts {
         static constexpr u16 kFirstPort = 1024u;
         static constexpr u16 kLastPort = 9999u;
         static constexpr u32 kPortCount = kLastPort - kFirstPort + 1u;
-        const u32 start = ::safecpp::remainder_const<kPortCount>(
-            ::rut::test::checked_test_integer<u32>(getpid()));
+        const auto start = ::safecpp::remainder_const<kPortCount>(
+            ::rut::test::checked_test_integer<unsigned>(getpid()));
         for (::safecpp::range_int<0, __int128_t{kPortCount} + 1> attempt; attempt < kPortCount;
              ++attempt) {
             const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -30625,9 +30626,9 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         return false;
     }
     const u64 recv_user_data = mapping.gate->recv_user_data;
-    const u32 recv_conn_id =
+    const auto recv_conn_id =
         ::safecpp::bounded_remainder<0x1000000u>(::safecpp::shift_right_bits<8>(recv_user_data))
-            .to<u32>();
+            .to<unsigned>();
     if (mapping.gate->target_pid != static_cast<u32>(rut_process.child.pid) ||
         mapping.gate->ring_fd < 0 || mapping.gate->intercepted_fd < 0 ||
         rut_downstream_gate_load(&mapping.gate->mode) != RUT_IOURING_GATE_MODE_COALESCED_INGRESS ||

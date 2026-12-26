@@ -676,7 +676,7 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
         bool fit = true;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
             const auto nl = test::checked_test_sum(1u, ::safecpp::remainder_const<20u>(next_rng()));
-            const u32 vl = ::safecpp::remainder_const<60u>(next_rng());
+            const auto vl = ::safecpp::remainder_const<60u>(next_rng());
             if (test::checked_test_sum(test::checked_test_sum(sp, nl), vl) > sizeof(src)) {
                 fit = false;
                 break;

@@ -58,7 +58,7 @@ TEST(string_split, matches_a_nonoverlapping_reference_on_repetitive_inputs) {
          ::safecpp::checked_index_range<2048>::constant<2048>()) {
         char text[80];
         char separator[16];
-        const u32 kLength = remainder_const<sizeof(text)>(kNext());
+        const auto kLength = remainder_const<sizeof(text)>(kNext());
         const auto kSeparatorLength =
             ::rut::test::checked_test_sum(1u, remainder_const<sizeof(separator)>(kNext()));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kLength; ++i)
