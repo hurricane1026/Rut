@@ -5528,3 +5528,9 @@ The [Azure Functions example](../examples/azure-function.rut) sends one
 bounded lookup to a fixed verified HTTPS function endpoint. Its
 [contract](azure-function.md) defines validation, secret handling and limits.
 This adds no language syntax.
+
+### Fixed OpenFunction adapter
+
+The [OpenFunction example](../examples/openfunction.rut) makes one fixed GET
+request to a verified HTTPS endpoint. Its [contract](openfunction.md) defines
+response validation, Basic credential handling and limits. This adds no syntax.
