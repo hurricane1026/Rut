@@ -5453,3 +5453,10 @@ The [MCP aggregation example](../examples/mcp-aggregate.rut) reuses the MCP
 helpers for two static, stateless upstream tools. Its
 [contract](mcp-aggregate.md) defines the per-call handshake, validation and
 observability limits. This adds no language syntax.
+
+### Fixed protected MCP resource
+
+The [protected MCP example](../examples/mcp-protected.rut) composes MCP helpers
+with verified HTTPS token introspection and static resource metadata. Its
+[contract](mcp-protected.md) defines the resource, policy and deployment limits.
+This adds no language syntax.

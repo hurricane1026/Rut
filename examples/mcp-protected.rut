@@ -1,0 +1,89 @@
+import "middleware/mcp.rut"
+
+func listTools() -> Json {
+    mcp.fixed("{\"result\":{\"tools\":[{\"name\":\"product_lookup\",\"description\":\"Look up a public product\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"^[a-zA-Z0-9_-]{1,32}$\"}},\"required\":[\"id\"],\"additionalProperties\":false}}]}}")
+}
+func lookup(_ key: str) -> Json {
+    guard let args = json.value({id:key}) else { nil }
+    guard let body = json(args) else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    guard let msg = json.value({method:"POST",headers:headers,body:body}) else { nil }
+    httpCall(env("PRODUCT_ENDPOINT"),msg,1000)
+}
+func productResult(_ reply: Json,_ key: str) -> Json {
+    guard let item = mcp.source(reply) else { mcp.unavailable() }
+    guard json.kind(item).or("") == "object" && json.count(item).or(-1)==2 && mcp.field(item,"/id").or("") == key else { mcp.unavailable() }
+    guard let text = mcp.field(item,"/name") else { mcp.unavailable() }
+    guard Bytes(text).count > 0 && Bytes(text).count <= 256 else { mcp.unavailable() }
+    guard let base = mcp.fixed("{\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\"}]}}") else { nil }
+    guard let value = json.value(text) else { nil }
+    json.set(base,"/result/content/0/text",value)
+}
+func invokeTool(_ doc: Json) -> Json {
+    guard mcp.field(doc,"/params/name").or("") == "product_lookup" else { mcp.invalidParams() }
+    guard let key = mcp.argument(doc) else { mcp.invalidParams() }
+    let pending = lookup(key)
+    guard let reply = pending else { mcp.unavailable() }
+    productResult(reply,key)
+}
+func dispatch(_ method: str,_ doc: Json) -> Json {
+    if method == "initialize" { mcp.initialize(doc) } else {
+        if method == "ping" { if mcp.emptyParams(doc) { mcp.fixed("{\"result\":{}}") } else { mcp.invalidParams() } } else {
+            if method == "tools/list" { if mcp.emptyParams(doc) { listTools() } else { mcp.invalidParams() } } else {
+                if method == "tools/call" { invokeTool(doc) } else {
+                    mcp.fixed("{\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}")
+                }
+            }
+        }
+    }
+}
+func responseFor(_ method: str,_ doc: Json) -> str {
+    guard let id = json.get(doc,"/id") else { nil }
+    guard mcp.validId(id) else { nil }
+    let pending = dispatch(method,doc)
+    guard let value = pending else { nil }
+    mcp.formatReply(id,value)
+}
+func authorize(_ auth: str) -> i32 {
+    guard let token = bearerToken(auth) else { 401 }
+    guard let msg = oauthIntrospectionRequest(token,env("INTROSPECTION_AUTH")) else { 503 }
+    let pending = httpCall(env("INTROSPECTION_ENDPOINT"),msg,1000)
+    guard let reply = pending else { 503 }
+    guard let doc = mcp.source(reply) else { 503 }
+    guard oauthIntrospectionValid(doc,"https://catalog.example/mcp") && mcp.field(doc,"/iss").or("")=="https://auth.example" else { 401 }
+    if jwtHasScope(doc,"catalog:read") { 200 } else { 403 }
+}
+route GET "/.well-known/oauth-protected-resource/mcp" {
+    guard req.path == "/.well-known/oauth-protected-resource/mcp" else { return 404 }
+    let metadata = "{\"resource\":\"https://catalog.example/mcp\",\"authorization_servers\":[\"https://auth.example\"],\"scopes_supported\":[\"catalog:read\"],\"bearer_methods_supported\":[\"header\"]}"
+    return response(200,body:metadata,headers:{"Content-Type":"application/json"})
+}
+route GET "/mcp" {
+    guard mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    let code = authorize(req.uniqueHeader("Authorization").or(""))
+    guard code != 401 else { return response(401,headers:{"WWW-Authenticate":"Bearer resource_metadata=\"https://catalog.example/.well-known/oauth-protected-resource/mcp\""}) }
+    guard code != 403 else { return response(403,headers:{"WWW-Authenticate":"Bearer error=\"insufficient_scope\", scope=\"catalog:read\""}) }
+    guard code == 200 else { return 503 }
+    return response(405,headers:{"Allow":"POST"})
+}
+func rpcResult(_ raw: str,_ count: i32,_ version: str) -> str {
+    guard let doc = json.parse(raw) else { nil }
+    guard let method = mcp.methodOf(doc) else { nil }
+    guard mcp.versionOK(method,count,version) else { nil }
+    if method == "notifications/initialized" && json.get(doc,"/id") == nil { "" } else { responseFor(method,doc) }
+}
+@requestBodyLimit(max: 4kb)
+route POST "/mcp" {
+    guard req.path == "/mcp" && mcp.hostOK(req.headerCount("Host"),req.header("Host").or("")) && mcp.originOK(req.headerCount("Origin"),req.header("Origin").or("")) else { return 403 }
+    let code = authorize(req.uniqueHeader("Authorization").or(""))
+    guard code != 401 else { return response(401,headers:{"WWW-Authenticate":"Bearer resource_metadata=\"https://catalog.example/.well-known/oauth-protected-resource/mcp\""}) }
+    guard code != 403 else { return response(403,headers:{"WWW-Authenticate":"Bearer error=\"insufficient_scope\", scope=\"catalog:read\""}) }
+    guard code == 200 else { return 503 }
+    guard req.uniqueHeader("Content-Type").or("").matches(re"(?i)^application/json(; *charset=utf-8)?$") && req.headerCount("Content-Encoding")==0 else { return 415 }
+    guard req.uniqueHeader("Accept").or("").matches(re"(?i)^(application/json, *text/event-stream|text/event-stream, *application/json)$") else { return 406 }
+    let result = rpcResult(req.body,req.headerCount("MCP-Protocol-Version"),req.header("MCP-Protocol-Version").or(""))
+    guard let body = result else { return 400 }
+    guard body != "" else { return response(202,body:"",headers:{"Cache-Control":"no-store"}) }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
