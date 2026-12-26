@@ -13,8 +13,10 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <openssl/bio.h>
+#include <openssl/bytestring.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/mem.h>
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
 #include <openssl/safestack.h>
@@ -33,6 +35,192 @@
 namespace rut {
 
 namespace {
+
+// The complete identity is read from one private regular file before publication.
+struct IdentityBuffer {
+    char data[65536]{};
+    ~IdentityBuffer() { OPENSSL_cleanse(data, sizeof(data)); }
+};
+
+[[nodiscard]] bool identity_space(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Validate the complete text before PEM_read_bio, which otherwise scans ahead.
+using IdentityOffset = range_int<0, 65537>;
+
+[[nodiscard]] bool identity_block(const char* text,
+                                  IdentityOffset length,
+                                  IdentityOffset& pos,
+                                  const char* begin,
+                                  const char* end,
+                                  IdentityOffset& start,
+                                  IdentityOffset& block_length) {
+    constexpr auto one = range_constant<1>();
+    while (pos < length.value() && identity_space(text[pos.index()]))
+        if (!pos.try_set((pos + one).value())) return false;
+    start = pos;
+    constexpr auto begin_length = range_constant<27>();
+    if (length - pos < 27 || memcmp(text + pos.index(), begin, 27) != 0 ||
+        !pos.try_set_at_most(pos + begin_length, length))
+        return false;
+    if (pos < length.value() && text[pos.index()] == '\r')
+        if (!pos.try_set((pos + one).value())) return false;
+    if (pos == length.value() || text[pos.index()] != '\n' || !pos.try_set((pos + one).value()))
+        return false;
+    constexpr auto end_length = range_constant<25>();
+    bool content = false;
+    while (pos < length.value()) {
+        if (length - pos >= 25 && memcmp(text + pos.index(), end, 25) == 0) {
+            if (!content || !pos.try_set_at_most(pos + end_length, length) ||
+                !block_length.try_set((pos - start).value()))
+                return false;
+            return pos == length.value() || identity_space(text[pos.index()]);
+        }
+        const char c = text[pos.index()];
+        if (!pos.try_set((pos + one).value())) return false;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '+' || c == '/' || c == '=') {
+            content = true;
+        } else if (c == '\n') {
+            continue;
+        } else if (c == '\r' && pos < length.value() && text[pos.index()] == '\n') {
+            if (!pos.try_set((pos + one).value())) return false;
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+[[nodiscard]] bool identity_pem(
+    const char* text, i64 length, const char* expected, unsigned char** data, long* data_length) {
+    int size = 0;
+    if (!range_int{length}.to(&size)) return false;
+    BIO* bio = BIO_new_mem_buf(text, size);
+    if (!bio) return false;
+    char* name = nullptr;
+    char* header = nullptr;
+    const bool ok = PEM_read_bio(bio, &name, &header, data, data_length) == 1 && name &&
+                    strcmp(name, expected) == 0 && header && header[0] == '\0' && *data_length > 0;
+    OPENSSL_free(name);
+    OPENSSL_free(header);
+    BIO_free(bio);
+    return ok;
+}
+
+[[nodiscard]] bool install_identity(SSL_CTX* ctx, const char* path) {
+    if (!path || !path[0]) return false;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat info{};
+    const bool stat_ok = fstat(fd, &info) == 0;
+    bool ok = stat_ok && S_ISREG(info.st_mode) && info.st_uid == geteuid() && info.st_nlink == 1 &&
+              ((info.st_mode & 07777) == 0400 || (info.st_mode & 07777) == 0600) &&
+              info.st_size > 0 && info.st_size <= 65536;
+    IdentityBuffer input;
+    IdentityOffset length;
+    IdentityOffset expected;
+    if (ok) ok = expected.try_set(info.st_size);
+    while (ok && length < expected.value()) {
+        IdentityOffset room;
+        if (!room.try_set((expected - length).value())) {
+            ok = false;
+            break;
+        }
+        const ssize_t n = read(fd, input.data + length.index(), room.to_u64());
+        if (n < 0 && errno == EINTR) continue;
+        IdentityOffset received;
+        if (n <= 0 || !received.try_set(n) ||
+            !length.try_set_at_most(length + received, expected)) {
+            ok = false;
+            break;
+        }
+    }
+    char extra = 0;
+    ssize_t remaining = -1;
+    if (ok) {
+        do {
+            remaining = read(fd, &extra, 1);
+        } while (remaining < 0 && errno == EINTR);
+        ok = remaining == 0;
+    }
+    if (close(fd) != 0) ok = false;
+    if (!ok) return false;
+    // CR must always belong to a CRLF pair, including between blocks.
+    constexpr auto one = range_constant<1>();
+    IdentityOffset i;
+    while (i < length.value()) {
+        const char c = input.data[i.index()];
+        if (!i.try_set((i + one).value())) return false;
+        if (c == '\0' || (c == '\r' && (i == length.value() || input.data[i.index()] != '\n')))
+            return false;
+    }
+    IdentityOffset pos, cert_start, cert_size, key_start, key_size;
+    if (!identity_block(input.data,
+                        length,
+                        pos,
+                        "-----BEGIN CERTIFICATE-----",
+                        "-----END CERTIFICATE-----",
+                        cert_start,
+                        cert_size) ||
+        !identity_block(input.data,
+                        length,
+                        pos,
+                        "-----BEGIN PRIVATE KEY-----",
+                        "-----END PRIVATE KEY-----",
+                        key_start,
+                        key_size))
+        return false;
+    while (pos < length.value() && identity_space(input.data[pos.index()]))
+        if (!pos.try_set((pos + one).value())) return false;
+    if (pos != length.value()) return false;
+    unsigned char* cert_der = nullptr;
+    unsigned char* key_der = nullptr;
+    long cert_len = 0, key_len = 0;
+    ok = identity_pem(input.data + cert_start.index(),
+                      cert_size.to<i64>(),
+                      "CERTIFICATE",
+                      &cert_der,
+                      &cert_len) &&
+         identity_pem(
+             input.data + key_start.index(), key_size.to<i64>(), "PRIVATE KEY", &key_der, &key_len);
+    X509* cert = nullptr;
+    EVP_PKEY* key = nullptr;
+    if (ok) {
+        const unsigned char* cursor = cert_der;
+        cert = d2i_X509(nullptr, &cursor, cert_len);
+        ok = cert && cursor == cert_der + cert_len;
+    }
+    if (ok) {
+        size_t size = 0;
+        ok = key_len > 0 && range_int{key_len}.try_to_unsigned(&size);
+        if (ok) {
+            CBS cbs;
+            CBS_init(&cbs, key_der, size);
+            key = EVP_parse_private_key(&cbs);
+            ok = key && CBS_len(&cbs) == 0;
+        }
+    }
+    if (ok) {
+        const ASN1_TIME* before = X509_get0_notBefore(cert);
+        const ASN1_TIME* after = X509_get0_notAfter(cert);
+        ok = before && after && X509_cmp_current_time(before) < 0 &&
+             X509_cmp_current_time(after) > 0 && X509_check_ca(cert) == 0 &&
+             X509_check_purpose(cert, X509_PURPOSE_SSL_SERVER, 0) == 1 &&
+             SSL_CTX_use_certificate(ctx, cert) == 1 && SSL_CTX_use_PrivateKey(ctx, key) == 1;
+    }
+    X509_free(cert);
+    EVP_PKEY_free(key);
+    OPENSSL_free(cert_der);
+    if (key_der) {
+        size_t size = 0;
+        if (key_len > 0 && range_int{key_len}.try_to_unsigned(&size))
+            OPENSSL_cleanse(key_der, size);
+        OPENSSL_free(key_der);
+    }
+    return ok;
+}
 
 // Cold startup only: one complete direct-issuer PEM CRL, at most 64 KiB.
 // Import CRLs explicitly so this file can never add a trusted CA certificate.
@@ -338,7 +526,8 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     SSL_CTX_free(context);
 }
 
-[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context(
+[[nodiscard]] static core::Expected<TlsServerOwner, Error> create_server_context(
+    const char* identity_path,
     const char* cert_path,
     const char* key_path,
     bool offer_h2,
@@ -364,10 +553,13 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION);
     SSL_CTX_set_mode(ssl_ctx, SSL_MODE_RELEASE_BUFFERS);
 
-    if (SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1) {
+    if (identity_path && !install_identity(ssl_ctx, identity_path)) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
-    if (SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1) {
+    if (!identity_path && SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1) {
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+    if (!identity_path && SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     if (SSL_CTX_check_private_key(ssl_ctx) != 1) {
@@ -396,6 +588,23 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     // Register ALPN negotiation. arg = ctx so the callback can read offer_h2.
     SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, ctx.get());
     return ctx;
+}
+
+[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context(
+    const char* cert_path,
+    const char* key_path,
+    bool offer_h2,
+    const char* client_ca_path,
+    const char* client_crl_path,
+    bool verify_crl_issuer) {
+    return create_server_context(
+        nullptr, cert_path, key_path, offer_h2, client_ca_path, client_crl_path, verify_crl_issuer);
+}
+
+[[nodiscard]] core::Expected<TlsServerOwner, Error> create_tls_server_context_from_identity_file(
+    const char* path, bool offer_h2) {
+    if (!path || !path[0]) return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    return create_server_context(path, nullptr, nullptr, offer_h2, nullptr, nullptr, false);
 }
 
 core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, i32 fd) {
