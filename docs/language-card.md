@@ -5515,3 +5515,9 @@ The [Solace publish example](../examples/solace-publish.rut) sends one bounded
 one-way persistent message to a fixed verified HTTPS endpoint. Its
 [contract](solace-publish.md) defines acknowledgement and delivery limits.
 This adds no language syntax.
+
+### Fixed Google Cloud Logging event
+
+The [Cloud Logging example](../examples/cloud-logging.rut) writes one fixed
+event after a validated read-only lookup. Its [contract](cloud-logging.md)
+defines acknowledgement, secret handling and delivery limits. This adds no syntax.
