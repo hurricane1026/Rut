@@ -1,0 +1,100 @@
+func field(_ doc: Json, _ pointer: str) -> str {
+    guard let value = json.get(doc,pointer) else { nil }
+    json.string(value)
+}
+func connectionValid(_ reply: Json) -> bool {
+    guard json.get(reply, "/headers/proxy-connection/0") == nil && json.get(reply, "/headers/connection/1") == nil else { false }
+    guard let first = json.get(reply, "/headers/connection/0") else { true }
+    guard let value = json.string(first) else { false }
+    value.matches(re"(?i)^(close|keep-alive)$")
+}
+func shape(_ doc: Json, _ count: i32) -> bool {
+    json.kind(doc).or("") == "object" && json.count(doc).or(-1) == count
+}
+func result(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard connectionValid(reply) && json.get(reply, "/headers/content-encoding/0") == nil else { nil }
+    guard let h = json.get(reply,"/headers/content-type") else { nil }
+    guard json.count(h).or(-1) == 1 && field(h,"/0").or("").matches(re"(?i)^application/json$") else { nil }
+    guard let body = field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+
+func wrap(_ doc:Json,_ extra:str,_ content:str) -> Json {
+    guard let body = json(doc) else { nil }
+    guard let base = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    guard let value = json.value(content) else { nil }
+    guard let headers = json.member(base,extra,value) else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func checked(_ reply:Json,_ key:str) -> str {
+    guard let doc = result(reply) else { nil }
+    guard shape(doc,2) && field(doc,"/id").or("") == key else { nil }
+    guard let name = field(doc,"/name") else { nil }
+    guard name.matches(re"^[a-z]{1,32}$") else { nil }
+    json(doc)
+}
+
+func chooseTrace(_ valid:bool,_ input:str,_ seed:str) -> str {
+    if valid { input.slice(3,35) } else { seed.slice(0,32) }
+}
+func flagText(_ sampled:bool) -> str {
+    if sampled { "-01" } else { "-00" }
+}
+func validParent(_ input:str) -> bool {
+    input.matches(re"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$") && input.slice(3,35).or("") != "00000000000000000000000000000000" && input.slice(36,52).or("") != "0000000000000000"
+}
+func spanMessage(_ trace:str,_ span:str,_ parent:str,_ seconds:i64) -> Json {
+    guard let ts = formatInt(seconds) else { nil }
+    guard let stamp = json.parse(ts + "000000") else { nil }
+    guard let endpoint = json.value({serviceName:"rut"}) else { nil }
+    guard let item = json.value({traceId:trace,id:span,parentId:parent,name:"lookup",kind:"CLIENT",timestamp:stamp,localEndpoint:endpoint}) else { nil }
+    guard let blank = json.parse("[null]") else { nil }
+    guard let batch = json.set(blank,"/0",item) else { nil }
+    wrap(batch,"Accept","application/json")
+}
+func readId(_ raw:str) -> Json {
+    guard let doc = json.parse(raw) else { nil }
+    guard shape(doc,1) else { nil }
+    guard let key = field(doc,"/id") else { nil }
+    guard key.matches(re"^[0-9]{1,4}$") else { nil }
+    doc
+}
+@requestBodyLimit(max: 2kb)
+route POST "/trace" {
+    guard req.path == "/trace" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = readId(req.body) else { return 422 }
+    let key = field(doc,"/id").or("")
+    let entropy = uuid()
+    guard let token = entropy else { return 503 }
+    guard let wire = context(req.uniqueHeader("traceparent").or(""),token) else { return 503 }
+    guard let message = wrap(doc,"traceparent",wire) else { return 503 }
+    guard let now = time.nowUnix() else { return 503 }
+    let r0 = httpCall(env("PRIMARY"),message,500)
+    let exported = publish(wire,req.uniqueHeader("traceparent").or(""),now)
+    guard let reply = r0 else { return 502 }
+    guard let body = checked(reply,key) else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+func publish(_ wire:str,_ raw:str,_ now:i64) -> bool {
+    if wire.matches(re"^.*-01$") {
+        guard let exportMsg = spanMessage(wire.slice(3,35).or(""),wire.slice(36,52).or(""),raw.slice(36,52).or(""),now) else { false }
+        let ack = httpCall(env("ZIP"),exportMsg,500)
+        guard let response = ack else { false }
+        json.int(json.get(response,"/status").or(response)).or(0) == 202
+    } else { false }
+}
+func context(_ input:str,_ token:str) -> str {
+    guard let seed = sha256(token) else { nil }
+    let valid = validParent(input)
+    let sampled = valid && input.matches(re"^.*[13579bdf]$")
+    guard let tid = chooseTrace(valid,input,seed) else { nil }
+    guard let span = seed.slice(32,48) else { nil }
+    let parent = input.slice(36,52).or("")
+    guard span != parent && span != "0000000000000000" && tid != "00000000000000000000000000000000" else { nil }
+    "00-" + tid + "-" + span + flagText(sampled)
+}
+
+
+route "/" { return 404 }
