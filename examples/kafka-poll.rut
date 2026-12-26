@@ -1,0 +1,33 @@
+import "../lib/clients/kafka_rest.rut"
+
+func batch(_ reply: Json) -> Json {
+    guard json.bool(json.get(reply,"/ok").or(reply)).or(false) && json.int(json.get(reply,"/status").or(reply)).or(0) == 200 else { nil }
+    guard kafka_rest.connectionValid(reply) && json.get(reply,"/headers/content-encoding/0") == nil else { nil }
+    guard let h = json.get(reply,"/headers/content-type") else { nil }
+    guard json.count(h).or(-1) == 1 && kafka_rest.field(h,"/0").or("").matches(re"(?i)^application/vnd[.]kafka[.]json[.]v2[+]json$") else { nil }
+    guard let body = kafka_rest.field(reply,"/body") else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    json.parse(body)
+}
+func record(_ rows: Json,_ pointer: str) -> bool {
+    guard let row = json.get(rows,pointer) else { false }
+    guard kafka_rest.shape(row,5) && kafka_rest.field(row,"/topic").or("") == "lookup" && kafka_rest.nullField(row,"/key") && kafka_rest.validOffset(row) else { false }
+    guard let event = json.get(row,"/value") else { false }
+    kafka_rest.shape(event,1) && kafka_rest.field(event,"/id").or("").matches(re"^[0-9]{1,4}$")
+}
+func rowsOk(_ rows: Json) -> bool {
+    guard json.kind(rows).or("") == "array" else { false }
+    let count = json.count(rows).or(-1)
+    count == 0 || (count == 1 && record(rows,"/0")) || (count == 2 && record(rows,"/0") && record(rows,"/1"))
+}
+route POST "/poll" {
+    guard req.path == "/poll" && req.body == "" else { return 400 }
+    guard let msg = json.parse("{\"method\":\"GET\",\"headers\":{\"Accept\":\"application/vnd.kafka.json.v2+json\"}}") else { return 503 }
+    let pending = httpCall(env("POLL"),msg,1000)
+    guard let reply = pending else { return 502 }
+    guard let rows = batch(reply) else { return 502 }
+    guard rowsOk(rows) else { return 502 }
+    guard let body = json(rows) else { return 502 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
