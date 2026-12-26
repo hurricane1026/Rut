@@ -102,9 +102,9 @@ TEST(grpc_proxy, stream_slot_visits_all_positions) {
         i64 visits = 0;
         do {
             const auto slot = grpc_stream_slot(start, step);
-            CHECK_EQ(
-                slot.value(),
-                test::checked_test_sum<i64>(cursor.value(), visits) % GrpcProxyState::kStreamSlots);
+            CHECK_EQ(slot.value(),
+                     remainder_const<GrpcProxyState::kStreamSlots>(
+                         test::checked_test_sum<i64>(cursor.value(), visits)));
             step = grpc_stream_slot(step, GrpcProxyState::Slot::constant<1>());
             test::add_test_count(visits);
         } while (step.value() != 0);
@@ -212,8 +212,9 @@ inline bool grpc_test_ssl_call(SSL* ssl,
             return false;
         }
         const u64 remaining = grpc_elapsed_us(deadline_us, now);
-        timeval timeout{test::checked_test_integer<time_t>(remaining / 1000000),
-                        test::checked_test_integer<suseconds_t>(remaining % 1000000)};
+        timeval timeout{
+            test::checked_test_integer<time_t>(divide_const<1000000u>(remaining)),
+            test::checked_test_integer<suseconds_t>(remainder_const<1000000u>(remaining))};
         if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
             *error_number = errno;
@@ -633,7 +634,8 @@ struct EchoServer {
                     for (const auto i : checked_index_range<sizeof(large_value)>::constant<sizeof(
                              large_value)>()) {
                         const auto scaled = i * range_constant<37>();
-                        i.at(large_value) = test::checked_test_sum<char>('!', scaled.value() % 94u);
+                        i.at(large_value) =
+                            test::checked_test_sum<char>('!', remainder_const<94>(scaled.value()));
                     }
                     initialized = true;
                 }
@@ -891,11 +893,12 @@ struct Client {
     int fd = -1;
     static u8 byte_at(decltype(Rpc::size) i) {
         const auto scaled = range_int{i} * range_constant<17>();
-        return bounded_remainder<256>(test::checked_test_sum<u64>(scaled.to_u64(), i / 256u))
+        return bounded_remainder<256>(
+                   test::checked_test_sum<u64>(scaled.to_u64(), divide_const<256u>(i)))
             .to<u8>();
     }
     Rpc* stream_rpc(decltype(nghttp2_frame_hd::stream_id) id) {
-        if (id <= 0 || id % 2 != 1) return nullptr;
+        if (id <= 0 || remainder_const<2>(id) != 1) return nullptr;
         const auto stream = range_int{id} - range_constant<1>();
         range_int<0, sizeof(rpcs) / sizeof(rpcs[0])> index;
         return index.try_set(stream.divided_by<2>().value()) ? &index.at(rpcs) : nullptr;
@@ -1755,7 +1758,7 @@ void h1_websocket_h2_case(rut::test::TestCase* _tc,
         shard->loop->force_close_all();
         CHECK_FALSE(shard->loop->grpc_upstreams.valid());
         CHECK_EQ(concurrency.inflight[0].load(std::memory_order_acquire), 0u);
-        CHECK_EQ(shard->epoch.epoch.load(std::memory_order_acquire) % 2, 0u);
+        CHECK_EQ(remainder_const<2u>(shard->epoch.epoch.load(std::memory_order_acquire)), 0u);
         if (shard->loop->listen_fd >= 0) {
             close(shard->loop->listen_fd);
             shard->loop->listen_fd = -1;
@@ -4417,14 +4420,14 @@ TEST(grpc_proxy, response_header_staging_failure_detaches_exchange) {
         const auto value_offset = offset + range_constant<14>();
         for (const auto j : checked_index_range<14>::constant<14>())
             (offset + j).at(x.response_mutation_storage) =
-                test::checked_test_sum<u8>('a', (i + j).value() % 26u);
+                test::checked_test_sum<u8>('a', remainder_const<26>((i + j).value()));
         auto state = (i + range_constant<1>()).to_u64();
         for (const auto j : checked_index_range<1010>::constant<1010>()) {
             const u64 next = test::checked_test_sum<u64>(
                 test::checked_test_product<u64>(state, 1664525u), 1013904223u);
             state = bounded_remainder<(u64{1} << 32u)>(next).to_u64();
             (value_offset + j).at(x.response_mutation_storage) =
-                alphabet[state % (sizeof(alphabet) - 1)];
+                alphabet[remainder_const<sizeof(alphabet) - 1>(state)];
         }
         auto& mutation = i.at(x.response_mutations);
         REQUIRE(mutation.name_offset.try_set(offset.value()));

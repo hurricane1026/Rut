@@ -20,7 +20,7 @@ static uint64_t random_state = 0x123456789abcdef;
 static uint64_t rng() {
     rut::ModularBits<uint64_t> state{random_state};
     state = state ^ state.shift_left<13>();
-    state = state ^ rut::ModularBits<uint64_t>{state.bits() >> 7u};
+    state = state ^ state.shift_right<7>();
     state = state ^ state.shift_left<17>();
     random_state = state.bits();
     return random_state;
@@ -83,8 +83,8 @@ int main() {
             "short_1_3", "i32_8_10", "i64_16_19", "mixed_1_19", "malformed", "leading_zeros"};
         for (const auto set : ::safecpp::checked_index_range<6>::constant<6>()) {
             for (auto& e : entries) {
-                uint64_t value = rng() >> 1;
-                if (set.to<unsigned>() == 0) value %= 1000;
+                uint64_t value = rut::shift_right_bits<1>(rng());
+                if (set.to<unsigned>() == 0) value = rut::remainder_const<1000>(value);
                 if (set.to<unsigned>() == 1)
                     value = (::rut::range_constant<10000000>() +
                              ::rut::bounded_remainder<2137483648ULL>(value))
@@ -101,7 +101,7 @@ int main() {
                         if (rut::mul_overflow(scale, 10u, &scale)) return 1;
                     if (!safecpp::try_unsigned_remainder(value, scale, &value)) return 1;
                 }
-                bool neg = (rng() % 4) == 0;
+                bool neg = rut::remainder_const<4>(rng()) == 0;
                 int count =
                     snprintf(e.text, sizeof(e.text), "%s%" PRIu64 "", neg ? "-" : "", value);
                 rut::range_int<0, sizeof(Entry::text)> length;
@@ -121,7 +121,8 @@ int main() {
                                          "--1",
                                          "+-1",
                                          "123e4"};
-                    const char* text = bad[rng() % (sizeof(bad) / sizeof(bad[0]))];
+                    const char* text =
+                        rut::bounded_remainder<sizeof(bad) / sizeof(bad[0])>(rng()).at(bad);
                     if (!length.try_set(strlen(text))) return 1;
                     e.len = length.to<decltype(e.len)>();
                     memcpy(e.text, text, e.len);

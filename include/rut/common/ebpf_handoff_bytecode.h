@@ -60,7 +60,8 @@ constexpr int kHandoffNotBudgetImm =
     (range_int<INT32_MIN, INT32_MIN + 1>{} + bounded_remainder<u64{1} << 31u>(~kHandoffBudgetMask))
         .to<int>();
 inline u32 handoff_budget(u64 control) {
-    return bounded_remainder<u64{kHandoffBudgetMask} + 1>(control >> 32u).to<unsigned>();
+    return bounded_remainder<u64{kHandoffBudgetMask} + 1>(shift_right_bits<32>(control))
+        .to<unsigned>();
 }
 namespace handoff_detail {
 struct Builder {

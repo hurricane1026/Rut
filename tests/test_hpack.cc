@@ -669,14 +669,14 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
 
     for ([[maybe_unused]] const auto iter :
          ::safecpp::checked_index_range<2000>::constant<2000>()) {
-        const auto nh = test::checked_test_sum(1u, next_rng() % 8);
+        const auto nh = test::checked_test_sum(1u, ::safecpp::remainder_const<8u>(next_rng()));
         // Generate `nh` headers into src, recording offsets.
         u32 sp = 0;
         u32 noff[8], nlen[8], voff[8], vlen[8];
         bool fit = true;
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < nh; ++i) {
-            const auto nl = test::checked_test_sum(1u, next_rng() % 20);
-            const u32 vl = next_rng() % 60;
+            const auto nl = test::checked_test_sum(1u, ::safecpp::remainder_const<20u>(next_rng()));
+            const u32 vl = ::safecpp::remainder_const<60u>(next_rng());
             if (test::checked_test_sum(test::checked_test_sum(sp, nl), vl) > sizeof(src)) {
                 fit = false;
                 break;
@@ -685,7 +685,8 @@ TEST(hpack_fuzz, encode_decode_roundtrip) {
             nlen[i.index()] = nl;
             // Names: printable, lowercase-ish (avoids ':' pseudo-header ambiguity).
             for (::safecpp::range_int<0> j; j < nl; ++j)
-                test::append_test_byte(src, sp) = test::checked_test_sum<u8>('a', next_rng() % 26u);
+                test::append_test_byte(src, sp) =
+                    test::checked_test_sum<u8>('a', ::safecpp::remainder_const<26u>(next_rng()));
             voff[i.index()] = sp;
             vlen[i.index()] = vl;
             // Values: full octet range to stress Huffman.

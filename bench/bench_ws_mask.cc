@@ -1,3 +1,5 @@
+#include "safecpp/checked_arithmetic.h"
+#include "safecpp/modular_int.h"
 #include "safecpp/range_int.h"
 
 // Benchmark-only payload preparation. No runtime dependency or allocation.
@@ -9,8 +11,8 @@ extern "C" void rut_bench_ws_mask(unsigned char* output,
     unsigned int word_key;
     __builtin_memcpy(&word_key, key, 4);
     const unsigned long long key64 = word_key;
-    const unsigned long long kMask = key64 | (key64 << 32);
-    const unsigned long words = length / 8;
+    const unsigned long long kMask = key64 | ::safecpp::shift_left_bits<32>(key64);
+    const unsigned long words = ::safecpp::divide_const<8>(length);
     for (::safecpp::range_int<0> i; i < words; ++i) {
         unsigned long long word;
         __builtin_memcpy(&word, input, 8);
@@ -19,7 +21,7 @@ extern "C" void rut_bench_ws_mask(unsigned char* output,
         input += 8;
         output += 8;
     }
-    const unsigned long tail = length % 8;
+    const unsigned long tail = ::safecpp::remainder_const<8>(length);
     for (::safecpp::range_int<0> offset; offset < tail; ++offset)
         output[offset.index()] = input[offset.index()] ^ key[offset.to_u64() & 3];
 }

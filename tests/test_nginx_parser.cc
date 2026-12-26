@@ -2,6 +2,7 @@
 #include "fixtures/nginx373_hide.inc"
 #include "fixtures/nginx373_nohide.inc"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/strict_local_response.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -14302,9 +14303,10 @@ TEST(nginx_parser,
         CHECK_EQ(parsed.value().listen.port, expected_listener_port);
         CHECK_EQ(parsed.value().exact_absolute_redirect.response.status, expected_status);
         const auto& address = parsed.value().location.proxy_pass.address;
-        const u32 upstream_ipv4 = static_cast<u32>(address[0]) << 24u |
-                                  static_cast<u32>(address[1]) << 16u |
-                                  static_cast<u32>(address[2]) << 8u | static_cast<u32>(address[3]);
+        const u32 upstream_ipv4 = shift_left_bits<24u>(::safecpp::range_int{address[0]}.to<u32>()) |
+                                  shift_left_bits<16u>(::safecpp::range_int{address[1]}.to<u32>()) |
+                                  shift_left_bits<8u>(::safecpp::range_int{address[2]}.to<u32>()) |
+                                  ::safecpp::range_int{address[3]}.to<u32>();
         CHECK_EQ(upstream_ipv4, expected_upstream_ipv4);
         CHECK_EQ(parsed.value().location.proxy_pass.port, expected_upstream_port);
         CHECK_FALSE(parsed.value().location.proxy_pass.has_uri);
@@ -14939,9 +14941,10 @@ TEST(nginx_parser,
         REQUIRE(server.location.proxy_pass.has_uri);
         CHECK(server.location.proxy_pass.uri.eq(lit_str("/")));
         const auto& address = server.location.proxy_pass.address;
-        const u32 actual_ipv4 = static_cast<u32>(address[0]) << 24u |
-                                static_cast<u32>(address[1]) << 16u |
-                                static_cast<u32>(address[2]) << 8u | static_cast<u32>(address[3]);
+        const u32 actual_ipv4 = shift_left_bits<24u>(::safecpp::range_int{address[0]}.to<u32>()) |
+                                shift_left_bits<16u>(::safecpp::range_int{address[1]}.to<u32>()) |
+                                shift_left_bits<8u>(::safecpp::range_int{address[2]}.to<u32>()) |
+                                ::safecpp::range_int{address[3]}.to<u32>();
         CHECK_EQ(actual_ipv4, upstream_ipv4);
         CHECK_EQ(server.location.proxy_pass.port, upstream_port);
         const auto lowered = nginx::lower_to_rut(server);
@@ -15578,9 +15581,10 @@ TEST(nginx_parser,
         CHECK(server.location.path.eq(lit_str("/api/")));
         CHECK(server.location.proxy_pass.uri.eq(lit_str("/v1/")));
         const auto& address = server.location.proxy_pass.address;
-        const u32 actual_ipv4 = static_cast<u32>(address[0]) << 24u |
-                                static_cast<u32>(address[1]) << 16u |
-                                static_cast<u32>(address[2]) << 8u | static_cast<u32>(address[3]);
+        const u32 actual_ipv4 = shift_left_bits<24u>(::safecpp::range_int{address[0]}.to<u32>()) |
+                                shift_left_bits<16u>(::safecpp::range_int{address[1]}.to<u32>()) |
+                                shift_left_bits<8u>(::safecpp::range_int{address[2]}.to<u32>()) |
+                                ::safecpp::range_int{address[3]}.to<u32>();
         CHECK_EQ(actual_ipv4, upstream_ipv4);
         CHECK_EQ(server.location.proxy_pass.port, upstream_port);
         const auto lowered = nginx::lower_to_rut(server);

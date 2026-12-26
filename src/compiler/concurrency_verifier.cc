@@ -307,9 +307,9 @@ struct Explorer {
             value = (ModularBits{value ^ state.locations[actor.index()]} *
                      ModularBits{u64{0x100000001b3ull}})
                         .bits();
-        value ^= value >> 33u;
+        value ^= shift_right_bits<33u>(value);
         value = (ModularBits{value} * ModularBits{u64{0xff51afd7ed558ccdull}}).bits();
-        return value ^ (value >> 33u);
+        return value ^ shift_right_bits<33u>(value);
     }
 
     bool equal(const State& a, const State& b) const {

@@ -26,7 +26,10 @@ template <typename Integer>
 void write_test_little_endian(Integer value, unsigned char (&bytes)[sizeof(Integer)]) {
     for (unsigned char& byte : bytes) {
         byte = checked_test_integer<unsigned char>(value & UINT8_MAX);
-        value = checked_test_integer<Integer>(value >> 8u);
+        if constexpr (sizeof(Integer) > 1)
+            value = safecpp::shift_right_bits<8>(value);
+        else
+            value = 0;
     }
 }
 

@@ -887,7 +887,7 @@ bool load_native_program(const char* source,
             u64 expires = 0;
             int status = 0;
             while (!g_startup_cancelled && status == 0) {
-                const u64 now = monotonic_us() / 1000;
+                const u64 now = divide_const<1000>(monotonic_us());
                 if (now >= deadline) break;
                 status = resolver.resolve(query,
                                           target.dns_host,

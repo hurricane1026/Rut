@@ -1,6 +1,7 @@
 #include "fixture_exact_input_file_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
@@ -123,7 +124,7 @@ bool random_hex(std::array<char, 33>& output) {
     constexpr char digits[] = "0123456789abcdef";
     char* next = output.data();
     for (const unsigned char byte : random) {
-        *next++ = digits[byte >> 4u];
+        *next++ = digits[::safecpp::shift_right_bits<4u>(byte)];
         *next++ = digits[byte & 15u];
     }
     return true;
@@ -413,7 +414,7 @@ bool ExactInputFileLease::create_impl(
         if (sub_overflow(size, offset, &amount))
             return creation_failed({FailurePhase::Write, EOVERFLOW}, diagnostic);
         if (hooks_.creation_fault == CreationFaultForTesting::WritePartial && !partial_injected) {
-            amount = std::max<std::size_t>(1u, amount / 2u);
+            amount = std::max<std::size_t>(1u, ::safecpp::divide_const<2u>(amount));
             partial_injected = true;
         }
         const ssize_t count = write(writer_fd_, static_cast<const char*>(bytes) + offset, amount);

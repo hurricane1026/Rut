@@ -362,7 +362,8 @@ TEST(ws_deflate,
                                WsDeflateStatus::Ok);
                     compressed.resize(compressed_length);
                     const auto& body = receive_compressed ? compressed : payload;
-                    const u32 half = static_cast<u32>(body.size()) / 2;
+                    const u32 half = ::safecpp::divide_const<2u>(
+                        ::rut::test::checked_test_integer<u32>(body.size()));
                     auto wire =
                         frame(WsOpcode::Text, false, masked, receive_compressed, body.data(), half);
                     const u8 ping_payload[] = {'p'};

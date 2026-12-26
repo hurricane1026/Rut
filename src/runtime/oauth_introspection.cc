@@ -2,6 +2,7 @@
 
 #include "rut/common/http_header_validation.h"
 #include "rut/common/integer_types.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/auth.h"
 #include "rut/runtime/crypto_c.h"
@@ -173,7 +174,7 @@ void form_value(Str value, json::Writer& form) {
         } else {
             const u64 kCode = kByte;
             form.put('%');
-            form.put(kHex[kCode >> 4u]);
+            form.put(kHex[shift_right_bits<4u>(kCode)]);
             form.put(kHex[kCode & 15u]);
         }
     }
@@ -257,7 +258,7 @@ bool oauth_client_basic_authorization(Str client_id, Str client_secret, json::Wr
             } else {
                 const u64 kCode = kByte;
                 form.put('%');
-                form.put(kHex[kCode >> 4u]);
+                form.put(kHex[shift_right_bits<4u>(kCode)]);
                 form.put(kHex[kCode & 15u]);
             }
         }

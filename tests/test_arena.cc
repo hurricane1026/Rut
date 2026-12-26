@@ -33,7 +33,8 @@ template <size_t Scale, size_t Divisor, size_t Length>
 static void fill_test_body_pattern(u8 (&bytes)[Length]) {
     for (auto i : checked_index_range<Length>::template constant<Length>()) {
         u64 pattern = 0;
-        if (mul_overflow(i.value(), Scale, &pattern) || !try_add_to(&pattern, i.to_u64() / Divisor))
+        if (mul_overflow(i.value(), Scale, &pattern) ||
+            !try_add_to(&pattern, divide_const<Divisor>(i.to_u64())))
             test::test_arithmetic_failure();
         i.at(bytes) = bounded_remainder<256>(pattern).template to<u8>();
     }
@@ -498,8 +499,8 @@ TEST(arena, alignment_8byte) {
     REQUIRE(a.init(4096).has_value());
     void* p1 = a.alloc(1);
     void* p2 = a.alloc(1);
-    CHECK_EQ(reinterpret_cast<u64>(p1) % 8, 0u);
-    CHECK_EQ(reinterpret_cast<u64>(p2) % 8, 0u);
+    CHECK_EQ(remainder_const<8>(reinterpret_cast<u64>(p1)), 0u);
+    CHECK_EQ(remainder_const<8>(reinterpret_cast<u64>(p2)), 0u);
     CHECK_EQ(static_cast<u8*>(p2) - static_cast<u8*>(p1), 8);
     a.destroy();
 }
@@ -509,7 +510,7 @@ TEST(arena, alignment_various_sizes) {
     REQUIRE(a.init(4096).has_value());
     for (::safecpp::range_int<1, 66> sz; sz <= 64; ++sz) {
         void* p = a.alloc(sz.to_u64());
-        CHECK_EQ(reinterpret_cast<u64>(p) % 8, 0u);
+        CHECK_EQ(remainder_const<8>(reinterpret_cast<u64>(p)), 0u);
     }
     a.destroy();
 }
@@ -2233,12 +2234,12 @@ TEST(arena, typed_allocations_honor_overalignment_after_unaligned_payload) {
     REQUIRE(arena.alloc(8));
     auto* value = arena.alloc_t<CacheAlignedValue>(123);
     REQUIRE(value);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(CacheAlignedValue)>(reinterpret_cast<uintptr_t>(value)), 0u);
     CHECK_EQ(value->value, 123u);
     REQUIRE(arena.alloc(8));
     auto* values = arena.alloc_array<WideAlignedValue>(3);
     REQUIRE(values);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(values) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(WideAlignedValue)>(reinterpret_cast<uintptr_t>(values)), 0u);
     CHECK_EQ(values[0].value, 91u);
     CHECK_EQ(values[2].value, 91u);
     values[1].value = 117;
@@ -2260,12 +2261,12 @@ TEST(arena, typed_overalignment_holds_across_block_growth_and_reset) {
     auto* value = arena.alloc_t<WideAlignedValue>();
     REQUIRE(value);
     CHECK(arena.space_allocated() > allocated);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(value) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(WideAlignedValue)>(reinterpret_cast<uintptr_t>(value)), 0u);
     CHECK_EQ(value->value, 91u);
     arena.reset();
     auto* again = arena.alloc_t<CacheAlignedValue>();
     REQUIRE(again);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(again) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(CacheAlignedValue)>(reinterpret_cast<uintptr_t>(again)), 0u);
     CHECK_EQ(again->value, 73u);
     arena.destroy();
 }
@@ -2275,11 +2276,11 @@ TEST_F(SliceArenaF, typed_overalignment_for_objects_and_arrays) {
     REQUIRE(self.a.alloc(8));
     auto* object = self.a.alloc_t<CacheAlignedValue>(19);
     REQUIRE(object);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(object) % alignof(CacheAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(CacheAlignedValue)>(reinterpret_cast<uintptr_t>(object)), 0u);
     CHECK_EQ(object->value, 19u);
     auto* array = self.a.alloc_array<WideAlignedValue>(2);
     REQUIRE(array);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(array) % alignof(WideAlignedValue), 0u);
+    CHECK_EQ(remainder_const<alignof(WideAlignedValue)>(reinterpret_cast<uintptr_t>(array)), 0u);
     CHECK_EQ(array[0].value, 91u);
     CHECK_EQ(array[1].value, 91u);
 }

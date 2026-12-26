@@ -2,6 +2,7 @@
 
 #include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
@@ -483,8 +484,9 @@ void child_main(int ready_fd,
         }
     }
     if (delay_ms != 0) {
-        timespec delay{static_cast<time_t>(delay_ms / 1000u),
-                       ::rut::test::checked_test_product<long>(delay_ms % 1000u, 1000000u)};
+        timespec delay{
+            ::rut::test::checked_test_integer<time_t>(divide_const<1000u>(delay_ms)),
+            ::rut::test::checked_test_product<long>(remainder_const<1000u>(delay_ms), 1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -498,8 +500,9 @@ void child_main(int ready_fd,
     }
     if (post_ready_delay_ms != 0) {
         timespec delay{
-            ::rut::test::checked_test_integer<time_t>(post_ready_delay_ms / 1000u),
-            ::rut::test::checked_test_product<long>(post_ready_delay_ms % 1000u, 1000000u)};
+            ::rut::test::checked_test_integer<time_t>(divide_const<1000u>(post_ready_delay_ms)),
+            ::rut::test::checked_test_product<long>(remainder_const<1000u>(post_ready_delay_ms),
+                                                    1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -514,8 +517,9 @@ void child_main(int ready_fd,
     if (close(release_fd) != 0 && prepared) _exit(129);
     if (release == kRelease && post_release_delay_ms != 0) {
         timespec delay{
-            ::rut::test::checked_test_integer<time_t>(post_release_delay_ms / 1000u),
-            ::rut::test::checked_test_product<long>(post_release_delay_ms % 1000u, 1000000u)};
+            ::rut::test::checked_test_integer<time_t>(divide_const<1000u>(post_release_delay_ms)),
+            ::rut::test::checked_test_product<long>(remainder_const<1000u>(post_release_delay_ms),
+                                                    1000000u)};
         while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
         }
     }
@@ -526,9 +530,11 @@ void child_main(int ready_fd,
             const unsigned int value =
                 static_cast<unsigned int>(error_number == 0 ? EIO : error_number);
             frame[8] = static_cast<unsigned char>(value & 0xffu);
-            frame[9] = static_cast<unsigned char>((value >> 8u) & 0xffu);
-            frame[10] = static_cast<unsigned char>((value >> 16u) & 0xffu);
-            frame[11] = static_cast<unsigned char>((value >> 24u) & 0xffu);
+            frame[9] =
+                ::safecpp::bounded_remainder<256>(shift_right_bits<8u>(value)).to<unsigned char>();
+            frame[10] =
+                ::safecpp::bounded_remainder<256>(shift_right_bits<16u>(value)).to<unsigned char>();
+            frame[11] = ::safecpp::shift_right_bounded<24u>(value).to<unsigned char>();
             for (;;) {
                 const ssize_t written = write(exec_status_fd, frame, sizeof(frame));
                 if (written < 0 && errno == EINTR) continue;
@@ -1636,9 +1642,10 @@ bool PausedChildLease::cleanup(std::chrono::steady_clock::time_point deadline,
         owned_sigkill_sent_ = true;
         if (settlement_) settlement_->sigkill_sent = true;
         if (post_sigkill_delay_ms_ != 0) {
-            timespec delay{
-                ::rut::test::checked_test_integer<time_t>(post_sigkill_delay_ms_ / 1000u),
-                ::rut::test::checked_test_product<long>(post_sigkill_delay_ms_ % 1000u, 1000000u)};
+            timespec delay{::rut::test::checked_test_integer<time_t>(
+                               divide_const<1000u>(post_sigkill_delay_ms_)),
+                           ::rut::test::checked_test_product<long>(
+                               remainder_const<1000u>(post_sigkill_delay_ms_), 1000000u)};
             while (nanosleep(&delay, &delay) != 0 && errno == EINTR) {
             }
         }

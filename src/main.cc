@@ -308,7 +308,7 @@ static void write_memlock_limit(rlim_t v) {
     if (v == RLIM_INFINITY) {
         write_str("unlimited");
     } else {
-        write_u64(u64{v} / 1024);
+        write_u64(divide_const<1024>(u64{v}));
         write_str(" KiB");
     }
 }

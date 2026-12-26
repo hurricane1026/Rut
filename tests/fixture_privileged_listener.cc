@@ -1,6 +1,7 @@
 #include "fixture_privileged_listener.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "rut/runtime/error.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
@@ -28,13 +29,14 @@ void fail(Diagnostic& diagnostic,
 }
 
 bool is_loopback(std::uint32_t address) {
-    return (address >> 24u) == 127u;
+    return shift_right_bits<24u>(address) == 127u;
 }
 
 std::string ipv4_text(std::uint32_t address) {
-    return std::to_string((address >> 24u) & 0xffu) + "." +
-           std::to_string((address >> 16u) & 0xffu) + "." +
-           std::to_string((address >> 8u) & 0xffu) + "." + std::to_string(address & 0xffu);
+    return std::to_string(shift_right_bits<24u>(address) & 0xffu) + "." +
+           std::to_string(shift_right_bits<16u>(address) & 0xffu) + "." +
+           std::to_string(shift_right_bits<8u>(address) & 0xffu) + "." +
+           std::to_string(address & 0xffu);
 }
 
 bool parse_unsigned(std::string_view value, int base, std::uint64_t maximum, std::uint64_t& out) {
@@ -78,8 +80,8 @@ bool parse_endpoint(std::string_view token, std::uint32_t& ipv4, std::uint16_t& 
         !parse_unsigned(token.substr(9u, 4u), 16, 0xffffu, raw_port))
         return false;
     const std::uint32_t value = static_cast<std::uint32_t>(raw_address);
-    ipv4 = ((value & 0x000000ffu) << 24u) | ((value & 0x0000ff00u) << 8u) |
-           ((value & 0x00ff0000u) >> 8u) | ((value & 0xff000000u) >> 24u);
+    ipv4 = shift_left_bits<24u>(value & 0x000000ffu) | shift_left_bits<8u>(value & 0x0000ff00u) |
+           shift_right_bits<8u>(value & 0x00ff0000u) | shift_right_bits<24u>(value & 0xff000000u);
     port = static_cast<std::uint16_t>(raw_port);
     return true;
 }

@@ -30,7 +30,7 @@ struct WideIntegerBits {
             return false;
         }
         if (add_overflow(bits & UINT64_MAX, __uint128_t{0}, out_low)) return false;
-        return !add_overflow(bits >> 64u, __uint128_t{0}, out_high);
+        return !add_overflow(shift_right_bits<64>(bits), __uint128_t{0}, out_high);
     }
     constexpr void set(__int128 value) {
         if (!try_set_bits(value, &low, &high)) {

@@ -103,15 +103,17 @@ TEST(string_ops, literal_replacement_matches_independent_nonoverlapping_referenc
     for ([[maybe_unused]] const auto sample :
          ::safecpp::checked_index_range<4096>::constant<4096>()) {
         char text[96], old[12], replacement[12], expected[1200];
-        const u32 size = next() % sizeof(text);
-        const auto old_size = ::rut::test::checked_test_sum(1u, next() % sizeof(old));
-        const u32 new_size = next() % sizeof(replacement);
+        const u32 size = remainder_const<sizeof(text)>(next());
+        const auto old_size =
+            ::rut::test::checked_test_sum(1u, remainder_const<sizeof(old)>(next()));
+        const u32 new_size = remainder_const<sizeof(replacement)>(next());
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < size; ++i)
-            text[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
+            text[i.index()] = ::rut::test::checked_test_integer<char>(remainder_const<4>(next()));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < old_size; ++i)
-            old[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
+            old[i.index()] = ::rut::test::checked_test_integer<char>(remainder_const<4>(next()));
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < new_size; ++i)
-            replacement[i.index()] = ::rut::test::checked_test_integer<char>(next() % 4);
+            replacement[i.index()] =
+                ::rut::test::checked_test_integer<char>(remainder_const<4>(next()));
         u32 written = 0;
         for (range_int<0, __int128_t{UINT32_MAX} + 1> i; i < size;) {
             size_t remaining = 0;

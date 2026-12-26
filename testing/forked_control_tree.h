@@ -123,7 +123,7 @@ inline long long control_now_ms() {
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
     long long millis = 0;
     if (safecpp::mul_overflow(now.tv_sec, 1000, &millis) ||
-        !safecpp::try_add_to(&millis, now.tv_nsec / 1000000))
+        !safecpp::try_add_to(&millis, safecpp::divide_const<1000000>(now.tv_nsec)))
         return -1;
     return millis;
 }

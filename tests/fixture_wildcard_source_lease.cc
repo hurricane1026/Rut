@@ -1,6 +1,7 @@
 #include "fixture_wildcard_source_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "safecpp/checked_index_range.h"
 #include <array>
 #include <cerrno>
@@ -218,7 +219,7 @@ bool random_quarantine_name(std::string& name) {
     if (add_overflow(name.size(), kHexBytes, &name_capacity)) return false;
     name.reserve(name_capacity);
     for (const unsigned char byte : random) {
-        name.push_back(hex[byte >> 4u]);
+        name.push_back(hex[::safecpp::shift_right_bits<4u>(byte)]);
         name.push_back(hex[byte & 0x0fu]);
     }
     return true;

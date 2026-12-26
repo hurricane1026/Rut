@@ -1,6 +1,10 @@
 #pragma once
 
 #include "downstream_publication_gate.h"
+#ifdef __cplusplus
+#include "safecpp/checked_arithmetic.h"
+#include "safecpp/modular_int.h"
+#endif
 
 #include <pthread.h>
 #include <stdint.h>
@@ -93,7 +97,11 @@ static inline int rut_iouring_gate_recv_shape_matches(uint32_t flags,
  * generation in the high word.  Do not mistake upstream/control tokens for a
  * downstream owner merely because their low event byte is Recv. */
 static inline int rut_iouring_gate_recv_target_user_data_valid(uint64_t user_data) {
-    const uint64_t high = user_data >> 32;
+#ifdef __cplusplus
+    const uint64_t high = ::safecpp::shift_right_bits<32u>(user_data);
+#else
+    const uint64_t high = SAFECPP_SHR_CONST(user_data, 32u);
+#endif
     return (user_data & UINT64_C(0xff)) == 1U &&
            (high & UINT32_C(0xc0000000)) == UINT32_C(0x40000000) &&
            (high & RUT_IOURING_GATE_RECV_TARGET_MASK) != 0 &&
@@ -123,9 +131,15 @@ static inline int rut_iouring_gate_send_event_matches(uint64_t current_send_user
 
 static inline int rut_iouring_gate_send_connection_matches(uint64_t captured_recv_user_data,
                                                            uint64_t current_send_user_data) {
+#ifdef __cplusplus
+    const uint64_t recv_shifted = ::safecpp::shift_right_bits<8u>(captured_recv_user_data);
+    const uint64_t send_shifted = ::safecpp::shift_right_bits<8u>(current_send_user_data);
+#else
+    const uint64_t recv_shifted = SAFECPP_SHR_CONST(captured_recv_user_data, 8u);
+    const uint64_t send_shifted = SAFECPP_SHR_CONST(current_send_user_data, 8u);
+#endif
     return rut_iouring_gate_recv_capture_present(captured_recv_user_data) &&
-           ((captured_recv_user_data >> 8) & UINT64_C(0xffffff)) ==
-               ((current_send_user_data >> 8) & UINT64_C(0xffffff));
+           (recv_shifted & UINT64_C(0xffffff)) == (send_shifted & UINT64_C(0xffffff));
 }
 
 static inline int rut_iouring_gate_send_owner_matches(uint64_t captured_recv_user_data,
@@ -280,8 +294,17 @@ static inline int rut_iouring_gate_lock_identity(struct rut_iouring_gate* gate, 
     struct timespec deadline;
     if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) return 0;
     long nanoseconds = 0;
-    if (SAFECPP_ADD_OVERFLOW(deadline.tv_sec, timeout_ms / 1000, &deadline.tv_sec) ||
-        SAFECPP_MUL_OVERFLOW(timeout_ms % 1000, 1000000L, &nanoseconds) ||
+#ifdef __cplusplus
+    const int timeout_sec = ::safecpp::divide_const<1000>(timeout_ms);
+    const int timeout_rem = ::safecpp::remainder_const<1000>(timeout_ms);
+#else
+    size_t timeout_u = 0;
+    if (SAFECPP_ADD_OVERFLOW(timeout_ms, 0, &timeout_u)) return 0;
+    const size_t timeout_sec = SAFECPP_DIV_CONST(timeout_u, 1000u);
+    const uint64_t timeout_rem = SAFECPP_REM_CONST(timeout_u, 1000u);
+#endif
+    if (SAFECPP_ADD_OVERFLOW(deadline.tv_sec, timeout_sec, &deadline.tv_sec) ||
+        SAFECPP_MUL_OVERFLOW(timeout_rem, 1000000L, &nanoseconds) ||
         SAFECPP_ADD_OVERFLOW(deadline.tv_nsec, nanoseconds, &deadline.tv_nsec))
         return 0;
     if (deadline.tv_nsec >= 1000000000L) {
@@ -321,8 +344,17 @@ static inline int rut_iouring_gate_wait_until(struct rut_iouring_gate* gate,
         int64_t remaining = 0;
         if (SAFECPP_SUB_OVERFLOW(deadline, now, &remaining)) return 0;
         struct timespec timeout;
-        if (SAFECPP_ADD_OVERFLOW(remaining / 1000, 0, &timeout.tv_sec) ||
-            SAFECPP_MUL_OVERFLOW(remaining % 1000, 1000000L, &timeout.tv_nsec))
+#ifdef __cplusplus
+        const int64_t rem_sec = ::safecpp::divide_const<1000>(remaining);
+        const int64_t rem_ms = ::safecpp::remainder_const<1000>(remaining);
+#else
+        size_t rem_u = 0;
+        if (SAFECPP_ADD_OVERFLOW(remaining, 0, &rem_u)) return 0;
+        const size_t rem_sec = SAFECPP_DIV_CONST(rem_u, 1000u);
+        const uint64_t rem_ms = SAFECPP_REM_CONST(rem_u, 1000u);
+#endif
+        if (SAFECPP_ADD_OVERFLOW(rem_sec, 0, &timeout.tv_sec) ||
+            SAFECPP_MUL_OVERFLOW(rem_ms, 1000000L, &timeout.tv_nsec))
             return 0;
         const long rc = syscall(SYS_futex, &gate->state, FUTEX_WAIT, current, &timeout, 0, 0);
         if (rc == 0 || errno == EAGAIN || errno == EINTR) continue;

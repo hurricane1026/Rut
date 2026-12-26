@@ -9769,7 +9769,8 @@ template <typename Predicate>
     // the shared subtrees once per incoming edge.
     if (visited != nullptr) {
         const u64 address = reinterpret_cast<u64>(&value);
-        const u64 mixed = (address >> 3u) ^ (address >> 11u) ^ (address >> 19u);
+        const u64 mixed = shift_right_bits<3u>(address) ^ shift_right_bits<11u>(address) ^
+                          shift_right_bits<19u>(address);
         auto slot_index = bounded_remainder<kHirExpressionVisitCapacity>(mixed);
         bool inserted = false;
         for (range_int<0, kHirExpressionVisitCapacity + 1> probes;

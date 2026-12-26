@@ -1538,7 +1538,7 @@ inline int recv_timeout(int fd, char* buf, size_t len, int ms) {
         if (remaining > 0 && !left.try_set(remaining)) return -EOVERFLOW;
         timeval tv{};
         const auto millis = bounded_remainder<1000>(left.to_u64());
-        if (add_overflow(left.value() / 1000, 0, &tv.tv_sec) ||
+        if (add_overflow(divide_const<1000>(left.value()), 0, &tv.tv_sec) ||
             mul_overflow(millis.value(), 1000, &tv.tv_usec))
             return -EOVERFLOW;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));

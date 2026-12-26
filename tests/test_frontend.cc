@@ -27,6 +27,7 @@
 #include "rs256_fixture.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
 #include "rut/compiler/lower_rir.h"
@@ -2454,10 +2455,11 @@ TEST(frontend, rir_verifier_e2e_reports_invalid_yield_next_state) {
 
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
-    const u64 kind = (packed >> 48) & 0xffu;
+    const u64 kind = ::safecpp::shift_right_bits<48>(packed) & 0xffu;
     const auto next = test::checked_test_sum(fn.yield_count, 1u);
     const u64 state = test::checked_test_product<u64>(next, u64{1} << 32);
-    yield->imm.i64_val = test::checked_test_integer<i64>((kind << 48) | state | payload);
+    yield->imm.i64_val =
+        test::checked_test_integer<i64>(::safecpp::shift_left_bits<48>(kind) | state | payload);
 
     auto verified = rir::verify_module(rir.module);
     REQUIRE(!verified.ok);
@@ -2479,9 +2481,10 @@ TEST(frontend, rir_verifier_e2e_reports_invalid_encoded_yield_kind) {
 
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
-    const u64 next_state = (packed >> 32) & 0xffffu;
+    const u64 next_state = ::safecpp::shift_right_bits<32>(packed) & 0xffffu;
     yield->imm.i64_val =
-        static_cast<i64>((static_cast<u64>(99) << 48) | (next_state << 32) | payload);
+        ::safecpp::signed_wrapping_value(::safecpp::shift_left_bits<48>(u64{99}) |
+                                         ::safecpp::shift_left_bits<32>(next_state) | payload);
 
     auto verified = rir::verify_module(rir.module);
     REQUIRE(!verified.ok);
@@ -2504,9 +2507,11 @@ TEST(frontend, rir_verifier_e2e_reports_unsupported_lowered_yield_kind) {
 
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
-    const u64 next_state = (packed >> 32) & 0xffffu;
-    yield->imm.i64_val = static_cast<i64>((static_cast<u64>(jit::YieldKind::HttpPost) << 48) |
-                                          (next_state << 32) | payload);
+    const u64 next_state = ::safecpp::shift_right_bits<32>(packed) & 0xffffu;
+    yield->imm.i64_val = ::safecpp::signed_wrapping_value(
+        ::safecpp::shift_left_bits<48>(
+            ::safecpp::range_int{std::to_underlying(jit::YieldKind::HttpPost)}.to_u64()) |
+        ::safecpp::shift_left_bits<32>(next_state) | payload);
     fn.yield_kinds[0] = static_cast<u8>(jit::YieldKind::HttpPost);
 
     auto verified = rir::verify_module(rir.module);
@@ -2552,10 +2557,11 @@ TEST(frontend, rir_verifier_e2e_reports_invalid_yield_runtime_protocol) {
     REQUIRE(fn.yield_payload != nullptr);
 
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
-    const u64 next_state = (packed >> 32) & 0xffffu;
-    const u64 kind = (packed >> 48) & 0xffu;
+    const u64 next_state = ::safecpp::shift_right_bits<32>(packed) & 0xffffu;
+    const u64 kind = ::safecpp::shift_right_bits<48>(packed) & 0xffu;
     REQUIRE_EQ(kind, static_cast<u64>(jit::YieldKind::UpstreamConnect));
-    yield->imm.i64_val = static_cast<i64>((kind << 48) | (next_state << 32));
+    yield->imm.i64_val = ::safecpp::signed_wrapping_value(
+        ::safecpp::shift_left_bits<48>(kind) | ::safecpp::shift_left_bits<32>(next_state));
     fn.yield_payload[0] = 0;
 
     auto verified = rir::verify_module(rir.module);
@@ -2585,10 +2591,11 @@ TEST(frontend, rir_verifier_e2e_reports_targetless_upstream_io_yield) {
     REQUIRE(fn.yield_payload != nullptr);
 
     const u64 packed = static_cast<u64>(yield->imm.i64_val);
-    const u64 next_state = (packed >> 32) & 0xffffu;
-    const u64 kind = (packed >> 48) & 0xffu;
+    const u64 next_state = ::safecpp::shift_right_bits<32>(packed) & 0xffffu;
+    const u64 kind = ::safecpp::shift_right_bits<48>(packed) & 0xffu;
     REQUIRE_EQ(kind, static_cast<u64>(jit::YieldKind::UpstreamRecv));
-    yield->imm.i64_val = static_cast<i64>((kind << 48) | (next_state << 32));
+    yield->imm.i64_val = ::safecpp::signed_wrapping_value(
+        ::safecpp::shift_left_bits<48>(kind) | ::safecpp::shift_left_bits<32>(next_state));
     fn.yield_payload[0] = 0;
 
     auto verified = rir::verify_module(rir.module);
@@ -2616,9 +2623,9 @@ TEST(frontend, rir_verifier_e2e_reports_duplicate_yield_next_state) {
 
     const u64 packed = static_cast<u64>(second_yield->imm.i64_val);
     const u64 payload = packed & 0xffffffffu;
-    const u64 kind = (packed >> 48) & 0xffu;
-    second_yield->imm.i64_val =
-        static_cast<i64>((kind << 48) | (static_cast<u64>(1) << 32) | payload);
+    const u64 kind = ::safecpp::shift_right_bits<48>(packed) & 0xffu;
+    second_yield->imm.i64_val = ::safecpp::signed_wrapping_value(
+        ::safecpp::shift_left_bits<48>(kind) | ::safecpp::shift_left_bits<32>(u64{1}) | payload);
 
     auto verified = rir::verify_module(rir.module);
     REQUIRE(!verified.ok);
@@ -2912,11 +2919,11 @@ static std::string make_eighty_route_source() {
     source.reserve(80u * 40u);
     for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
         source += "route ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
         source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "200" : "201";
         source += " }\n";
     }
     return source;
@@ -2927,11 +2934,11 @@ static std::string make_653_slot_route_source() {
     source.reserve(4u * 1024u);
     for (::safecpp::range_int<0, 92> i; i < 91; ++i) {
         source += "route ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "GET" : "POST";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "GET" : "POST";
         source += " \"/capacity/";
         source += std::to_string(i.to<unsigned>());
         source += "\" { return ";
-        source += (i.to<unsigned>() % 2u == 0u) ? "200" : "201";
+        source += (::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u) ? "200" : "201";
         source += " }\n";
     }
     for (::safecpp::range_int<91, 94> i; i < 93; ++i) {
@@ -2964,7 +2971,9 @@ TEST(frontend, eighty_route_source_reaches_verified_rir_without_token_overflow) 
     REQUIRE(verified.ok);
     for (::safecpp::range_int<0, 81> i; i < 80; ++i) {
         const auto& fn = rir.module.functions[i.index()];
-        CHECK_EQ(fn.http_method, i.to<unsigned>() % 2u == 0u ? kRouteMethodGet : kRouteMethodPost);
+        CHECK_EQ(fn.http_method,
+                 ::safecpp::remainder_const<2u>(i.to<unsigned>()) == 0u ? kRouteMethodGet
+                                                                        : kRouteMethodPost);
         const std::string expected_path = "/capacity/" + std::to_string(i.to<unsigned>());
         CHECK(fn.route_pattern.eq({expected_path.data(), static_cast<u32>(expected_path.size())}));
     }
@@ -7494,7 +7503,7 @@ TEST(frontend, ordinary_byte_body_decoded_capacity_boundary) {
     for (u32 length : {4096u, 4097u}) {
         std::string source = "route GET \"/x\" { return response(200, body: b\"";
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i)
-            source += i.to<unsigned>() % 2 == 0 ? "\\x00" : "\\xff";
+            source += ::safecpp::remainder_const<2>(i.to<unsigned>()) == 0 ? "\\x00" : "\\xff";
         source += "\") }\n";
         auto tokens = lex({source.data(), static_cast<u32>(source.size())});
         REQUIRE(tokens);
@@ -7517,7 +7526,8 @@ TEST(frontend, ordinary_byte_body_decoded_capacity_boundary) {
             const auto body = rir.module.response_bodies[0];
             CHECK_EQ(body.len.value(), 4096u);
             for (::safecpp::range_int<0> i; i < body.len.value(); ++i)
-                CHECK_EQ(::rut::byte_value(body.ptr[i.index()]), i.value() % 2 == 0 ? 0u : 255u);
+                CHECK_EQ(::rut::byte_value(body.ptr[i.index()]),
+                         ::safecpp::remainder_const<2>(i.value()) == 0 ? 0u : 255u);
         }
         rir.destroy();
     }
@@ -49460,7 +49470,7 @@ route GET "/other" { return forward(api, load_balance: .roundRobin) }
     for (const auto i : ::safecpp::checked_index_range<3>::constant<3>()) {
         auto* term = find_first_op(out.module.functions[i.index()], rir::Opcode::RetForward);
         REQUIRE(term != nullptr);
-        CHECK_EQ(test::checked_test_integer<u64>(term->imm.i32_val) >> 8,
+        CHECK_EQ(::safecpp::shift_right_bits<8>(test::checked_test_integer<u64>(term->imm.i32_val)),
                  test::checked_test_sum(i.to<unsigned>(), 1));
         CHECK_EQ((term->imm.i32_val & 255), i.to<unsigned>() == 1 ? 2u : 1u);
     }

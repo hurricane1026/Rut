@@ -95,6 +95,10 @@ class range_int {
         requires(Divisor >= 2)
     friend constexpr auto bounded_quotient(u64 value);
 
+    template <unsigned Shift, detail::WrappingInteger T>
+        requires(sizeof(T) <= sizeof(u64) && Shift >= 1 && Shift < sizeof(T) * __CHAR_BIT__)
+    friend constexpr auto shift_right_bounded(T value);
+
     i64 value_ = Begin;
     constexpr range_int(detail::RangeProof, i64 value) : value_(value) {}
 
@@ -430,6 +434,22 @@ template <u64 Divisor>
     requires(Divisor >= 2)
 [[nodiscard]] constexpr auto bounded_quotient(u64 value) {
     return range_int<0, UINT64_MAX / Divisor + 1>(detail::kRangeProof, value / Divisor);
+}
+
+// Right-shifting an unsigned word by at least one bit bounds the quotient into i64.
+template <unsigned Shift, detail::WrappingInteger T>
+    requires(sizeof(T) <= sizeof(u64) && Shift >= 1 && Shift < sizeof(T) * __CHAR_BIT__)
+[[nodiscard, gnu::always_inline]] constexpr auto shift_right_bounded(T value) {
+    constexpr __uint128_t kMax = ((__uint128_t{1} << (sizeof(T) * __CHAR_BIT__ - 1)) - 1) * 2 + 1;
+    constexpr __int128_t kEnd = __int128_t{kMax >> Shift} + 1;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#endif
+    return range_int<0, kEnd>(detail::kRangeProof, u64{value} >> Shift);
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 }
 
 // Decode the low 64 bits of a deliberate wrapping operation as a signed value.

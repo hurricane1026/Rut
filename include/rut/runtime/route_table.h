@@ -268,7 +268,7 @@ using RateLimitHashWord = u32;  // RUT_32BIT: ABI stable legacy rate-limit ident
     for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
         const u8 encoded = bounded_remainder<256>(value).to<u8>();
         hash = rate_limit_id_mix(hash, &encoded, 1);
-        value >>= 8u;
+        value = shift_right_bits<8>(value);
     }
     return hash;
 }

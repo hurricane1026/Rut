@@ -9,6 +9,7 @@
 
 #include "fixture_worker_protocol.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -56,7 +57,8 @@ std::array<char, 2 * kTokenBytes + 1> fixture_token_text(const Token& token) {
     for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
         const auto position = i * rut::range_constant<2>();
         const unsigned char byte = token.bytes[i.index()];
-        text[position.index()] = rut::bounded_remainder<16>(byte >> 4).at(hex);
+        text[position.index()] =
+            rut::bounded_remainder<16>(rut::shift_right_bits<4u>(byte)).at(hex);
         text[(position + rut::range_constant<1>()).index()] =
             rut::bounded_remainder<16>(byte).at(hex);
     }

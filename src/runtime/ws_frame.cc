@@ -135,7 +135,7 @@ u32 ws_write_header(u8* out,
         offset = 2;
     } else if (payload_len <= 0xFFFF) {
         out[1] = bounded_remainder<256>(mask_bit | 126u).to<u8>();
-        out[2] = bounded_remainder<256>(payload_len >> 8u).to<u8>();
+        out[2] = bounded_remainder<256>(shift_right_bits<8u>(payload_len)).to<u8>();
         out[3] = bounded_remainder<256>(payload_len).to<u8>();
         offset = 4;
     } else {

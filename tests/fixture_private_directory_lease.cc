@@ -1,6 +1,7 @@
 #include "fixture_private_directory_lease.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <array>
@@ -152,7 +153,7 @@ bool PrivateDirectoryLease::next_name(bool creation, std::string& name, Diagnost
         constexpr char digits[] = "0123456789abcdef";
         char* next = hex.data();
         for (unsigned char byte : random) {
-            *next++ = digits[byte >> 4u];
+            *next++ = digits[shift_right_bits<4u>(byte)];
             *next++ = digits[byte & 15u];
         }
     }

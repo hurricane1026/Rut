@@ -381,7 +381,7 @@ private:
                 if (sub_overflow(*cursor, '0', &part) || mul_overflow(part, scale, &part) ||
                     !try_add_to(&millis, part))
                     return unsupported(span, lit_str("duration is too large"));
-                scale /= 10u;
+                scale = divide_const<10>(scale);
                 ++cursor;
             }
             if (cursor == fraction_start) return format_error();

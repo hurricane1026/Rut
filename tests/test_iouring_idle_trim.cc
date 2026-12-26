@@ -336,7 +336,8 @@ constexpr const char kReqWait[] = "GET /wait HTTP/1.1\r\nHost: x\r\n\r\n";
 // Register the routes every real-loop test uses.
 bool add_routes(TrimRig& r) {
     for (::safecpp::range_int<0, __int128_t{kBigBodyLen} + 1> i; i < kBigBodyLen; ++i)
-        g_big_body[i.index()] = ::rut::test::checked_test_sum<char>('a', (i.to<unsigned>() % 23));
+        g_big_body[i.index()] =
+            ::rut::test::checked_test_sum<char>('a', remainder_const<23u>(i.to<unsigned>()));
     return r.cfg.add_static("/a", kRouteMethodGet, 200) &&
            r.cfg.add_static("/b", kRouteMethodGet, 204) &&
            r.cfg.add_response_body_view(g_big_body, kBigBodyLen) == 1u &&

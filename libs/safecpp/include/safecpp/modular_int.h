@@ -120,6 +120,18 @@ private:
 template <detail::WrappingInteger T>
 ModularBits(T) -> ModularBits<T>;
 
+template <unsigned Shift, detail::WrappingInteger T>
+    requires(Shift < sizeof(T) * __CHAR_BIT__)
+[[nodiscard, gnu::always_inline]] constexpr T shift_left_bits(T value) {
+    return ModularBits<T>{value}.template shift_left<Shift>().bits();
+}
+
+template <unsigned Shift, detail::WrappingInteger T>
+    requires(Shift < sizeof(T) * __CHAR_BIT__)
+[[nodiscard, gnu::always_inline]] constexpr T shift_right_bits(T value) {
+    return ModularBits<T>{value}.template shift_right<Shift>().bits();
+}
+
 // Common semantic tags for WrapSeq<Tag, T>. Callers may also define local empty
 // tag structs to isolate protocol-specific sequence spaces at compile time.
 struct ClockSeqTag {};

@@ -1118,7 +1118,8 @@ static std::string token_text(const Token& token) {
     for (const auto i : rut::checked_index_range<kTokenBytes>::constant<kTokenBytes>()) {
         const auto start = i.scaled_by<2>();
         const auto byte = token.bytes[i.index()];
-        text[start.index()] = rut::bounded_remainder<16>(byte >> 4).at(digits);
+        text[start.index()] =
+            rut::bounded_remainder<16>(::safecpp::shift_right_bits<4>(byte)).at(digits);
         text[(start + rut::range_constant<1>()).index()] =
             rut::bounded_remainder<16>(byte).at(digits);
     }
@@ -2683,7 +2684,7 @@ static void close_rights_in_message(msghdr& message) {
         std::size_t bytes = 0;
         if (rut::sub_overflow(header->cmsg_len, CMSG_LEN(0), &bytes)) continue;
         const int* fds = reinterpret_cast<const int*>(CMSG_DATA(header));
-        for (const int* end = fds + bytes / sizeof(int); fds != end; ++fds)
+        for (const int* end = fds + ::safecpp::divide_const<sizeof(int)>(bytes); fds != end; ++fds)
             if (*fds >= 0) close(*fds);
     }
 }
@@ -5786,9 +5787,10 @@ static bool exact_log_ready(const std::string& log,
 }
 
 static std::string assigned_proxy_server_fragment(const privileged_listener::ListenerPlan& plan) {
-    return "server {\n  listen " + std::to_string((plan.positive_ipv4 >> 24u) & 0xffu) + "." +
-           std::to_string((plan.positive_ipv4 >> 16u) & 0xffu) + "." +
-           std::to_string((plan.positive_ipv4 >> 8u) & 0xffu) + "." +
+    return "server {\n  listen " +
+           std::to_string(::safecpp::shift_right_bits<24u>(plan.positive_ipv4) & 0xffu) + "." +
+           std::to_string(::safecpp::shift_right_bits<16u>(plan.positive_ipv4) & 0xffu) + "." +
+           std::to_string(::safecpp::shift_right_bits<8u>(plan.positive_ipv4) & 0xffu) + "." +
            std::to_string(plan.positive_ipv4 & 0xffu) + ":" + std::to_string(plan.port) +
            ";\n  location / { proxy_pass http://127.0.0.1:9000; }\n}";
 }
@@ -5977,7 +5979,7 @@ static bool compare_generated_proxy_observation(
                               expected_positive) ||
         !parse_canonical_ipv4(evidence.generation_receipt.new_generation.topology.guard_ip,
                               expected_guard) ||
-        expected_positive == 0u || (expected_positive >> 24u) == 127u ||
+        expected_positive == 0u || ::safecpp::shift_right_bits<24u>(expected_positive) == 127u ||
         expected_positive == expected_guard ||
         evidence.initial_source.bytes.find(expected_listen) == std::string::npos ||
         evidence.fresh_source.bytes.find(expected_listen) == std::string::npos ||
@@ -13405,7 +13407,7 @@ static bool wildcard_existing_frame_golden_self_check() {
         golden[3] = 0x31u;
         golden[4] = 0x01u;
         golden[6] = static_cast<unsigned char>(type);
-        golden[7] = static_cast<unsigned char>(type >> 8u);
+        golden[7] = ::safecpp::shift_right_bounded<8u>(type).to<unsigned char>();
         if (wire.size() != golden.size() || !std::equal(wire.begin(), wire.end(), golden.begin()))
             return false;
     }

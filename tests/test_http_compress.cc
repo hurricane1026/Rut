@@ -59,9 +59,9 @@ struct TestPool {
         "{\"id\":1,\"path\":\"/v1/users\",\"cache\":\"public, max-age=60\"},"
         "{\"id\":2,\"path\":\"/v1/orders\",\"encoding\":\"gzip, br, zstd\"}]}\n";
     std::vector<u8> out(size);
-    const size_t n = sizeof(kSample) - 1;
+    constexpr size_t n = sizeof(kSample) - 1;
     for (::safecpp::range_int<0> i; i < size; ++i) {
-        out[i.index()] = byte_value(kSample[i.to_u64() % n]);
+        out[i.index()] = byte_value(kSample[remainder_const<n>(i.to_u64())]);
     }
     return out;
 }
@@ -312,7 +312,7 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
         std::vector<u8> restored;
         REQUIRE(compress_streaming_small_chunks(
             tp.pool, HttpEncoding::Gzip, policy, input, 113, 64, gz));
-        REQUIRE(gz.size() > 18 && gz.size() < input.size() / 4);
+        REQUIRE(gz.size() > 18 && gz.size() < divide_const<4>(input.size()));
         REQUIRE(gz[0] == 0x1f && gz[1] == 0x8b);
         REQUIRE(decompress_zlib_or_gzip(gz.data(), gz.size(), 15 + 16, restored));
         REQUIRE(restored == input);
@@ -324,7 +324,7 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
         std::vector<u8> restored;
         REQUIRE(compress_streaming_small_chunks(
             tp.pool, HttpEncoding::Deflate, policy, input, 257, 96, def));
-        REQUIRE(def.size() > 6 && def.size() < input.size() / 4);
+        REQUIRE(def.size() > 6 && def.size() < divide_const<4>(input.size()));
         REQUIRE(decompress_zlib_or_gzip(def.data(), def.size(), 15, restored));
         REQUIRE(restored == input);
     }
@@ -335,7 +335,7 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
         std::vector<u8> restored;
         REQUIRE(compress_streaming_small_chunks(
             tp.pool, HttpEncoding::Brotli, policy, input, 4096, 64, br));
-        REQUIRE(br.size() > 4 && br.size() < input.size() / 4);
+        REQUIRE(br.size() > 4 && br.size() < divide_const<4>(input.size()));
         REQUIRE(decompress_brotli(br.data(), br.size(), input.size(), restored));
         REQUIRE(restored == input);
 
@@ -350,7 +350,7 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
                                       to_i64_extent(br_oneshot.size()),
                                       &br_len,
                                       true));
-        REQUIRE(br_len > 4 && to_size_extent(br_len) < input.size() / 4);
+        REQUIRE(br_len > 4 && to_size_extent(br_len) < divide_const<4>(input.size()));
         REQUIRE(
             decompress_brotli(br_oneshot.data(), to_size_extent(br_len), input.size(), restored));
         REQUIRE(restored == input);
@@ -362,7 +362,7 @@ TEST(http_compress, streaming_and_oneshot_gzip_deflate_brotli_zstd) {
         std::vector<u8> restored;
         REQUIRE(compress_streaming_small_chunks(
             tp.pool, HttpEncoding::Zstd, policy, input, 311, 64, zst));
-        REQUIRE(zst.size() > 8 && zst.size() < input.size() / 4);
+        REQUIRE(zst.size() > 8 && zst.size() < divide_const<4>(input.size()));
         // Zstd magic number: 0xFD2FB528 little-endian
         REQUIRE(zst[0] == 0x28 && zst[1] == 0xb5 && zst[2] == 0x2f && zst[3] == 0xfd);
         REQUIRE(decompress_zstd(zst.data(), zst.size(), input.size(), restored));
@@ -642,7 +642,7 @@ TEST(http_compress, h1_response_hook_compresses_and_rewrites_headers) {
 
     const u8* comp_body = reinterpret_cast<const u8*>(sep + 4);
     const size_t comp_len = wire_body_bytes(wire_len, hdr_len);
-    REQUIRE(comp_len > 0 && comp_len < payload.size() / 4);
+    REQUIRE(comp_len > 0 && comp_len < divide_const<4>(payload.size()));
     std::vector<u8> restored;
     REQUIRE(decompress_zstd(comp_body, comp_len, payload.size(), restored));
     REQUIRE(restored == payload);
@@ -921,7 +921,7 @@ TEST(http_compress, h1_head_emits_negotiated_headers_and_compressed_content_leng
     const char* get_sep = find_bytes(get_wire, get_len, "\r\n\r\n", 4);
     REQUIRE(get_sep != nullptr);
     const size_t get_comp_len = wire_body_bytes(get_len, to_size_extent(get_sep - get_wire));
-    REQUIRE(get_comp_len > 0 && get_comp_len < payload.size() / 4);
+    REQUIRE(get_comp_len > 0 && get_comp_len < divide_const<4>(payload.size()));
 
     // Now format HEAD (headers_only = true, fallback_headers_only = true).
     conn.send_buf.reset();

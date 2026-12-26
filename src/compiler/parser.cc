@@ -4342,7 +4342,7 @@ struct Parser {
                     if (!dur) return core::make_unexpected(dur.error());
                     const u32 ms = dur_lit_to_ms(dur.value()->text);
                     range_int<1, TimerWheel::kSlots> seconds;
-                    if (ms % 1000 != 0 || !seconds.try_set(ms / 1000))
+                    if (remainder_const<1000>(ms) != 0 || !seconds.try_set(divide_const<1000>(ms)))
                         return frontend_error(
                             FrontendError::UnsupportedSyntax,
                             span_from(*dur.value()),

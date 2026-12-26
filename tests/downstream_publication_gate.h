@@ -1,6 +1,9 @@
 #pragma once
 
 #include "safecpp/checked_arithmetic_c.h"
+#if defined(__cplusplus)
+#include "safecpp/checked_arithmetic.h"
+#endif
 
 #include <errno.h>
 #include <linux/futex.h>
@@ -112,10 +115,20 @@ static inline void rut_downstream_gate_wake(uint32_t* state) {
 static inline int64_t rut_downstream_gate_now_ms(void) {
     struct timespec now;
     int64_t milliseconds;
+#if defined(__cplusplus)
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0 ||
         now.tv_nsec >= 1000000000L || SAFECPP_MUL_OVERFLOW(now.tv_sec, 1000, &milliseconds) ||
-        SAFECPP_ADD_OVERFLOW(milliseconds, now.tv_nsec / 1000000, &milliseconds))
+        SAFECPP_ADD_OVERFLOW(
+            milliseconds, ::safecpp::divide_const<1000000>(now.tv_nsec), &milliseconds))
         return -1;
+#else
+    uint64_t nsec_u = 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0 || now.tv_nsec < 0 ||
+        now.tv_nsec >= 1000000000L || SAFECPP_MUL_OVERFLOW(now.tv_sec, 1000, &milliseconds) ||
+        SAFECPP_ADD_OVERFLOW(now.tv_nsec, 0, &nsec_u) ||
+        SAFECPP_ADD_OVERFLOW(milliseconds, SAFECPP_DIV_CONST(nsec_u, 1000000u), &milliseconds))
+        return -1;
+#endif
     return milliseconds;
 }
 
@@ -132,10 +145,20 @@ static inline int rut_downstream_gate_wait_until(struct rut_downstream_publicati
         const int64_t now = rut_downstream_gate_now_ms();
         int64_t remaining;
         struct timespec timeout;
+#if defined(__cplusplus)
         if (now < 0 || now >= deadline || SAFECPP_SUB_OVERFLOW(deadline, now, &remaining) ||
-            SAFECPP_ADD_OVERFLOW(remaining / 1000, 0, &timeout.tv_sec) ||
-            SAFECPP_MUL_OVERFLOW(remaining % 1000, 1000000, &timeout.tv_nsec))
+            SAFECPP_ADD_OVERFLOW(::safecpp::divide_const<1000>(remaining), 0, &timeout.tv_sec) ||
+            SAFECPP_MUL_OVERFLOW(
+                ::safecpp::remainder_const<1000>(remaining), 1000000, &timeout.tv_nsec))
             return 0;
+#else
+        uint64_t remaining_u = 0;
+        if (now < 0 || now >= deadline || SAFECPP_SUB_OVERFLOW(deadline, now, &remaining) ||
+            SAFECPP_ADD_OVERFLOW(remaining, 0, &remaining_u) ||
+            SAFECPP_ADD_OVERFLOW(SAFECPP_DIV_CONST(remaining_u, 1000u), 0, &timeout.tv_sec) ||
+            SAFECPP_MUL_OVERFLOW(SAFECPP_REM_CONST(remaining_u, 1000u), 1000000, &timeout.tv_nsec))
+            return 0;
+#endif
         const long rc = syscall(SYS_futex, &gate->state, FUTEX_WAIT, current, &timeout, 0, 0);
         if (rc == 0 || errno == EAGAIN || errno == EINTR) continue;
         if (errno == ETIMEDOUT) return 0;

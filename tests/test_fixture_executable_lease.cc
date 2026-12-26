@@ -838,9 +838,8 @@ bool slot_mutation_test(std::size_t slot_index, SlotMutation mutation) {
     const std::string replacement_path =
         mutation == SlotMutation::DifferentInode
             ? directory.child("other")
-            : "/proc/self/fd/" +
-                  std::to_string(
-                      slots[rut::test::checked_test_sum<size_t>(slot_index, 1u) % slots.size()]);
+            : "/proc/self/fd/" + std::to_string(slots[::safecpp::remainder_const<slots.size()>(
+                                     rut::test::checked_test_sum<size_t>(slot_index, 1u))]);
     const int replacement = open(replacement_path.c_str(), O_PATH | O_CLOEXEC);
     const int foreign_saved = replacement >= 0 ? fcntl(replacement, F_DUPFD_CLOEXEC, 0) : -1;
     if (!check(saved >= 0 && replacement >= 0 && foreign_saved >= 0 &&
@@ -916,9 +915,8 @@ bool destructor_single_replacement_test(std::size_t slot_index) {
         const std::array<int, 3> slots = {lease.observation_fd(), authorities[0], authorities[1]};
         foreign_slot = slots[slot_index];
         const std::string path =
-            "/proc/self/fd/" +
-            std::to_string(
-                slots[rut::test::checked_test_sum<size_t>(slot_index, 1u) % slots.size()]);
+            "/proc/self/fd/" + std::to_string(slots[::safecpp::remainder_const<slots.size()>(
+                                   rut::test::checked_test_sum<size_t>(slot_index, 1u))]);
         const int replacement = open(path.c_str(), O_PATH | O_CLOEXEC);
         foreign_saved = replacement >= 0 ? fcntl(replacement, F_DUPFD_CLOEXEC, 0) : -1;
         if (!check(replacement >= 0 && foreign_saved >= 0 &&

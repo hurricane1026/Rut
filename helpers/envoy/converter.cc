@@ -116,9 +116,9 @@ public:
 
     bool put_ipv4_host(u32 address) {
         const u8 octets[] = {
-            bounded_remainder<256>(address >> 24u).to<u8>(),
-            bounded_remainder<256>(address >> 16u).to<u8>(),
-            bounded_remainder<256>(address >> 8u).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<24>(address)).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<16>(address)).to<u8>(),
+            bounded_remainder<256>(shift_right_bits<8>(address)).to<u8>(),
             bounded_remainder<256>(address).to<u8>(),
         };
         for (const u8* octet = octets; octet != octets + sizeof(octets); ++octet) {

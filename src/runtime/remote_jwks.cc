@@ -454,7 +454,7 @@ u32 JwksRetry::failure(const RemoteJwks& policy, u32 server_hint) {
         local_seconds_ = policy.retry_seconds;
     } else {
         range_int<0, 1ull << 31u> half;
-        if (local_seconds_ > kCap / 2 || !half.try_set(local_seconds_))
+        if (local_seconds_ > divide_const<2>(kCap) || !half.try_set(local_seconds_))
             local_seconds_ = kCap;
         else
             local_seconds_ = half.scaled_by<2>().to<decltype(local_seconds_)>();

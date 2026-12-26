@@ -35,7 +35,7 @@ static u64 saturating_mul_u64(u64 value, u64 scale) {
     if (ts.tv_sec < 0 || ts.tv_nsec < 0) return 0;
     const u64 seconds = range_int{ts.tv_sec}.max(range_constant<0>()).to_u64();
     const u64 nanoseconds = range_int{ts.tv_nsec}.max(range_constant<0>()).to_u64();
-    const u64 fraction = scale == 1'000'000'000ULL ? nanoseconds : nanoseconds / 1000;
+    const u64 fraction = scale == 1'000'000'000ULL ? nanoseconds : divide_const<1000>(nanoseconds);
     const u64 whole = saturating_mul_u64(seconds, scale);
     if (whole == UINT64_MAX) return UINT64_MAX;
     u64 result = 0;
@@ -163,7 +163,7 @@ struct AccessLogText {
 
 // Format ISO8601 timestamp: "YYYY-MM-DDTHH:MM:SS.mmmZ" (24 chars)
 [[nodiscard]] static bool format_timestamp(char (&buf)[24], u64 timestamp_us) {
-    const auto millis = bounded_remainder<1'000'000>(timestamp_us).to_u64() / 1000;
+    const auto millis = bounded_remainder<1'000'000>(timestamp_us).divided_by<1000>().to_u64();
     struct tm tm;
     time_t t;
     if (!bounded_quotient<1'000'000>(timestamp_us).try_to_signed(&t) || !gmtime_r(&t, &tm))
@@ -179,28 +179,28 @@ struct AccessLogText {
         !day.try_set(tm.tm_mday) || !hour.try_set(tm.tm_hour) || !minute.try_set(tm.tm_min) ||
         !second.try_set(tm.tm_sec))
         return false;
-    buf[0] = last_decimal_digit(year.to_u64() / 1000);
-    buf[1] = last_decimal_digit(year.to_u64() / 100);
-    buf[2] = last_decimal_digit(year.to_u64() / 10);
+    buf[0] = last_decimal_digit(divide_const<1000>(year.to_u64()));
+    buf[1] = last_decimal_digit(divide_const<100>(year.to_u64()));
+    buf[2] = last_decimal_digit(divide_const<10>(year.to_u64()));
     buf[3] = last_decimal_digit(year.to_u64());
     buf[4] = '-';
-    buf[5] = last_decimal_digit(mon.to_u64() / 10);
+    buf[5] = last_decimal_digit(divide_const<10>(mon.to_u64()));
     buf[6] = last_decimal_digit(mon.to_u64());
     buf[7] = '-';
-    buf[8] = last_decimal_digit(day.to_u64() / 10);
+    buf[8] = last_decimal_digit(divide_const<10>(day.to_u64()));
     buf[9] = last_decimal_digit(day.to_u64());
     buf[10] = 'T';
-    buf[11] = last_decimal_digit(hour.to_u64() / 10);
+    buf[11] = last_decimal_digit(divide_const<10>(hour.to_u64()));
     buf[12] = last_decimal_digit(hour.to_u64());
     buf[13] = ':';
-    buf[14] = last_decimal_digit(minute.to_u64() / 10);
+    buf[14] = last_decimal_digit(divide_const<10>(minute.to_u64()));
     buf[15] = last_decimal_digit(minute.to_u64());
     buf[16] = ':';
-    buf[17] = last_decimal_digit(second.to_u64() / 10);
+    buf[17] = last_decimal_digit(divide_const<10>(second.to_u64()));
     buf[18] = last_decimal_digit(second.to_u64());
     buf[19] = '.';
-    buf[20] = last_decimal_digit(millis / 100);
-    buf[21] = last_decimal_digit(millis / 10);
+    buf[20] = last_decimal_digit(divide_const<100>(millis));
+    buf[21] = last_decimal_digit(divide_const<10>(millis));
     buf[22] = last_decimal_digit(millis);
     buf[23] = 'Z';
     return true;
@@ -214,8 +214,8 @@ static void append_ipv4(AccessLogText<Capacity>& output, const AccessLogEntry& e
     do {
         if (index > 0) output.put('.');
         const auto octet = bytes[index.index()];
-        if (octet >= 100) output.put(last_decimal_digit(octet / 100));
-        if (octet >= 10) output.put(last_decimal_digit(octet / 10));
+        if (octet >= 100) output.put(last_decimal_digit(divide_const<100>(octet)));
+        if (octet >= 10) output.put(last_decimal_digit(divide_const<10>(octet)));
         output.put(last_decimal_digit(octet));
     } while (index.try_set((index + range_constant<1>()).value()));
 }
@@ -420,7 +420,7 @@ u32 format_access_log_downstream_host_line(const AccessLogEntry& entry,
         range_int<0, kAccessLogDownstreamHostMax> index;
         do {
             const auto byte = byte_value(index.at(host.value));
-            line.put(bounded_remainder<16>(byte >> 4u).at(kHex));
+            line.put(bounded_remainder<16>(shift_right_bits<4u>(byte)).at(kHex));
             line.put(bounded_remainder<16>(byte).at(kHex));
             if (!index.try_set((index + range_constant<1>()).value())) break;
         } while (index < host.observed_length);

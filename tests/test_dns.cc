@@ -1,3 +1,4 @@
+#include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
 #include "rut/runtime/dns.h"
 #include "rut/runtime/https_fetch.h"
@@ -15,7 +16,7 @@
 using namespace rut;
 namespace {
 void put(u8* p, u16 v) {
-    p[0] = static_cast<u8>(v >> 8);
+    p[0] = shift_right_bounded<8u>(v).to<u8>();
     p[1] = static_cast<u8>(v);
 }
 constexpr u8 kAddressRecord[] = {0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 127, 0, 0, 1};
@@ -131,7 +132,8 @@ struct Peer {
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
                 u8 prefix[2]{};
                 if (recv(client, prefix, 2, MSG_WAITALL) == 2) {
-                    const u32 length = (prefix[0] << 8) | prefix[1];
+                    const u32 length =
+                        shift_left_bits<8u>(range_int{prefix[0]}.to<u32>()) | prefix[1];
                     if (length <= sizeof(packet) - 16 &&
                         recv(client, packet, length, MSG_WAITALL) == length) {
                         __atomic_add_fetch(&p.tcp_queries, 1u, __ATOMIC_RELAXED);

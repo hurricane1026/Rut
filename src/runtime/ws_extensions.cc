@@ -204,7 +204,8 @@ i64 ws_format_deflate_agreement(const WsDeflateAgreement& agreement, char* outpu
         return true;
     };
     auto number = [&] [[nodiscard]] (u8 value) {
-        const char kDigits[] = {last_decimal_digit(value / 10), last_decimal_digit(value)};
+        const char kDigits[] = {last_decimal_digit(divide_const<10>(value)),
+                                last_decimal_digit(value)};
         return append(value >= 10 ? Str{kDigits, 2} : Str{kDigits + 1, 1});
     };
     if (!append(lit_str("permessage-deflate"))) return 0;

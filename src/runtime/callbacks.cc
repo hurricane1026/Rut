@@ -1128,39 +1128,39 @@ template <u32 N>
 // body_len values (the common case) don't pay for ten divisions.
 static void write_content_length_digits(Connection& conn, u32 body_len) {
     if (body_len >= 1000000000u) {
-        char d = last_decimal_digit(body_len / 1000000000u);
+        char d = last_decimal_digit(divide_const<1000000000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 100000000u) {
-        char d = last_decimal_digit(body_len / 100000000u);
+        char d = last_decimal_digit(divide_const<100000000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 10000000u) {
-        char d = last_decimal_digit(body_len / 10000000u);
+        char d = last_decimal_digit(divide_const<10000000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 1000000u) {
-        char d = last_decimal_digit(body_len / 1000000u);
+        char d = last_decimal_digit(divide_const<1000000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 100000u) {
-        char d = last_decimal_digit(body_len / 100000u);
+        char d = last_decimal_digit(divide_const<100000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 10000u) {
-        char d = last_decimal_digit(body_len / 10000u);
+        char d = last_decimal_digit(divide_const<10000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 1000u) {
-        char d = last_decimal_digit(body_len / 1000u);
+        char d = last_decimal_digit(divide_const<1000u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 100u) {
-        char d = last_decimal_digit(body_len / 100u);
+        char d = last_decimal_digit(divide_const<100u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     if (body_len >= 10u) {
-        char d = last_decimal_digit(body_len / 10u);
+        char d = last_decimal_digit(divide_const<10u>(body_len));
         conn.send_buf.append_up_to_capacity(reinterpret_cast<const u8*>(&d), 1);
     }
     char d = last_decimal_digit(body_len);

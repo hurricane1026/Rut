@@ -252,7 +252,7 @@ TEST(consumer_registry, valid_custom_document_exceeds_default_node_budget) {
                      "\"key%d\",\"enabled\":true,\"groups\":[",
                      credential.to<int>() ? "," : "",
                      credential.to<int>(),
-                     credential.to<int>() % 32,
+                     ::safecpp::remainder_const<32>(credential.to<int>()),
                      credential.to<int>()));
         for (const auto group : ::safecpp::checked_index_range<16>::constant<16>())
             test::add_test_count(

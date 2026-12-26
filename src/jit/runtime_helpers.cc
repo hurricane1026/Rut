@@ -657,7 +657,7 @@ extern "C" [[nodiscard]] u64 rut_helper_net_call(void* connection,
                                       amount,
                                       timeout);
     if (reply.status == NetReply::kPending)
-        return (range_int{reply.retry_ms}.to_u64() << 32u) | 0x80000000u;
+        return shift_left_bits<32u>(range_int{reply.retry_ms}.to_u64()) | 0x80000000u;
     if (reply.status != 0) return 0;
     *scalar = reply.scalar;
     if (reply.length) {
@@ -720,7 +720,8 @@ extern "C" [[nodiscard]] u64 rut_helper_http_call(ConnectionBase* connection,
         if (http_call_policy({policy, policy_len}, endpoint))
             reply = http_call_for_request(connection, endpoint, {request, request_len}, timeout);
     }
-    if (reply.status == INT32_MIN) return (range_int{reply.retry_ms}.to_u64() << 32u) | 0x80000000u;
+    if (reply.status == INT32_MIN)
+        return shift_left_bits<32u>(range_int{reply.retry_ms}.to_u64()) | 0x80000000u;
     Str result{reply.document, reply.length};
     if (reply.status != 0) {
         result = reply.status == -2 ? lit_str("{\"ok\":false,\"status\":0,\"error\":\"timeout\"}")
@@ -1141,7 +1142,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
                                  {reinterpret_cast<const char*>(kTarget), cursor - kTarget},
                                  timeout_ms);
     if (kReply.status == INT32_MIN)
-        return (range_int{kReply.retry_ms}.to_u64() << 32u) | 0x80000000u;
+        return shift_left_bits<32u>(range_int{kReply.retry_ms}.to_u64()) | 0x80000000u;
     if (kReply.status == 1) {
         range_int<1, sizeof(policy.identity_header)> name_length;
         if (!name_length.try_set(strnlen(policy.identity_header, sizeof(policy.identity_header))))
@@ -1184,7 +1185,7 @@ extern "C" [[nodiscard]] u64 rut_helper_http_fanout(ConnectionBase* connection,
         return 0;
     const auto kReply = verify_password_for_request(connection, password, kRecordView, timeout_ms);
     if (kReply.status == PasswordRequestStatus::Pending)
-        return (range_int{kReply.retry_ms}.to_u64() << 32u) | 0x80000000u;
+        return shift_left_bits<32u>(range_int{kReply.retry_ms}.to_u64()) | 0x80000000u;
     if (kReply.status == PasswordRequestStatus::Matched) return 1;
     if (kReply.status == PasswordRequestStatus::Rejected) return 0;
     if (kReply.status == PasswordRequestStatus::TimedOut) return 0xfffffffeu;
@@ -1376,9 +1377,9 @@ u32 rut_helper_req_set_load_balance(void* conn, u32 encoded) {
     auto& spec = static_cast<ConnectionBase*>(conn)->forward_load_balance;
     const auto policy = LoadBalancePolicy{bounded_remainder<256>(encoded).to<u8>()};
     if (policy != LoadBalancePolicy::ConsistentHash) spec = {};
-    spec.site = bounded_remainder<65536>(encoded >> 8u).to<u16>();
+    spec.site = bounded_remainder<65536>(shift_right_bits<8u>(encoded)).to<u16>();
     spec.policy = policy;
-    if ((encoded >> 8u) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
+    if (shift_right_bits<8u>(encoded) > kMaxForwardSites || !forward_load_balance_valid(spec)) {
         spec = {0, LoadBalancePolicy::Invalid};
         return 503;
     }
@@ -2969,8 +2970,10 @@ i64 rut_helper_gauge_capacity_bound(i64 instance, u64 identity) {
     __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     return ip_net & 0xffffffffull;
 #else
-    return ((ip_net & 0xffull) << 24u) | (((ip_net >> 8u) & 0xffull) << 16u) |
-           (((ip_net >> 16u) & 0xffull) << 8u) | ((ip_net >> 24u) & 0xffull);
+    return shift_left_bits<24u>(ip_net & 0xffull) |
+           shift_left_bits<16u>(shift_right_bits<8u>(ip_net) & 0xffull) |
+           shift_left_bits<8u>(shift_right_bits<16u>(ip_net) & 0xffull) |
+           (shift_right_bits<24u>(ip_net) & 0xffull);
 #endif
 }
 
@@ -3858,7 +3861,7 @@ struct RegexScratchCache {
     }
 
     bool reserve(u32 min_cap) {
-        if (cap >= min_cap && index_cap / 2 >= cap) return true;
+        if (cap >= min_cap && divide_const<2>(index_cap) >= cap) return true;
         SlotCapacity capacity;
         if (cap != 0 && !capacity.try_set(cap)) return false;
         while (capacity < min_cap) {
@@ -4614,7 +4617,7 @@ namespace {
     StrLength capacity;
     if (!capacity.try_set(cap) || (cap && !out) || (in.len.value() && !in.ptr)) return false;
     StrLength written;
-    if (in.len.value() % 4 == 1) return false;
+    if (remainder_const<4>(in.len.value()) == 1) return false;
     u32 acc = 0;
     range_int<0, 8> bits;
     for (StrLength cursor; cursor < in.len.value();) {

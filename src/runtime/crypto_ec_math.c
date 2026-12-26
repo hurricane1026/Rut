@@ -94,7 +94,7 @@ static int verify_digest(EVP_PKEY* key,
         !EC_POINT_set_to_infinity(group, points[3]))
         return -1;
     for (int bit = 255; bit >= 0; rut_retreat_int(&bit)) {
-        const int kIndex = (BN_is_bit_set(u, bit) != 0) | ((BN_is_bit_set(v, bit) != 0) << 1);
+        const int kIndex = (BN_is_bit_set(u, bit) != 0) | (BN_is_bit_set(v, bit) != 0 ? 2 : 0);
         int point_index;
         if (!EC_POINT_dbl(group, points[3], points[3], scratch) ||
             (kIndex && (SAFECPP_SUB_OVERFLOW(kIndex, 1, &point_index) ||

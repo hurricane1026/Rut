@@ -523,8 +523,8 @@ i32 poll_wait_ms(i64 deadline_ns) {
     const i64 remaining_ns = test::checked_test_difference<i64>(deadline_ns, monotonic_ns());
     if (remaining_ns <= 0) return 0;
     if (remaining_ns >= 100'000'000LL) return 100;
-    return test::checked_test_sum<int>(test::checked_test_integer<int>(remaining_ns / 1'000'000LL),
-                                       1);
+    return test::checked_test_sum<int>(
+        test::checked_test_integer<int>(divide_const<1'000'000LL>(remaining_ns)), 1);
 }
 
 ProcessResult run_rut(const std::vector<std::string>& args,
@@ -648,7 +648,9 @@ struct SourceLiveProxyResult {
 };
 
 i64 ms_since(i64 origin_ns, i64 at_ns) {
-    return at_ns == 0 ? -1 : (test::checked_test_difference<i64>(at_ns, origin_ns)) / 1'000'000LL;
+    return at_ns == 0
+               ? -1
+               : divide_const<1'000'000LL>(test::checked_test_difference<i64>(at_ns, origin_ns));
 }
 
 // Reachability recheck, run while the child is still alive: one fresh loopback
@@ -683,11 +685,12 @@ i32 recheck_loopback_reachable(u16 port, i64 deadline_ns) {
                     test::checked_test_difference<i64>(until_ns, monotonic_ns());
                 if (remaining_ns <= 0) break;
                 struct pollfd ready{fd, POLLOUT, 0};
-                const i32 polled =
-                    poll(&ready,
-                         1,
-                         test::checked_test_sum<int>(
-                             test::checked_test_integer<int>(remaining_ns / 1'000'000LL), 1));
+                const i32 polled = poll(
+                    &ready,
+                    1,
+                    test::checked_test_sum<int>(
+                        test::checked_test_integer<int>(divide_const<1'000'000LL>(remaining_ns)),
+                        1));
                 if (polled < 0 && errno == EINTR) continue;
                 if (polled < 0) {
                     result = errno;

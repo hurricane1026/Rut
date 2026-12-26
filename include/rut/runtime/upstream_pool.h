@@ -252,7 +252,7 @@ private:
         if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0 || ts.tv_nsec < 0) return 0;
         u64 now_us;
         if (mul_overflow(ts.tv_sec, 1'000'000u, &now_us) ||
-            add_overflow(now_us, ts.tv_nsec / 1000, &now_us))
+            add_overflow(now_us, divide_const<1000>(ts.tv_nsec), &now_us))
             return UINT64_MAX;
         return now_us;
     }

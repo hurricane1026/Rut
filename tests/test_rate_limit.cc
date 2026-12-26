@@ -394,10 +394,13 @@ TEST(rate_limit_enforce, first_rejection_still_meters_every_tail_of_four_rule_st
     RateLimitRuleSet rules{};
     for (::safecpp::range_int<0, __int128_t{kMaxRateLimitRules} + 1> i; i < kMaxRateLimitRules;
          ++i) {
-        REQUIRE_EQ(
-            rules.add_rule(
-                1, 60, 1, i.to<unsigned>() % 2 ? RateLimitScope::Global : RateLimitScope::Shard),
-            ::rut::test::checked_test_integer<int>(i.to<unsigned>()));
+        REQUIRE_EQ(rules.add_rule(1,
+                                  60,
+                                  1,
+                                  ::safecpp::remainder_const<2u>(i.to<unsigned>())
+                                      ? RateLimitScope::Global
+                                      : RateLimitScope::Shard),
+                   ::rut::test::checked_test_integer<int>(i.to<unsigned>()));
     }
     RateLimitKeyInput input{};
     input.peer_addr = 1;

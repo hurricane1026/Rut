@@ -207,8 +207,9 @@ inline constexpr bool valid_upstream_event_token(const UpstreamEventToken& token
 inline constexpr u64 encode_upstream_event_token(const UpstreamEventToken& token) {
     if (!valid_upstream_event_token(token)) return kInvalidIoUserData;
     return range_int{std::to_underlying(token.type)}.to_u64() |
-           (range_int{token.conn_id}.to_u64() << 8u) | (range_int{token.episode}.to_u64() << 32u) |
-           (range_int{token.aux}.to_u64() << 56u);
+           shift_left_bits<8>(range_int{token.conn_id}.to_u64()) |
+           shift_left_bits<32>(range_int{token.episode}.to_u64()) |
+           shift_left_bits<56>(range_int{token.aux}.to_u64());
 }
 
 // A CQE may still own resources even when its token is malformed. Preserve the
@@ -216,11 +217,13 @@ inline constexpr u64 encode_upstream_event_token(const UpstreamEventToken& token
 inline constexpr UpstreamEventToken decode_upstream_completion_token(u64 data) {
     UpstreamEventToken token;
     token.type = static_cast<IoEventType>(data & 0xFFu);
-    token.conn_id = bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(data >> 8u)
-                        .to<decltype(token.conn_id)>();
-    token.episode = bounded_remainder<__int128_t{kIoUserDataMaxUpstreamEpisode} + 1>(data >> 32u)
-                        .to<decltype(token.episode)>();
-    token.aux = bounded_remainder<256>(data >> 56u).to<u8>();
+    token.conn_id =
+        bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(shift_right_bits<8>(data))
+            .to<decltype(token.conn_id)>();
+    token.episode =
+        bounded_remainder<__int128_t{kIoUserDataMaxUpstreamEpisode} + 1>(shift_right_bits<32>(data))
+            .to<decltype(token.episode)>();
+    token.aux = bounded_remainder<256>(shift_right_bits<56>(data)).to<u8>();
     if (!valid_upstream_event_token(token)) token.episode = kInvalidUpstreamEventEpisode;
     return token;
 }
@@ -246,18 +249,19 @@ inline constexpr bool valid_non_upstream_user_data(const NonUpstreamUserData& va
 inline constexpr u64 encode_non_upstream_user_data(const NonUpstreamUserData& value) {
     if (!valid_non_upstream_user_data(value)) return kInvalidIoUserData;
     return range_int{std::to_underlying(value.type)}.to_u64() |
-           (range_int{value.conn_id}.to_u64() << 8u) |
-           (range_int{value.generation}.to_u64() << 32u);
+           shift_left_bits<8>(range_int{value.conn_id}.to_u64()) |
+           shift_left_bits<32>(range_int{value.generation}.to_u64());
 }
 
 inline constexpr bool decode_non_upstream_user_data(u64 data, NonUpstreamUserData* out) {
     if (out == nullptr) return false;
     NonUpstreamUserData value;
     value.type = static_cast<IoEventType>(data & 0xFFu);
-    value.conn_id = bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(data >> 8u)
-                        .to<decltype(value.conn_id)>();
-    value.generation =
-        bounded_remainder<u64{1} << 32u>(data >> 32u).to<decltype(value.generation)>();
+    value.conn_id =
+        bounded_remainder<__int128_t{kIoUserDataMaxConnId} + 1>(shift_right_bits<8>(data))
+            .to<decltype(value.conn_id)>();
+    value.generation = bounded_remainder<u64{1} << 32u>(shift_right_bits<32>(data))
+                           .to<decltype(value.generation)>();
     if (!valid_non_upstream_user_data(value)) return false;
     *out = value;
     return true;

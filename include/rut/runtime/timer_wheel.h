@@ -70,7 +70,7 @@ struct TimerWheel {
     }
 
     [[nodiscard]] constexpr u32 slot_after(u32 seconds) const {
-        return std::to_underlying(tick_after(seconds)) % kSlots;
+        return remainder_const<kSlots>(std::to_underlying(tick_after(seconds)));
     }
 
     // Elapsed ticks for intervals shorter than one complete 32-bit cycle.

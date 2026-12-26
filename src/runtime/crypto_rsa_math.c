@@ -174,7 +174,7 @@ uint32_t rut_crypto_rsa_workspace_init_internal(EVP_PKEY* source,
     BN_zero(*input);
     BN_zero(*output);
     /* The loaded RSA modulus has between 2048 and 4096 bits. */
-    *bytes = nonneg_int_to_size(rounded_bits / 8);
+    *bytes = nonneg_int_to_size(SAFECPP_DIV_CONST(rounded_bits, 8));
     return 1;
 }
 

@@ -4,6 +4,7 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/trap.h"
 #include "rut/compiler/analyze.h"
 #include "rut/compiler/lexer.h"
@@ -3854,9 +3855,10 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
                 // Prove a live owned descendant exists before declaring readiness, so
                 // the cleanup always has a whole tree to reap.
                 if (kill(sentinel, 0) != 0) _exit(49);
-                const unsigned char payload[3] = {1,
-                                                  static_cast<unsigned char>(port >> 8),
-                                                  static_cast<unsigned char>(port & 0xff)};
+                const unsigned char payload[3] = {
+                    1,
+                    ::safecpp::shift_right_bounded<8>(port).to<unsigned char>(),
+                    ::safecpp::bounded_remainder<256>(port).to<unsigned char>()};
                 ssize_t written = 0;
                 while (written < static_cast<ssize_t>(sizeof(payload))) {
                     const ssize_t n =
@@ -3896,7 +3898,10 @@ static bool run_forked_control_cleanup_self_check(std::string& error) {
         error = "stalling control did not reach readiness";
         ok = false;
     }
-    const u16 port = static_cast<u16>((static_cast<u16>(ready[1]) << 8) | ready[2]);
+    const u16 port = ::safecpp::bounded_remainder<65536>(
+                         ::safecpp::shift_left_bits<8>(::safecpp::range_int{ready[1]}.to<u32>()) |
+                         ::safecpp::range_int{ready[2]}.to<u32>())
+                         .to<u16>();
     // The control never exits on its own: the parent must treat it as an
     // abnormal stall and reap the whole owned tree plus its container.
     if (!reap_forked_control_tree(child, container)) {
@@ -4140,7 +4145,8 @@ struct HeldLoopbackPorts {
         static constexpr u16 kFirstPort = 1024u;
         static constexpr u16 kLastPort = 9999u;
         static constexpr u32 kPortCount = kLastPort - kFirstPort + 1u;
-        const u32 start = static_cast<u32>(getpid()) % kPortCount;
+        const u32 start = ::safecpp::remainder_const<kPortCount>(
+            ::rut::test::checked_test_integer<u32>(getpid()));
         for (::safecpp::range_int<0, __int128_t{kPortCount} + 1> attempt; attempt < kPortCount;
              ++attempt) {
             const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -4148,8 +4154,8 @@ struct HeldLoopbackPorts {
             sockaddr_in address{};
             address.sin_family = AF_INET;
             address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            const auto slot =
-                rut::test::checked_test_sum(start, attempt.to<unsigned>()) % kPortCount;
+            const auto slot = ::safecpp::remainder_const<kPortCount>(
+                rut::test::checked_test_sum(start, attempt.to<unsigned>()));
             const u16 candidate = rut::test::checked_test_sum<u16>(kFirstPort, slot);
             address.sin_port = htons(candidate);
             socklen_t length = sizeof(address);
@@ -9495,7 +9501,8 @@ static bool capture_nginx_default_buffering_complete(
         }
         const auto remaining =
             rut::test::checked_test_difference<u64>(response_deadline_ns, now_ns);
-        const int remaining_ms = rut::test::checked_test_integer<int>(remaining / 1'000'000u);
+        const int remaining_ms =
+            rut::test::checked_test_integer<int>(::safecpp::divide_const<1'000'000u>(remaining));
         pollfd p{client.fd, POLLIN | POLLHUP | POLLERR, 0};
         const int ready =
             poll(&p, 1, remaining_ms > 50 ? 50 : (remaining_ms > 0 ? remaining_ms : 1));
@@ -9735,7 +9742,7 @@ static bool capture_nginx_default_buffering_eof(u16 frontend_port,
         if (loop_now_ns >= downstream_deadline_ns) break;
         const u64 remaining_ns =
             rut::test::checked_test_difference<size_t>(downstream_deadline_ns, loop_now_ns);
-        const auto remaining_ms = remaining_ns / 1'000'000ull;
+        const auto remaining_ms = ::safecpp::divide_const<1'000'000ull>(remaining_ns);
         pollfd p{client.fd, POLLIN | POLLHUP | POLLERR, 0};
         const int ready = poll(&p,
                                1,
@@ -20180,7 +20187,7 @@ static bool validate_max_boundary_four_way(const MaxBoundaryNoContentObservation
                     .wires[vector.index()];
             if (!normalize_date(pinned) || !normalize_date(generated) || generated != pinned) {
                 error = "#330 Stage 4 pinned/generated Date-normalized wire mismatch at profile " +
-                        std::to_string(profile / 2u) + " vector " +
+                        std::to_string(::safecpp::divide_const<2u>(profile)) + " vector " +
                         std::to_string(fixture_position(vector.to_u64()));
                 return false;
             }
@@ -30139,8 +30146,8 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
         (mapping.gate->recv_user_data & 0xffu) != static_cast<rut::u8>(rut::IoEventType::Recv) ||
         (mapping.gate->intercepted_user_data & 0xffu) !=
             static_cast<rut::u8>(rut::IoEventType::Send) ||
-        ((mapping.gate->recv_user_data >> 8) & 0xffffffu) !=
-            ((mapping.gate->intercepted_user_data >> 8) & 0xffffffu) ||
+        (::safecpp::shift_right_bits<8>(mapping.gate->recv_user_data) & 0xffffffu) !=
+            (::safecpp::shift_right_bits<8>(mapping.gate->intercepted_user_data) & 0xffffffu) ||
         mapping.gate->sq_tail_at_hit <= mapping.gate->sq_head_at_hit) {
         error = live200 ? "RUT io_uring HIT metadata did not prove target 200 Send/Recv ownership"
                         : "RUT io_uring HIT metadata did not prove target 502 Send/Recv ownership";
@@ -30183,7 +30190,8 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
         mapping.gate->connect_attempts[0].address_length != sizeof(sockaddr_in) ||
         (mapping.gate->connect_attempts[0].user_data & 0xffu) !=
             static_cast<rut::u8>(rut::IoEventType::UpstreamConnect) ||
-        ((mapping.gate->connect_attempts[0].user_data >> 32) & 0xffffffu) == 0) {
+        (::safecpp::shift_right_bits<32>(mapping.gate->connect_attempts[0].user_data) &
+         0xffffffu) == 0) {
         error = "RUT gate did not prove exactly one clean upstream Connect before release";
         return false;
     }
@@ -30277,8 +30285,8 @@ static bool run_rut_iouring_gate_spike(u16 frontend_port,
     }
     const rut_iouring_gate_connect_attempt& attempt1 = mapping.gate->connect_attempts[0];
     const rut_iouring_gate_connect_attempt& attempt2 = mapping.gate->connect_attempts[1];
-    const u64 episode1 = (attempt1.user_data >> 32) & 0xffffffu;
-    const u64 episode2 = (attempt2.user_data >> 32) & 0xffffffu;
+    const u64 episode1 = ::safecpp::shift_right_bits<32>(attempt1.user_data) & 0xffffffu;
+    const u64 episode2 = ::safecpp::shift_right_bits<32>(attempt2.user_data) & 0xffffffu;
     if (attempt1.fd < 0 || attempt2.fd < 0 || attempt1.ipv4_be != htonl(INADDR_LOOPBACK) ||
         attempt2.ipv4_be != htonl(INADDR_LOOPBACK) || attempt1.port_be != htons(backend_port) ||
         attempt2.port_be != htons(backend_port) || attempt1.address_length != sizeof(sockaddr_in) ||
@@ -30617,7 +30625,9 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         return false;
     }
     const u64 recv_user_data = mapping.gate->recv_user_data;
-    const u32 recv_conn_id = static_cast<u32>((recv_user_data >> 8) & 0xffffffu);
+    const u32 recv_conn_id =
+        ::safecpp::bounded_remainder<0x1000000u>(::safecpp::shift_right_bits<8>(recv_user_data))
+            .to<u32>();
     if (mapping.gate->target_pid != static_cast<u32>(rut_process.child.pid) ||
         mapping.gate->ring_fd < 0 || mapping.gate->intercepted_fd < 0 ||
         rut_downstream_gate_load(&mapping.gate->mode) != RUT_IOURING_GATE_MODE_COALESCED_INGRESS ||
@@ -30730,7 +30740,8 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         mapping.gate->connect_attempts[0].address_length == sizeof(sockaddr_in) &&
         (mapping.gate->connect_attempts[0].user_data & 0xffu) ==
             static_cast<rut::u8>(rut::IoEventType::UpstreamConnect) &&
-        ((mapping.gate->connect_attempts[0].user_data >> 32) & 0xffffffu) != 0;
+        (::safecpp::shift_right_bits<32>(mapping.gate->connect_attempts[0].user_data) &
+         0xffffffu) != 0;
     rut_iouring_gate_unlock_identity(mapping.gate);
     if (!live_attempt_exact) {
         error = "live RUT Connect journal did not contain one exact dead-port episode";
@@ -30753,7 +30764,7 @@ static bool run_rut_coalesced_ingress_gate_evidence(u16 frontend_port,
         attempt.ipv4_be == htonl(INADDR_LOOPBACK) && attempt.port_be == htons(backend_port) &&
         attempt.address_length == sizeof(sockaddr_in) &&
         (attempt.user_data & 0xffu) == static_cast<rut::u8>(rut::IoEventType::UpstreamConnect) &&
-        ((attempt.user_data >> 32) & 0xffffffu) != 0 &&
+        (::safecpp::shift_right_bits<32>(attempt.user_data) & 0xffffffu) != 0 &&
         mapping.gate->witness_wire_length == combined.size() &&
         memcmp(mapping.gate->witness_wire, combined.data(), combined.size()) == 0;
     observation.connect_attempts = mapping.gate->connect_attempt_count;
@@ -30859,7 +30870,8 @@ static bool run_converter_coalesced_successor_differential(
             "coalesced nginx/generated-RUT response pair differed after Date-only normalization";
         return false;
     }
-    const u64 rut_episode = (observation.generated_rut.connect_user_data >> 32) & 0xffffffu;
+    const u64 rut_episode =
+        ::safecpp::shift_right_bits<32>(observation.generated_rut.connect_user_data) & 0xffffffu;
     if (!observation.nginx.tail.empty() || !observation.generated_rut.tail.empty() ||
         observation.nginx.connect_attempts != 1 ||
         observation.generated_rut.connect_attempts != 1 ||
@@ -45898,7 +45910,8 @@ static bool run_exact_loopback_fixed_redirect_four_way_self_checks(std::string& 
         ExactLoopbackFixedRedirectObservation observation;
         observation.redirect_status = redirect_status;
         observation.side = side < 2u ? "pinned-nginx" : "converter-generated-rut";
-        observation.order = side % 2u == 0u ? "exact-before-root" : "root-before-exact";
+        observation.order =
+            ::safecpp::remainder_const<2u>(side) == 0u ? "exact-before-root" : "root-before-exact";
         observation.temp_path = "/tmp/350-four-side-" + std::to_string(side);
         observation.config_path = observation.temp_path + "/config";
         observation.log_path = observation.temp_path + "/runtime.log";
@@ -48443,7 +48456,7 @@ static u32 exact_loopback_prefix_expected_source_size(
     const auto digits = [](u16 value) {
         u32 result = 1u;
         while (value >= 10u) {
-            value = static_cast<u16>(value / 10u);
+            value = ::safecpp::divide_const<10u>(value);
             rut::test::add_test_count(result);
         }
         return result;
@@ -49636,7 +49649,7 @@ static bool run_exact_loopback_prefix_root_four_way_self_checks(
     const auto make_observation = [&](size_t side) {
         ExactLoopbackPrefixRootObservation value;
         const bool generated = side >= 2u;
-        const bool listen_first = side % 2u == 0u;
+        const bool listen_first = ::safecpp::remainder_const<2u>(side) == 0u;
         value.side = generated ? "converter-generated-rut" : "pinned-nginx";
         value.order = listen_first ? "listen-before-location" : "location-before-listen";
         value.temp_path =
@@ -52715,7 +52728,8 @@ static bool run_wildcard_listen_differential_self_checks(
     for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
         auto& value = values[side.index()];
         value.side = side < 2u ? "pinned-nginx" : "converter-generated-rut";
-        value.order = side.to_u64() % 2u == 0u ? "listen-first" : "location-first";
+        value.order =
+            ::safecpp::remainder_const<2u>(side.to_u64()) == 0u ? "listen-first" : "location-first";
         value.temp_path =
             "/tmp/" + std::string(profile.issue + 1u) + "-" + value.side + "-" + value.order;
         value.config_path = value.temp_path + (side < 2u ? "/nginx.conf" : "/generated.rut");
@@ -53612,7 +53626,7 @@ static bool run_exact_loopback_return204_four_way_self_checks(std::string& error
     for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
         auto& value = valid[side.index()];
         const bool generated = side >= 2u;
-        const bool exact_first = side.to_u64() % 2u == 0u;
+        const bool exact_first = ::safecpp::remainder_const<2u>(side.to_u64()) == 0u;
         value.side = generated ? "converter-generated-rut" : "pinned-nginx";
         value.order = exact_first ? "exact-before-root" : "root-before-exact";
         value.temp_path = "/tmp/348-four-" + std::to_string(side.to_u64());
@@ -53872,7 +53886,7 @@ static bool run_exact_loopback_bodyful_four_way_self_checks(std::string& error) 
     for (::safecpp::range_int<0, 5> side; side < 4u; ++side) {
         auto& value = valid[side.index()];
         const bool generated = side >= 2u;
-        const bool exact_first = side.to_u64() % 2u == 0u;
+        const bool exact_first = ::safecpp::remainder_const<2u>(side.to_u64()) == 0u;
         value.side = generated ? "converter-generated-rut" : "pinned-nginx";
         value.order = exact_first ? "exact-before-root" : "root-before-exact";
         value.temp_path = "/tmp/349-four-" + std::to_string(side.to_u64());
@@ -73773,9 +73787,14 @@ static bool run_rut_default_buffering_206_range_incomplete_body_inactivity_expir
         return false;
     }
     std::cerr << "PASS evidence: " << kDiagnostic << " W1-to-first/EOF/retire(ms)="
-              << (rut::test::checked_test_difference<size_t>(first_ns, w1_ns)) / 1'000'000ull << "/"
-              << (rut::test::checked_test_difference<size_t>(eof_ns, w1_ns)) / 1'000'000ull << "/"
-              << (rut::test::checked_test_difference<size_t>(peer_ns, w1_ns)) / 1'000'000ull
+              << ::safecpp::divide_const<1'000'000ull>(
+                     rut::test::checked_test_difference<size_t>(first_ns, w1_ns))
+              << "/"
+              << ::safecpp::divide_const<1'000'000ull>(
+                     rut::test::checked_test_difference<size_t>(eof_ns, w1_ns))
+              << "/"
+              << ::safecpp::divide_const<1'000'000ull>(
+                     rut::test::checked_test_difference<size_t>(peer_ns, w1_ns))
               << " upstream=78 publication=141"
               << " access=78\\n retry=0\n";
     return true;
@@ -74815,18 +74834,17 @@ static bool run_converter_default_buffering_206_range_incomplete_body_inactivity
             error = std::string(kDiagnostic) + " final cleanup/history/access failed";
         return false;
     }
-    std::cerr
-        << "PASS evidence: " << kDiagnostic << (asymmetric_negative ? " negative" : " positive")
-        << " W1-to-first/EOF/peer(ms)="
-        << (rut::test::checked_test_difference<size_t>(evidence[0].first_ns, evidence[0].w1_ns)) /
-               1'000'000ull
-        << "/"
-        << (rut::test::checked_test_difference<size_t>(evidence[0].eof_ns, evidence[0].w1_ns)) /
-               1'000'000ull
-        << "/"
-        << (rut::test::checked_test_difference<size_t>(evidence[0].peer_ns, evidence[0].w1_ns)) /
-               1'000'000ull
-        << " upstream=78/78 access=78\\n retry=0\n";
+    std::cerr << "PASS evidence: " << kDiagnostic
+              << (asymmetric_negative ? " negative" : " positive") << " W1-to-first/EOF/peer(ms)="
+              << ::safecpp::divide_const<1'000'000ull>(rut::test::checked_test_difference<size_t>(
+                     evidence[0].first_ns, evidence[0].w1_ns))
+              << "/"
+              << ::safecpp::divide_const<1'000'000ull>(rut::test::checked_test_difference<size_t>(
+                     evidence[0].eof_ns, evidence[0].w1_ns))
+              << "/"
+              << ::safecpp::divide_const<1'000'000ull>(rut::test::checked_test_difference<size_t>(
+                     evidence[0].peer_ns, evidence[0].w1_ns))
+              << " upstream=78/78 access=78\\n retry=0\n";
     return true;
 }
 
@@ -90014,7 +90032,8 @@ int main(int argc, char** argv) {
                       << differential_error << "\n";
             for (::safecpp::range_int<0, 9> i; i < 8; ++i) {
                 dump_exact_local_body_multiple_space_oracle_observation(
-                    i.to_u64() % 4u < 2u ? "consecutive" : "separated", observations[i.index()]);
+                    ::safecpp::remainder_const<4u>(i.to_u64()) < 2u ? "consecutive" : "separated",
+                    observations[i.index()]);
             }
             return 1;
         }

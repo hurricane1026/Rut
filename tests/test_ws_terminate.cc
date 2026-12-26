@@ -3,6 +3,7 @@
 // drop/close, fragmentation, control pass-through, partial frames, and bounds.
 
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
 #include "rut/runtime/ws_frame.h"
@@ -2376,7 +2377,7 @@ TEST(ws_terminate, handler_close_emits_close_and_stops) {
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK(h.opcode == WsOpcode::Close);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ((static_cast<u32>(pl[0]) << 8) | pl[1], 1000u);
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1], 1000u);
     CHECK_EQ(st.echo_close_code, 1000u);
 }
 
@@ -2460,7 +2461,8 @@ TEST(ws_terminate, branch_close_policies_select_code_reason_and_echo) {
             REQUIRE_EQ(parse_one(out, produced, masked, &h, payload), produced);
             CHECK_EQ(h.payload_len,
                      add_ws_fixture_bytes(2u, policies[index.index()].reason.len.value()));
-            CHECK_EQ((::rut::test::checked_test_integer<u16>(payload[0]) << 8) | payload[1],
+            CHECK_EQ(shift_left_bits<8u>(::rut::test::checked_test_integer<u16>(payload[0])) |
+                         payload[1],
                      policies[index.index()].code);
             if (!policies[index.index()].reason.empty())
                 CHECK(memcmp(payload + 2,
@@ -2602,8 +2604,9 @@ TEST(ws_terminate, handler_close_emits_configured_code) {
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK(h.opcode == WsOpcode::Close);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ((static_cast<u32>(pl[0]) << 8) | pl[1], 1008u);  // forward leg carries 1008
-    CHECK_EQ(st.echo_close_code, 1008u);                      // echo leg will too
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1],
+             1008u);                      // forward leg carries 1008
+    CHECK_EQ(st.echo_close_code, 1008u);  // echo leg will too
 }
 
 // A handler close on a message too small to hold a coded Close in the in-place out buffer
@@ -2650,7 +2653,7 @@ TEST(ws_terminate, handler_close_tiny_message_keeps_code_when_room) {
     u8 pl[8];
     CHECK(parse_one(out, produced, false, &h, pl) == produced);
     CHECK_EQ(h.payload_len, 2u);
-    CHECK_EQ((static_cast<u32>(pl[0]) << 8) | pl[1], 1008u);
+    CHECK_EQ(shift_left_bits<8u>(::safecpp::range_int{pl[0]}.to<u32>()) | pl[1], 1008u);
 }
 
 TEST(ws_terminate, peer_close_reply_owns_exact_payload_in_both_roles) {

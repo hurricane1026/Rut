@@ -1845,9 +1845,9 @@ void rs256_reload_activates_only_the_adopting_shard(rut::test::TestCase* _tc) {
     auto* before = before_storage.data();
     auto* after = after_storage.data();
     auto* loop = loop_storage.data();
-    CHECK_EQ(reinterpret_cast<uintptr_t>(before) % alignof(RouteConfig), 0u);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(after) % alignof(RouteConfig), 0u);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(loop) % alignof(Loop), 0u);
+    CHECK_EQ(remainder_const<alignof(RouteConfig)>(reinterpret_cast<uintptr_t>(before)), 0u);
+    CHECK_EQ(remainder_const<alignof(RouteConfig)>(reinterpret_cast<uintptr_t>(after)), 0u);
+    CHECK_EQ(remainder_const<alignof(Loop)>(reinterpret_cast<uintptr_t>(loop)), 0u);
     REQUIRE(before->add_rs256_configuration(old_key.policy));
     REQUIRE(after->add_rs256_configuration(new_key.policy));
     before->rs256 = &old_owner;

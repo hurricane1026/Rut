@@ -56,8 +56,8 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
     // 9 actions: tick; remove either owner; arm/refresh either owner at
     // offsets 0, 1, 63. Repeated remove and re-arm exercise intrusive links.
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> step; step < depth; ++step) {
-        u32 action = sequence % 9;
-        sequence /= 9;
+        u32 action = remainder_const<9>(sequence);
+        sequence = divide_const<9>(sequence);
         if (action == 0) {
             tick();
         } else if (action <= 2) {
@@ -66,8 +66,8 @@ void replay(rut::test::TestCase* _tc, u32 sequence, u32 depth, u32 start) {
             armed[i] = false;
             CHECK(owners[i].timer_node.empty());
         } else {
-            auto i = (::rut::test::checked_test_difference(action, 3)) / 3;
-            auto delay_index = (::rut::test::checked_test_difference(action, 3)) % 3;
+            auto i = divide_const<3>(::rut::test::checked_test_difference(action, 3));
+            auto delay_index = remainder_const<3>(::rut::test::checked_test_difference(action, 3));
             u32 delay = delay_index == 2 ? 63 : delay_index;
             owners[i].idle_trim_examined = true;
             if (armed[i])
@@ -135,10 +135,10 @@ TEST(timer_model, heap_matches_deadline_oracle) {
                               bounded_remainder<3>(i.to_u64())
                                   .to<decltype(epoll_yield::YieldHeap::Entry::conn_id)>()));
         }
-        unsigned removed_owner = pattern.to<unsigned>() % 3;
+        unsigned removed_owner = remainder_const<3>(pattern.to<unsigned>());
         u32 expected_removed = 0;
         for (::safecpp::range_int<0, 9> i; i < 8; ++i)
-            if (i.to<unsigned>() % 3 == removed_owner) {
+            if (remainder_const<3>(i.to<unsigned>()) == removed_owner) {
                 present[i.index()] = false;
                 test::add_test_count(expected_removed);
             }
@@ -149,7 +149,7 @@ TEST(timer_model, heap_matches_deadline_oracle) {
             REQUIRE(!sub_overflow(entry.handler_gen, 1u, &i));
             REQUIRE(i < 8);
             CHECK(present[i]);
-            CHECK_EQ(entry.conn_id, i % 3);
+            CHECK_EQ(entry.conn_id, remainder_const<3>(i));
             CHECK_EQ(entry.deadline_ns, due[i]);
             for (const auto j : ::safecpp::checked_index_range<8>::constant<8>())
                 if (present[j.index()]) CHECK(entry.deadline_ns <= due[j.index()]);
@@ -681,7 +681,7 @@ TEST(timer, language_timer_tokens_keep_shards_and_invalid_changes_separate) {
     const auto control = loop.timer_control();
     const i64 token = control.schedule(control.context, "callback", 8, 1000);
     REQUIRE(token > 0);
-    CHECK_EQ(token % 64, 63);
+    CHECK_EQ(remainder_const<64>(token), 63);
     CHECK_FALSE(control.change(control.context, token, 0, false));
     CHECK_FALSE(control.change(control.context, token, -1, false));
     CHECK(control.change(control.context, token, 2000, false));

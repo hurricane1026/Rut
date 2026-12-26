@@ -52,7 +52,8 @@ i32 create_notification(i32& write_fd) {
 constexpr u64 encode_fatal(SourceLiveAccessLogFatalKind kind, u8 ring_index, i32 system_error) {
     const auto kErrorBits = bounded_remainder<u64{1} << 32u>(
         (range_int{system_error} + range_constant<0x100000000LL>()).to_u64());
-    return range_int{std::to_underlying(kind)}.to_u64() | (range_int{ring_index}.to_u64() << 8u) |
+    return range_int{std::to_underlying(kind)}.to_u64() |
+           shift_left_bits<8u>(range_int{ring_index}.to_u64()) |
            kErrorBits.scaled_by<u64{1} << 16u>().to_u64();
 }
 
@@ -60,8 +61,8 @@ SourceLiveAccessLogFatal decode_fatal(u64 encoded) {
     if (encoded == 0u) return {};
     SourceLiveAccessLogFatal fatal{};
     fatal.kind = static_cast<SourceLiveAccessLogFatalKind>(encoded & 0xffu);
-    fatal.ring_index = bounded_remainder<256>(encoded >> 8u).to<u8>();
-    const auto kErrorBits = bounded_remainder<u64{1} << 32u>(encoded >> 16u);
+    fatal.ring_index = bounded_remainder<256>(shift_right_bits<8u>(encoded)).to<u8>();
+    const auto kErrorBits = bounded_remainder<u64{1} << 32u>(shift_right_bits<16u>(encoded));
     fatal.system_error =
         kErrorBits.value() <= INT32_MAX
             ? kErrorBits.min(range_constant<INT32_MAX>()).to<int>()

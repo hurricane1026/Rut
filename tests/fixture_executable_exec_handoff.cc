@@ -2,6 +2,7 @@
 
 #include "../testing/test.h"
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/modular_int.h"
 #include "safecpp/checked_index_range.h"
 #include <algorithm>
 #include <cerrno>
@@ -577,10 +578,11 @@ bool ExecutableExecHandoffLease::release_and_observe(executable::ExecutableLease
         const bool reserved_clear =
             bytes[6] == 0 && bytes[7] == 0 &&
             std::all_of(bytes + 12, bytes + 16, [](unsigned char b) { return b == 0; });
-        const unsigned int error_number = static_cast<unsigned int>(bytes[8]) |
-                                          (static_cast<unsigned int>(bytes[9]) << 8u) |
-                                          (static_cast<unsigned int>(bytes[10]) << 16u) |
-                                          (static_cast<unsigned int>(bytes[11]) << 24u);
+        const unsigned int error_number =
+            ::safecpp::range_int{bytes[8]}.to<unsigned>() |
+            shift_left_bits<8u>(::safecpp::range_int{bytes[9]}.to<unsigned>()) |
+            shift_left_bits<16u>(::safecpp::range_int{bytes[10]}.to<unsigned>()) |
+            shift_left_bits<24u>(::safecpp::range_int{bytes[11]}.to<unsigned>());
         if (std::memcmp(bytes, "REX1", 4) != 0 || bytes[4] != 1 ||
             (bytes[5] != 1 && bytes[5] != 2) || !reserved_clear || error_number == 0) {
             observation.outcome = ExecOutcome::ProtocolFailure;

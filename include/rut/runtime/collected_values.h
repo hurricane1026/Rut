@@ -36,7 +36,7 @@ struct CollectedValues {
         for (::safecpp::range_int<0> i; i < strings; ++i) {
             auto& offset = bounded_offsets[i.index()];
             if (!offset.try_set(offsets[i.index()]) || (offset + kStrSize).value() > width ||
-                offset.value() % kStrAlign.value())
+                remainder_const<kStrAlign.value()>(offset.value()) != 0)
                 return nullptr;
             for (::safecpp::range_int<0> j; j < i.value(); ++j)
                 if (offset.value() < (bounded_offsets[j.index()] + kStrSize).value() &&

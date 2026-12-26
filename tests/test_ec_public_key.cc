@@ -201,7 +201,7 @@ TEST(ec_public_key, first_request_and_adversarial_signatures_allocate_nothing) {
     bool all_rejected = true;
     for (::safecpp::range_int<0, 129> i; i < 128; ++i) {
         __builtin_memcpy(signature, kEs256Signature, sizeof(signature));
-        signature[i.to<unsigned>() / 2] ^= test::checked_test_integer<u8>(
+        signature[::safecpp::divide_const<2u>(i.to<unsigned>())] ^= test::checked_test_integer<u8>(
             bit_mask_at<unsigned>(bounded_remainder<8>(i.to<unsigned>())));
         all_rejected &= !verifier.verify(kEs256SigningInput, bytes(signature));
     }

@@ -60,8 +60,8 @@ inline void out_u64(u64 v) {
     char* const end = buffer + sizeof(buffer);
     char* cursor = end;
     do {
-        *--cursor = kDigits[v % 10];
-        v /= 10;
+        *--cursor = kDigits[remainder_const<10>(v)];
+        v = divide_const<10>(v);
     } while (v != 0);
     size_t length = 0;
     if (add_overflow(end - cursor, 0, &length)) RUT_TRAP("invalid benchmark output length");
@@ -80,8 +80,8 @@ inline void out_u64_comma(u64 v) {
             *--cursor = ',';
             group_digits = {};
         }
-        *--cursor = kDigits[v % 10];
-        v /= 10;
+        *--cursor = kDigits[remainder_const<10>(v)];
+        v = divide_const<10>(v);
         if (!group_digits.try_set((group_digits + range_constant<1>()).value()))
             RUT_TRAP("invalid benchmark digit group");
     } while (v != 0);
@@ -96,23 +96,23 @@ inline void out_duration_ns(u64 ns) {
         out_u64(ns);
         out(" ns");
     } else if (ns < 1000000) {
-        out_u64(ns / 1000);
+        out_u64(divide_const<1000>(ns));
         out(".");
-        u64 frac = (ns % 1000) / 10;  // 2 decimal places
+        u64 frac = divide_const<10>(remainder_const<1000>(ns));  // 2 decimal places
         if (frac < 10) out("0");
         out_u64(frac);
         out(" us");
     } else if (ns < 1000000000ULL) {
-        out_u64(ns / 1000000);
+        out_u64(divide_const<1000000>(ns));
         out(".");
-        u64 frac = (ns % 1000000) / 10000;
+        u64 frac = divide_const<10000>(remainder_const<1000000>(ns));
         if (frac < 10) out("0");
         out_u64(frac);
         out(" ms");
     } else {
-        out_u64(ns / 1000000000ULL);
+        out_u64(divide_const<1000000000ULL>(ns));
         out(".");
-        u64 frac = (ns % 1000000000ULL) / 10000000;
+        u64 frac = divide_const<10000000>(remainder_const<1000000000ULL>(ns));
         if (frac < 10) out("0");
         out_u64(frac);
         out(" s");
@@ -122,16 +122,16 @@ inline void out_duration_ns(u64 ns) {
 // Print throughput: bytes/sec → "X.YY MB/s" or "X.YY GB/s"
 inline void out_throughput(u64 bytes_per_sec) {
     if (bytes_per_sec >= 1000000000ULL) {
-        out_u64(bytes_per_sec / 1000000000ULL);
+        out_u64(divide_const<1000000000ULL>(bytes_per_sec));
         out(".");
-        u64 frac = (bytes_per_sec % 1000000000ULL) / 10000000ULL;
+        u64 frac = divide_const<10000000ULL>(remainder_const<1000000000ULL>(bytes_per_sec));
         if (frac < 10) out("0");
         out_u64(frac);
         out(" GB/s");
     } else {
-        out_u64(bytes_per_sec / 1000000);
+        out_u64(divide_const<1000000>(bytes_per_sec));
         out(".");
-        u64 frac = (bytes_per_sec % 1000000) / 10000;
+        u64 frac = divide_const<10000>(remainder_const<1000000>(bytes_per_sec));
         if (frac < 10) out("0");
         out_u64(frac);
         out(" MB/s");
@@ -343,18 +343,18 @@ struct Bench {
                 if (other_ns <= base_ns) {
                     const u64 ratio = scaled_ratio(base_ns, 100u, other_ns);
                     out("  ");
-                    out_u64(ratio / 100);
+                    out_u64(divide_const<100>(ratio));
                     out(".");
-                    u64 frac = ratio % 100;
+                    u64 frac = remainder_const<100>(ratio);
                     if (frac < 10) out("0");
                     out_u64(frac);
                     out("x faster than ");
                 } else {
                     const u64 ratio = scaled_ratio(other_ns, 100u, base_ns);
                     out("  ");
-                    out_u64(ratio / 100);
+                    out_u64(divide_const<100>(ratio));
                     out(".");
-                    u64 frac = ratio % 100;
+                    u64 frac = remainder_const<100>(ratio);
                     if (frac < 10) out("0");
                     out_u64(frac);
                     out("x slower than ");

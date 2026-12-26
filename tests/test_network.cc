@@ -2930,9 +2930,10 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
         conn.keep_alive = true;
         conn.req_client_keep_alive = true;
 
-        char digits[3] = {test::checked_test_sum<char>('0', code / 100),
-                          test::checked_test_sum<char>('0', (code / 10) % 10),
-                          test::checked_test_sum<char>('0', code % 10)};
+        char digits[3] = {
+            test::checked_test_sum<char>('0', divide_const<100>(code)),
+            test::checked_test_sum<char>('0', remainder_const<10>(divide_const<10>(code))),
+            test::checked_test_sum<char>('0', remainder_const<10>(code))};
         // Craft the raw upstream status line with the code under test but a
         // dummy reason phrase, so a pass here can only be explained by the
         // canonical replacement -- not by accidentally forwarding the
@@ -7381,8 +7382,8 @@ TEST(request_policy, preserve_host_lowercase_many_colon_no_space_fields_with_sla
     std::string expected = "GET / HTTP/1.1\r\nhost: h\r\n";
     for (::safecpp::range_int<0, 51> i; i < 50; ++i) {
         std::string name = "H";
-        name += test::checked_test_sum<char>('0', (i.to<int>() / 10));
-        name += test::checked_test_sum<char>('0', (i.to<int>() % 10));
+        name += test::checked_test_sum<char>('0', divide_const<10>(i.to<int>()));
+        name += test::checked_test_sum<char>('0', remainder_const<10>(i.to<int>()));
         std::string lower = "h";
         lower += name[1];
         lower += name[2];
@@ -7430,8 +7431,8 @@ TEST(request_policy, preserve_host_lowercase_dry_run_size_matches_materialized_l
         std::string expected = "GET / HTTP/1.1\r\nhost: h\r\n";
         for (::safecpp::range_int<0, 31> i; i < 30; ++i) {
             std::string name = "H";
-            name += test::checked_test_sum<char>('0', (i.to<int>() / 10));
-            name += test::checked_test_sum<char>('0', (i.to<int>() % 10));
+            name += test::checked_test_sum<char>('0', divide_const<10>(i.to<int>()));
+            name += test::checked_test_sum<char>('0', remainder_const<10>(i.to<int>()));
             std::string lower = "h";
             lower += name[1];
             lower += name[2];
@@ -9112,7 +9113,7 @@ TEST(timer, stress_200_wraparound) {
     for (::safecpp::range_int<0, 201> i; i < 200; ++i) {
         conns[i.index()].reset();
         conns[i.index()].timer_node.init();
-        w.add(&conns[i.index()], test::checked_test_sum(i.to<int>() % 64u, 1));
+        w.add(&conns[i.index()], test::checked_test_sum(remainder_const<64u>(i.to<unsigned>()), 1));
     }
     u32 total = 0;
     for ([[maybe_unused]] const auto t : ::safecpp::checked_index_range<70>::constant<70>())
@@ -11208,7 +11209,7 @@ TEST(http2, outbound_owner_refuses_after_continuation_and_keeps_control_sync) {
             test::add_test_count(input_len, payload_len);
         };
     append_frame(Http2FrameType::Headers, http2_flag::kEndHeaders, 1, block, block_len);
-    const u32 split = block_len / 2;
+    const u32 split = divide_const<2u>(block_len);
     append_frame(Http2FrameType::Headers, 0, 3, block, split);
     append_frame(Http2FrameType::Continuation,
                  http2_flag::kEndHeaders,
@@ -14048,7 +14049,8 @@ TEST(iouring_send, send_file_continues_on_pollout_and_completes_once) {
     REQUIRE_GE(file, 0);
     std::vector<u8> bytes(kLen);
     for (::safecpp::range_int<0, __int128_t{kLen} + 1> i; i < kLen; ++i)
-        bytes[i.index()] = test::test_pattern_byte(i.to_u64(), 131, i.to_u64() / 4099);
+        bytes[i.index()] =
+            test::test_pattern_byte(i.to_u64(), 131, divide_const<4099u>(i.to_u64()));
     REQUIRE_EQ(write(file, bytes.data(), kLen), static_cast<ssize_t>(kLen));
 
     constexpr u32 kGen = 3;
@@ -14545,7 +14547,7 @@ TEST(iouring_send, pipelined_burst_sync_completion_accounts_once_and_serves_next
     conn->send_armed = false;
     if (conn->pending_ops > 0) ::rut::test::subtract_test_count(conn->pending_ops);
     const u32 kSendLen = header_end;
-    const u32 kPartialHeader = kSendLen / 2u;
+    const u32 kPartialHeader = divide_const<2u>(kSendLen);
     REQUIRE_GT(kPartialHeader, 0u);
     on_response_sent<IoUringEventLoop>(
         &loop, *conn, {conn->id, static_cast<i32>(kPartialHeader), 0, 0, IoEventType::Send, 0});
@@ -22089,12 +22091,12 @@ TEST(route, add_route_at_capacity) {
          ++i) {
         char path[8];
         path[0] = '/';
-        path[1] = test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() / 100) % 10));
-        path[2] = test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('0', (i.to<unsigned>() / 10) % 10));
-        path[3] = test::checked_test_integer<char>(
-            ::rut::test::checked_test_sum<unsigned int>('0', i.to<unsigned>() % 10));
+        path[1] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>()))));
+        path[2] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+            '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>()))));
+        path[3] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+            '0', remainder_const<10u>(i.to<unsigned>())));
         path[4] = '\0';
         CHECK(cfg.add_proxy(path, 0, 0));
     }
@@ -23234,7 +23236,7 @@ static bool append_recv_bytes(Connection& conn, const u8* data, u32 len) {
 }
 
 static u8 body_pattern_byte(size_t i) {
-    return test::test_pattern_byte(i, 31u, (i >> 8));
+    return test::test_pattern_byte(i, 31u, shift_right_bits<8u>(i));
 }
 
 // Bytes that arrived while the initial request send was in flight are forwarded as
@@ -38154,8 +38156,8 @@ static size_t build_proxy_post_cl_request(char (&request)[512], size_t body_tota
     size_t digits = 0;
     do {
         test::append_test_byte(reversed_digits, digits) =
-            test::checked_test_sum<char>('0', body_total % 10u);
-        body_total /= 10u;
+            test::checked_test_sum<char>('0', remainder_const<10u>(body_total));
+        body_total = divide_const<10u>(body_total);
     } while (body_total != 0);
     while (digits != 0) {
         if (!try_subtract_from(&digits, 1u)) test::test_arithmetic_failure();
@@ -38518,9 +38520,11 @@ TEST(metadata, format_static_response_wire_format) {
         REQUIRE(data != nullptr);
         CHECK_GT(len, 0u);
 
-        CHECK_EQ(data[9], test::checked_test_sum<u8>('0', (tc.code / 100) % 10));
-        CHECK_EQ(data[10], test::checked_test_sum<u8>('0', (tc.code / 10) % 10));
-        CHECK_EQ(data[11], test::checked_test_sum<u8>('0', tc.code % 10));
+        CHECK_EQ(data[9],
+                 test::checked_test_sum<u8>('0', remainder_const<10>(divide_const<100>(tc.code))));
+        CHECK_EQ(data[10],
+                 test::checked_test_sum<u8>('0', remainder_const<10>(divide_const<10>(tc.code))));
+        CHECK_EQ(data[11], test::checked_test_sum<u8>('0', remainder_const<10>(tc.code)));
 
         u32 body_start = 0;
         u32 cl_val = 0;
@@ -46668,7 +46672,8 @@ TEST(iouring_upstream_recv, one_shot_moves_slice_sized_chunks_through_dedicated_
         cqe.user_data = IoUringBackend::recv_user_data(
             conn.id, episode, episode == conn.upstream_episode ? conn.recv_flight.generation() : 0);
         cqe.res = static_cast<i32>(len);
-        cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+        cqe.flags = IORING_CQE_F_BUFFER | shift_left_bits<IORING_CQE_BUFFER_SHIFT>(
+                                              ::safecpp::range_int{buf_id}.to<u32>());
         __atomic_store_n(
             backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     };
@@ -48491,8 +48496,10 @@ struct RawDownstreamRecvBatch {
         auto& cqe = guard.loop->backend.cq_entries[cursor & *guard.loop->backend.cq_ring_mask];
         cqe.user_data = encode_non_upstream_user_data({conn.id, IoEventType::Recv, 0});
         cqe.res = static_cast<i32>(len);
-        cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT) |
-                    (more ? IORING_CQE_F_MORE : 0u);
+        cqe.flags =
+            IORING_CQE_F_BUFFER |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()) |
+            (more ? IORING_CQE_F_MORE : 0u);
         __atomic_store_n(guard.loop->backend.cq_tail,
                          wrap_seq<RingSeqTag>(cursor).next().raw(),
                          __ATOMIC_RELEASE);
@@ -49454,8 +49461,9 @@ TEST(iouring_downstream_recv_barrier, tls_ciphertext_and_upstream_classification
         cqe.user_data = IoUringBackend::encode_upstream_user_data(
             conn.id, IoEventType::UpstreamRecv, conn.upstream_episode);
         cqe.res = static_cast<i32>(len);
-        cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                    (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+        cqe.flags =
+            IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
         __atomic_store_n(fixture.guard.loop->backend.cq_tail,
                          wrap_seq<RingSeqTag>(cursor).next().raw(),
                          __ATOMIC_RELEASE);
@@ -50138,8 +50146,8 @@ TEST(iouring_terminal_window, fifo_ring_wraps_across_many_add_expire_cycles) {
     auto& backend = fixture.guard.loop->backend;
     constexpr u32 kPerCycle = 1000;
     // Strictly more windows than ring slots over the run, so `start` wraps.
-    const auto cycles =
-        test::checked_test_sum(backend.downstream_recv_terminal_window_capacity / kPerCycle, 4u);
+    const auto cycles = test::checked_test_sum(
+        divide_const<kPerCycle>(backend.downstream_recv_terminal_window_capacity), 4u);
     REQUIRE(kPerCycle < backend.connection_capacity);
     IoEvent events[kMaxEventsPerWait]{};
     u64 total = 0;
@@ -56708,7 +56716,8 @@ TEST(iouring_connect_completion_failure,
                 event.upstream_episode = 0;
                 break;
             case Malformed::ConnId:
-                event.conn_id = (test::checked_test_sum(id, 1u)) % IoUringEventLoop::kMaxConns;
+                event.conn_id =
+                    remainder_const<IoUringEventLoop::kMaxConns>(test::checked_test_sum(id, 1u));
                 break;
         }
         CHECK_FALSE(validated_connect_completion_failure_owner_is_stable(loop, conn, event));
@@ -57840,7 +57849,8 @@ TEST(iouring_preconnect_failure, forged_connect_submit_owners_fail_closed_withou
                 conn.req_path_canon = {nullptr, 0};
                 break;
             case Forgery::LoopIdentity:
-                conn.id = (test::checked_test_sum(id, 1u)) % IoUringEventLoop::kMaxConns;
+                conn.id =
+                    remainder_const<IoUringEventLoop::kMaxConns>(test::checked_test_sum(id, 1u));
                 break;
             case Forgery::ResponseStatus:
                 conn.resp_status = 200;
@@ -62641,9 +62651,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
             loop->backend.cq_tail, wrap_seq<RingSeqTag>(tail).next().raw(), __ATOMIC_RELEASE);
         loop->backend.pending = 0;
     };
-    inject_cqe(static_cast<i32>(sizeof(kFragment) - 1u),
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        ::safecpp::range_constant<sizeof(kFragment) - 1u>().to<i32>(),
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     neutral.copy_witness = IoEventCopyWitness::Invalid;
     neutral.copy_deadline_generation = 77;
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
@@ -62658,9 +62669,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
 
     auto expect_zero_copy = [&]() {
         const u32 before = conn.upstream_recv_buf.len();
-        inject_cqe(1,
-                   IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                       (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+        inject_cqe(
+            1,
+            IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
         REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
         CHECK_EQ(neutral.result, -ENOBUFS);
         CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62698,9 +62710,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     const u32 before_profile_forgery = conn.upstream_recv_buf.len();
     conn.response_read_deadline_profile =
         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero;
-    inject_cqe(1,
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        1,
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62709,9 +62722,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
 
     const u32 before_method_forgery = conn.upstream_recv_buf.len();
     conn.response_read_deadline_method = static_cast<u8>(LogHttpMethod::Post);
-    inject_cqe(1,
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        1,
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62722,9 +62736,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     // A kernel result cannot authorize reading beyond the one selected
     // provided buffer, even when the destination has ample capacity.
     const u32 before_oversized = conn.upstream_recv_buf.len();
-    inject_cqe(test::checked_test_sum<IoEvent::Result>(kProvidedBufSize, 1u),
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        test::checked_test_sum<IoEvent::Result>(kProvidedBufSize, 1u),
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62738,9 +62753,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
         test::checked_test_difference(conn.upstream_recv_buf.write_avail(), 2u));
     const u32 before_ineligible = conn.upstream_recv_buf.len();
     conn.upstream_recv_paused_for_send = true;
-    inject_cqe(4,
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        4,
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62752,9 +62768,10 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
     conn.upstream_recv_buf.commit(conn.upstream_recv_buf.write_avail());
     const u32 full_len = conn.upstream_recv_buf.len();
     loop->backend.buf_base[static_cast<u64>(buf_id) * 4096] = 'x';
-    inject_cqe(1,
-               IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT));
+    inject_cqe(
+        1,
+        IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
+            shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, -ENOBUFS);
     CHECK_EQ(neutral.copy_witness, IoEventCopyWitness::Invalid);
@@ -62762,7 +62779,7 @@ TEST(response_read_deadline, backend_copy_witness_is_atomic_and_reused_slots_cle
 
     inject_cqe(1,
                IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                   (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT),
+                   shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>()),
                test::checked_test_difference(conn.upstream_episode, 1u));
     REQUIRE_EQ(loop->backend.wait(&neutral, 1, loop->conns, IoUringEventLoop::kMaxConns), 1u);
     CHECK_EQ(neutral.result, 1);
@@ -65979,7 +65996,8 @@ TEST(response_read_deadline_fixed_upload_head_preconnect_unreachable,
                 event.more = 1;
                 break;
             case EventMutation::Connection:
-                event.conn_id = (test::checked_test_sum(id, 1u)) % IoUringEventLoop::kMaxConns;
+                event.conn_id =
+                    remainder_const<IoUringEventLoop::kMaxConns>(test::checked_test_sum(id, 1u));
                 break;
             case EventMutation::Episode:
                 test::add_test_count(event.upstream_episode);
@@ -70374,7 +70392,8 @@ TEST(response_read_deadline_get_cl0, timeout_body_capacity_accepts_empty_and_exa
     u32 high = sizeof(body);
     while (low < high) {
         const auto mid = test::checked_test_sum(
-            low, (test::checked_test_sum(test::checked_test_difference(high, low), 1u)) / 2u);
+            low,
+            divide_const<2u>(test::checked_test_sum(test::checked_test_difference(high, low), 1u)));
         if (fits(mid))
             low = mid;
         else
@@ -75335,9 +75354,8 @@ TEST(response_buffering_runtime, body_slices_remain_owned_until_deferred_send_re
         memset(body, 0x7b, sizeof(body));
         REQUIRE(conn->response_body_tail.append(loop->pool, body, sizeof(body)));
         const u8* bytes = conn->response_body_tail.data();
-        const auto index =
-            (reinterpret_cast<u8*>(conn->response_body_tail.head.get()) - loop->pool.base) /
-            SlicePool::kSliceSize;
+        const auto index = divide_const<SlicePool::kSliceSize>(
+            reinterpret_cast<u8*>(conn->response_body_tail.head.get()) - loop->pool.base);
         const u32 id = conn->id;
         const u32 free_before = loop->free_top;
         conn->pending_ops = pending ? 1 : 0;
@@ -76788,7 +76806,8 @@ TEST(response_buffering_runtime,
     cqe.user_data = IoUringBackend::recv_user_data(
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
-    cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+    cqe.flags = IORING_CQE_F_BUFFER |
+                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
     __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     backend.pending = 0;
 
@@ -76909,7 +76928,8 @@ TEST(response_buffering_runtime, backend_wait_overflow_allocation_failure_is_ato
     cqe.user_data = IoUringBackend::recv_user_data(
         conn.id, conn.upstream_episode, conn.recv_flight.generation());
     cqe.res = sizeof(kOverflow) - 1u;
-    cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+    cqe.flags = IORING_CQE_F_BUFFER |
+                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
     __atomic_store_n(
         loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     loop->backend.pending = 0;
@@ -79896,7 +79916,7 @@ TEST(iouring_retirement, provided_more_target_first_and_unowned_records_are_isol
         encode_upstream_event_token({conn->id, IoEventType::UpstreamRecv, kRetiringEpisode, 0});
     cqe.res = sizeof(kOldBytes) - 1;
     cqe.flags = IORING_CQE_F_BUFFER | IORING_CQE_F_MORE |
-                (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
     __atomic_store_n(
         loop->backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
     // Keep the synthetic CQE isolated from the queued timer/cancel SQEs.
@@ -83485,7 +83505,8 @@ TEST(iouring_episode, malformed_upstream_cqe_is_tagged_stale_and_returns_buffer)
     cqe.user_data =
         static_cast<u64>(static_cast<u8>(IoEventType::UpstreamRecv)) | (static_cast<u64>(0) << 8);
     cqe.res = 5;
-    cqe.flags = IORING_CQE_F_BUFFER | (static_cast<u32>(buf_id) << IORING_CQE_BUFFER_SHIFT);
+    cqe.flags = IORING_CQE_F_BUFFER |
+                shift_left_bits<IORING_CQE_BUFFER_SHIFT>(::safecpp::range_int{buf_id}.to<u32>());
     __atomic_store_n(backend.cq_tail, wrap_seq<RingSeqTag>(cq_tail).next().raw(), __ATOMIC_RELEASE);
 
     IoEvent events[8]{};
@@ -91024,7 +91045,7 @@ TEST(response_headers, head_large_config_body_never_arms_segmented_send) {
     header_end = find_test_http_header_end(conn->send_buf.data(), conn->send_buf.len());
     REQUIRE_GT(header_end, 0u);
     CHECK_EQ(conn->send_buf.len(), header_end);
-    const u32 partial = header_end / 2;
+    const u32 partial = divide_const<2u>(header_end);
     REQUIRE_GT(partial, 0u);
     on_response_sent<SmallLoop>(&loop, *conn, make_ev(conn->id, IoEventType::Send, partial));
     CHECK_EQ(conn->send_progress, partial);
@@ -92458,7 +92479,8 @@ TEST(response_read_deadline_fixed_upload_head_configured_failure_live_unreachabl
                 event.type = IoEventType::UpstreamSend;
                 break;
             case Mutation::ConnId:
-                event.conn_id = (test::checked_test_sum(id, 1u)) % IoUringEventLoop::kMaxConns;
+                event.conn_id =
+                    remainder_const<IoUringEventLoop::kMaxConns>(test::checked_test_sum(id, 1u));
                 break;
         }
         loop->dispatch_batch(&event, 1);
@@ -93420,7 +93442,8 @@ TEST(response_read_deadline_fixed_upload_head_terminal_unreachable,
                 terminal.type = IoEventType::UpstreamSend;
                 break;
             case Mutation::ConnId:
-                terminal.conn_id = (test::checked_test_sum(id, 1u)) % IoUringEventLoop::kMaxConns;
+                terminal.conn_id =
+                    remainder_const<IoUringEventLoop::kMaxConns>(test::checked_test_sum(id, 1u));
                 break;
         }
         loop->dispatch_batch(&terminal, 1);
@@ -93937,7 +93960,8 @@ TEST(iouring_body_pump_ready_set, bounded_capacity_edges_coalesce_and_empty_drai
         ScopedIoUringBodyPumpStorage guard;
         REQUIRE(guard.init(capacity));
         auto& loop = *guard.loop;
-        CHECK_EQ(loop.body_pump_ready_words.size(), (test::checked_test_sum(capacity, 63u)) / 64u);
+        CHECK_EQ(loop.body_pump_ready_words.size(),
+                 divide_const<64u>(test::checked_test_sum(capacity, 63u)));
 
         std::vector<u32> visits;
         loop.test_drain_response_read_deadline_body_pump_ready(
@@ -93949,7 +93973,7 @@ TEST(iouring_body_pump_ready_set, bounded_capacity_edges_coalesce_and_empty_drai
         conn.fd = 100;
         loop.defer_response_read_deadline_body_pump(conn);
         loop.defer_response_read_deadline_body_pump(conn);
-        const auto ready = loop.body_pump_ready_words[id >> 6];
+        const auto ready = loop.body_pump_ready_words[shift_right_bits<6u>(id)];
         REQUIRE(__builtin_popcountll(ready) == 1);
         CHECK_EQ(__builtin_ctzll(ready), bounded_remainder<64>(id).to<int>());
 
@@ -93960,7 +93984,7 @@ TEST(iouring_body_pump_ready_set, bounded_capacity_edges_coalesce_and_empty_drai
             [&](Connection& c) { visits.push_back(c.id); });
         check_body_pump_visits(_tc, visits, {id});
         CHECK_FALSE(loop.response_read_deadline_body_pump_pending);
-        CHECK_EQ(loop.body_pump_ready_words[id >> 6], 0u);
+        CHECK_EQ(loop.body_pump_ready_words[shift_right_bits<6u>(id)], 0u);
     }
 }
 
@@ -95472,9 +95496,10 @@ TEST(weighted_load_balance, disabled_upstream_rejection_sends_503_or_reclaims_co
 TEST(route_config_fixture, aligns_mmap_storage_before_constructing_snapshot) {
     rut::test::RouteConfigFixture fixture;
     REQUIRE(fixture.config);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(fixture.config) % alignof(RouteConfig), 0u);
-    CHECK_EQ(reinterpret_cast<uintptr_t>(&fixture.config->backend_selection[0]) %
-                 alignof(BackendSelectionState),
+    CHECK_EQ(remainder_const<alignof(RouteConfig)>(reinterpret_cast<uintptr_t>(fixture.config)),
+             0u);
+    CHECK_EQ(remainder_const<alignof(BackendSelectionState)>(
+                 reinterpret_cast<uintptr_t>(&fixture.config->backend_selection[0])),
              0u);
     CHECK(fixture.config->add_upstream("api", 0x7f000001, 9001));
 }

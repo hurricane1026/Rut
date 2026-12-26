@@ -27,7 +27,7 @@ bool reference(Str text, bool wide, i64& output) {
         const char c = text.ptr[i];
         if (c < '0' || c > '9') return false;
         const auto digit = test::checked_test_difference<u8>(c, '0');
-        const auto cutoff = test::checked_test_difference<u64>(limit, digit) / 10u;
+        const auto cutoff = divide_const<10u>(test::checked_test_difference<u64>(limit, digit));
         if (value > cutoff || mul_overflow(value, 10u, &value) || !try_add_to(&value, digit))
             return false;
     }
@@ -106,8 +106,8 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         unsigned n = number.to<unsigned>();
         for (range_int<0, 5> j = range_constant<4>(); j != 0;) {
             j = j.max(range_constant<1>()) - range_constant<1>();
-            text[j.index()] = test::checked_test_sum<char>('0', n % 10u);
-            n /= 10;
+            text[j.index()] = test::checked_test_sum<char>('0', remainder_const<10u>(n));
+            n = divide_const<10>(n);
         }
         compare(_tc, {text, 4});
         memcpy(text + 4, "1234", 4);
@@ -141,17 +141,18 @@ TEST(parse_integer, packed_digits_match_cutoff_oracle) {
         return random.bits();
     };
     for (::safecpp::range_int<0, 40001> trial; trial < 40000; ++trial) {
-        const auto length = next() % sizeof(text);
+        const auto length = remainder_const<sizeof(text)>(next());
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < length; ++i) {
             const u64 bits = next();
-            if (trial.to<unsigned>() % 3) {
-                text[i.index()] = test::checked_test_sum<char>('0', bits % 10u);
+            if (remainder_const<3>(trial.to<unsigned>())) {
+                text[i.index()] = test::checked_test_sum<char>('0', remainder_const<10u>(bits));
             } else {
                 const u8 byte = test::checked_test_integer<u8>(bits & 255u);
                 __builtin_memcpy(text + i.to<unsigned>(), &byte, sizeof(byte));
             }
         }
-        if (length && trial.to<unsigned>() % 4 == 0) text[0] = trial.to<unsigned>() % 8 ? '+' : '-';
+        if (length && remainder_const<4>(trial.to<unsigned>()) == 0)
+            text[0] = remainder_const<8>(trial.to<unsigned>()) ? '+' : '-';
         compare(_tc, {text, length});
     }
 }
