@@ -1,0 +1,61 @@
+import "middleware/ai_proxy.rut"
+func classifyRequest(_ stage: str, _ text: str, _ digest: str) -> Json {
+    guard let doc = json.value({stage:stage,text:text,digest:digest,policy:"delivery-v1"}) else { nil }
+    guard let body = json(doc) else { nil }
+    guard Bytes(body).count <= 4096 else { nil }
+    guard let headers = json.parse("{\"Content-Type\":\"application/json\"}") else { nil }
+    json.value({method:"POST",headers:headers,body:body})
+}
+func verdict(_ doc: Json, _ stage: str, _ digest: str) -> i32 {
+    guard ai_proxy.shape(doc,5) && ai_proxy.field(doc,"/stage").or("") == stage && ai_proxy.field(doc,"/digest").or("") == digest && ai_proxy.field(doc,"/policy").or("") == "delivery-v1" else { 503 }
+    guard let field = json.get(doc,"/confidence") else { 503 }
+    guard let confidence = json.int(field) else { 503 }
+    guard confidence >= 9000 && confidence <= 10000 else { 503 }
+    guard let label = ai_proxy.field(doc,"/label") else { 503 }
+    if label == "delivery" { 200 } else { if label == "other" { 403 } else { 503 } }
+}
+func review(_ stage: str, _ text: str) -> i32 {
+    guard let digest = sha256(text) else { 503 }
+    guard let message = classifyRequest(stage,text,digest) else { 503 }
+    let pending = httpCall(env("CLASSIFIER_ENDPOINT"),message,500)
+    guard let reply = pending else { 503 }
+    guard let doc = ai_proxy.result(reply) else { 503 }
+    verdict(doc,stage,digest)
+}
+func prompt(_ doc: Json) -> str {
+    guard ai_proxy.shape(doc,1) else { nil }
+    guard let text = ai_proxy.promptText(doc) else { nil }
+    guard text.matches(re"^[^\x00-\x1f\x7f]+$") && text.trim() != "" else { nil }
+    text
+}
+func modelAnswer(_ text: str) -> str {
+    guard let message = ai_proxy.requestFor("chat",text) else { nil }
+    let pending = httpCall(env("CHAT_ENDPOINT"),message,1000)
+    guard let reply = pending else { nil }
+    let checked = ai_proxy.checkedAnswer("chat",reply)
+    guard let answer = checked else { nil }
+    guard Bytes(answer).count <= 1024 && answer.matches(re"^[^\x00-\x1f\x7f]+$") && answer.trim() != "" else { nil }
+    answer
+}
+func publish(_ answer: str) -> str {
+    let status = review("output",answer)
+    guard status != 403 else { "" }
+    guard status == 200 else { nil }
+    ai_proxy.encode("chat",answer)
+}
+@requestBodyLimit(max: 2kb)
+route POST "/generate" {
+    guard req.path == "/generate" && req.headerCount("Content-Type") == 1 && req.headerCount("Content-Encoding") == 0 && req.uniqueHeader("Content-Type").or("") == "application/json" else { return 415 }
+    guard let doc = json.parse(req.body) else { return 400 }
+    guard let text = prompt(doc) else { return 422 }
+    let before = review("input",text)
+    guard before != 403 else { return 403 }
+    guard before == 200 else { return 503 }
+    let pending = modelAnswer(text)
+    guard let answer = pending else { return 502 }
+    let checked = publish(answer)
+    guard let body = checked else { return 503 }
+    guard body != "" else { return 403 }
+    return response(200,body:body,headers:{"Content-Type":"application/json","Cache-Control":"no-store"})
+}
+route "/" { return 404 }
