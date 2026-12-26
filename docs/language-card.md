@@ -5508,3 +5508,10 @@ The [Kafka REST poll example](../examples/kafka-poll.rut) validates a complete
 batch of at most two records from one preconfigured consumer. Its
 [contract](kafka-rest-poll.md) defines instance ownership and cursor uncertainty.
 This adds no language syntax.
+
+### Fixed Solace REST publish
+
+The [Solace publish example](../examples/solace-publish.rut) sends one bounded
+one-way persistent message to a fixed verified HTTPS endpoint. Its
+[contract](solace-publish.md) defines acknowledgement and delivery limits.
+This adds no language syntax.
