@@ -190,7 +190,10 @@ class Proxy {
         if (f.end >= 13 && b[12] != 0) return -1;
         if (f.end < 14) return -2;
         range_int<1, 24> length;
-        if (!length.try_set(b[13]) || b[1] != (range_constant<12>() + length).value()) return -1;
+        range_int<13, 36> remaining;
+        if (!length.try_set(b[13]) || !remaining.try_set(b[1]) ||
+            remaining.value() != (range_constant<12>() + length).value())
+            return -1;
         if (f.end < (range_constant<14>() + length).value()) return -2;
         for (const auto i : checked_index_range<23>::constant<23>()) {
             if (i.value() >= length.value()) break;
