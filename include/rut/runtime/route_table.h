@@ -35,6 +35,7 @@
 #include "rut/runtime/rs256_policy.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // WsMessageHandlerFn (terminate-mode routes)
+#include "safecpp/cstring_view.h"
 
 #include <netinet/in.h>
 #include <string.h>
@@ -2489,7 +2490,7 @@ private:
         return FirewallDecision::DeniedByMissingAllowMatch;
     }
 
-    static Str cstr_as_str(const char* s) {
+    [[nodiscard]] static Str cstr_as_str(const char* s SAFECPP_NUL_TERMINATED) {
         Str result;
         if (!Str::try_make(s, __builtin_strlen(s), &result)) return {};
         return result;

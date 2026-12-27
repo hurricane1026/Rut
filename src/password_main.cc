@@ -5,6 +5,7 @@
 #include "rut/runtime/crypto_c.h"
 #include "rut/runtime/password.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -69,9 +70,13 @@ struct Secret {
     }
     return remaining.value() == 0;
 }
-bool message(const char* text) {
+[[nodiscard]] bool message(const char* text SAFECPP_NUL_TERMINATED) {
     StrLength length;
     return length.try_set(strlen(text)) && write_all(STDERR_FILENO, text, length.value());
+}
+[[nodiscard]] bool arg_eq(const char* a SAFECPP_NUL_TERMINATED,
+                          const char* b SAFECPP_NUL_TERMINATED) {
+    return strcmp(a, b) == 0;
 }
 int failure(const char* text) {
     // Diagnostic output must still be attempted after cancellation.
@@ -237,13 +242,15 @@ bool sync_fd(int fd) {
 struct Directory {
     int fd = -1;
     const char* name = nullptr;
-    bool init(const char* path) {
-        const size_t kLength = strlen(path);
-        if (kLength == 0 || kLength >= 4096) return false;
+    [[nodiscard]] bool init(const char* path SAFECPP_NUL_TERMINATED) {
+        size_t length = 0;
+        if (!safecpp::bounded_strlen(path, 4096, &length) || length == 0) return false;
         char parent[4096];
         const char* slash = strrchr(path, '/');
-        name = slash ? slash + 1 : path;
-        if (name[0] == '\0' || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
+        const char* basename SAFECPP_NUL_TERMINATED = slash ? slash + 1 : path;
+        name = basename;
+        if (basename[0] == '\0' || strcmp(basename, ".") == 0 || strcmp(basename, "..") == 0)
+            return false;
         if (slash) {
             range_int<1, sizeof(parent)> prefix = range_constant<1>();
             if (slash != path) {
@@ -313,13 +320,13 @@ constexpr char kUsage[] =
 int main(int argc, char** argv) {
     Signals signals;
     if (!signals.init()) return failure("cannot install input cancellation handlers\n");
-    if (argc == 2 && strcmp(argv[1], "--help") == 0)
+    if (argc == 2 && arg_eq(argv[1], "--help"))
         return write_all(STDOUT_FILENO, kUsage, range_constant<sizeof(kUsage) - 1>().value()) ? 0
                                                                                               : 2;
-    const bool kHash = argc >= 2 && strcmp(argv[1], "hash") == 0;
-    const bool kVerify = argc == 3 && strcmp(argv[1], "verify") == 0;
+    const bool kHash = argc >= 2 && arg_eq(argv[1], "hash");
+    const bool kVerify = argc == 3 && arg_eq(argv[1], "verify");
     const char* output = nullptr;
-    if (kHash && argc == 4 && strcmp(argv[2], "--output") == 0) output = argv[3];
+    if (kHash && argc == 4 && arg_eq(argv[2], "--output")) output = argv[3];
     if ((!kHash && !kVerify) || (kHash && argc != 2 && !output)) return failure(kUsage);
     Directory directory;
     if (output && !directory.init(output))

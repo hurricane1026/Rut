@@ -8,6 +8,7 @@
 #include "rut/runtime/route_canon.h"
 #include "rut/runtime/route_method.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 #include <utility>
 
 namespace rut::harness {
@@ -150,9 +151,10 @@ bool account_terminal_output(const HarnessSpec& spec,
             body_data = body.data;
             body_len = body.len;
         } else if (terminal.upstream_id != 0 || !has_header_set) {
-            body_data = status_reason(terminal.status_code);
+            SAFECPP_NUL_TERMINATED const char* const reason = status_reason(terminal.status_code);
+            body_data = reason;
             range_int<0> reason_len;
-            if (!reason_len.try_set(__builtin_strlen(body_data)) || !reason_len.to(&body_len))
+            if (!reason_len.try_set(__builtin_strlen(reason)) || !reason_len.to(&body_len))
                 body_len = 0;
             fallback_body = true;
         }

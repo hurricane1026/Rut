@@ -9,6 +9,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_rs256.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 namespace rut {
 namespace {
@@ -129,9 +130,12 @@ bool Rs256Policy::load(Str configuration) {
         }
     }
     if (required != 15 || jwks == json::kNone || kids == json::kNone) return false;
-    if (remote_.discovery_path[0] &&
-        !issuer().eq({remote_.discovery_issuer, __builtin_strlen(remote_.discovery_issuer)}))
-        return false;
+    if (remote_.discovery_path[0]) {
+        safecpp::c_string_view discovery_issuer;
+        if (!safecpp::c_string_view::try_from_array(remote_.discovery_issuer, &discovery_issuer) ||
+            !issuer().eq({discovery_issuer.c_str(), discovery_issuer.size()}))
+            return false;
+    }
     char ids[Rs256KeySet::kMaxKeys][Rs256KeySet::kMaxKidBytes];
     Str approved[Rs256KeySet::kMaxKeys];
     range_int<0, __int128_t{Rs256KeySet::kMaxKeys} + 1> count;

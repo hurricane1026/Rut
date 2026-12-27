@@ -1,6 +1,7 @@
 #include "rut/common/range_int.h"
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/cstring_view.h"
 
 #include <hs.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@
 using namespace rut;
 namespace {
 thread_local char t_regex_compile_error[256] = "";
-static void set_regex_compile_error(const char* msg) {
+static void set_regex_compile_error(SAFECPP_NUL_TERMINATED const char* msg) {
     if (!msg) msg = "regex compilation failed";
     snprintf(t_regex_compile_error, sizeof(t_regex_compile_error), "%s", msg);
 }

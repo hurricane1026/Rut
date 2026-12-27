@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -334,17 +335,24 @@ bool HttpsFetch::init(const HttpsEndpoint& endpoint, bool retry_after_jwks) {
 }
 bool HttpsFetch::prepare_jwks_request(Str entity_tag) {
     EtagLength tag_length;
-    if (!tag_length.try_set(entity_tag.len.value())) return false;
+    ::safecpp::c_string_view endpoint_path;
+    ::safecpp::c_string_view server_name;
+    if (!tag_length.try_set(entity_tag.len.value()) ||
+        !::safecpp::c_string_view::try_from_array(endpoint_.path, &endpoint_path) ||
+        !::safecpp::c_string_view::try_from_array(endpoint_.tls.server_name, &server_name))
+        return false;
+    const int tag_prec = tag_length.to<int>();
+    if (tag_prec < 0) return false;
     const int kSize = snprintf(
         request_,
         sizeof(request_),
         "GET %s HTTP/1.1\r\nHost: %s:%u\r\nAccept: application/jwk-set+json, application/json\r\n"
         "Accept-Encoding: identity\r\nConnection: close\r\n%s%.*s%s\r\n",
-        endpoint_.path,
-        endpoint_.tls.server_name,
-        range_int{endpoint_.port}.to<u32>(),
+        endpoint_path.c_str(),
+        server_name.c_str(),
+        range_int{endpoint_.port}.to<unsigned>(),
         entity_tag.len.value() ? "If-None-Match: " : "",
-        tag_length.to<i32>(),
+        tag_prec >= 0 ? tag_prec : 0,
         entity_tag.ptr ? entity_tag.ptr : "",
         entity_tag.len.value() ? "\r\n" : "");
     using FormattedLength = range_int<1, sizeof(request_)>;
@@ -390,6 +398,11 @@ bool HttpsFetch::set_dns_query(Str query) {
     using QueryLength = range_int<1, __int128_t{kJwksDnsMessageLimit} + 1>;
     QueryLength query_length;
     if (!query_length.try_set(query.len.value())) return false;
+    ::safecpp::c_string_view endpoint_path;
+    ::safecpp::c_string_view server_name;
+    if (!::safecpp::c_string_view::try_from_array(endpoint_.path, &endpoint_path) ||
+        !::safecpp::c_string_view::try_from_array(endpoint_.tls.server_name, &server_name))
+        return false;
     request_len_ = 0;
     const int kHeaderLength = snprintf(
         request_,
@@ -397,10 +410,10 @@ bool HttpsFetch::set_dns_query(Str query) {
         "POST %s HTTP/1.1\r\nHost: %s:%u\r\nAccept: application/dns-message\r\n"
         "Content-Type: application/dns-message\r\nContent-Length: %u\r\n"
         "Accept-Encoding: identity\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
-        endpoint_.path,
-        endpoint_.tls.server_name,
-        range_int{endpoint_.port}.to<u32>(),
-        query_length.to<u32>());
+        endpoint_path.c_str(),
+        server_name.c_str(),
+        range_int{endpoint_.port}.to<unsigned>(),
+        query_length.to<unsigned>());
     using HeaderLength = range_int<1, sizeof(request_)>;
     using RequestLength = range_int<1, sizeof(request_) + 1>;
     HeaderLength header;

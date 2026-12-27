@@ -64,6 +64,7 @@
 #include "rut/runtime/ws_frame.h"
 #include "rut/runtime/ws_terminate.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 #include <utility>
 
 #include <openssl/crypto.h>
@@ -4257,7 +4258,7 @@ static int on_full_regex_match(
     return 0;
 }
 
-static void regex_runtime_error(const char* msg) {
+static void regex_runtime_error(SAFECPP_NUL_TERMINATED const char* msg) {
     fprintf(stderr, "rut regex runtime error: %s\n", msg);
 }
 

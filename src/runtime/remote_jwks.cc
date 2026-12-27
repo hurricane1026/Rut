@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 #include <new>
 
 #include <arpa/inet.h>
@@ -27,6 +28,14 @@ template <size_t Capacity>
     Length length;
     if (!length.try_set(strnlen(text, Capacity))) return {};
     return {text, length.template to<u32>()};
+}
+
+template <size_t N>
+[[nodiscard]] bool same_cstr_array(const char (&lhs)[N], const char (&rhs)[N]) noexcept {
+    safecpp::c_string_view left;
+    safecpp::c_string_view right;
+    return safecpp::c_string_view::try_from_array(lhs, &left) &&
+           safecpp::c_string_view::try_from_array(rhs, &right) && left.equals(right);
 }
 
 template <i64 Max, typename T>
@@ -185,7 +194,10 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                     !value_length.try_set(value.len))
                     return false;
                 address[value_length.index()] = 0;
-                if (strlen(address) != value_length.to_u64()) return false;
+                size_t actual_length = 0;
+                if (!safecpp::bounded_strlen(address, sizeof(address), &actual_length) ||
+                    actual_length != value_length.to_u64())
+                    return false;
             }
             fields |= 256u;
             continue;
@@ -383,9 +395,13 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
         bool has_ipv6 = false;
         for (const auto slot : allowed) {
             auto& address = slot.at(next.allowed_addresses);
+            safecpp::c_string_view address_view;
+            if (!safecpp::c_string_view::try_from_array(address, &address_view)) return false;
             // Scope IDs are unsupported throughout endpoint and allowlist parsing.
-            if (strchr(address, '%')) return false;
-            if (next.dns_aaaa || (next.dns_dual_stack && strchr(address, ':'))) {
+            if (memchr(address_view.c_str(), '%', address_view.size()) != nullptr) return false;
+            if (next.dns_aaaa ||
+                (next.dns_dual_stack &&
+                 memchr(address_view.c_str(), ':', address_view.size()) != nullptr)) {
                 in6_addr ipv6{};
                 if (inet_pton(AF_INET6, address, &ipv6) != 1 || IN6_IS_ADDR_V4MAPPED(&ipv6) ||
                     !inet_ntop(AF_INET6, &ipv6, address, sizeof(address)))
@@ -396,9 +412,15 @@ HttpsEndpoint dns_https_endpoint(const RemoteJwks& policy) {
                 if (inet_pton(AF_INET, address, &ipv4) != 1) return false;
                 has_ipv4 = true;
             }
+            safecpp::c_string_view normalized_address;
+            if (!safecpp::c_string_view::try_from_array(address, &normalized_address)) return false;
             for (const auto prior : allowed) {
                 if (prior == slot.value()) break;
-                if (strcmp(address, prior.at(next.allowed_addresses)) == 0) return false;
+                safecpp::c_string_view prior_address;
+                if (!safecpp::c_string_view::try_from_array(prior.at(next.allowed_addresses),
+                                                            &prior_address) ||
+                    normalized_address.equals(prior_address))
+                    return false;
             }
         }
         if (next.dns_dual_stack && !(has_ipv4 && has_ipv6)) return false;
@@ -653,15 +675,21 @@ bool jwks_discovery_valid(json::Document& document, Str body, const RemoteJwks& 
     if (!document.parse(body) || document.nodes[0].kind != json::Kind::Object) return false;
     const Str configured_issuer = ctext(configuration.discovery_issuer);
     if (!configured_issuer.ptr) return false;
+    safecpp::c_string_view server_name;
+    safecpp::c_string_view endpoint_path;
+    if (!safecpp::c_string_view::try_from_array(configuration.endpoint.tls.server_name,
+                                                &server_name) ||
+        !safecpp::c_string_view::try_from_array(configuration.endpoint.path, &endpoint_path))
+        return false;
     bool issuer = false, uri = false;
     char expected[1400]{};
     using UriLength = range_int<1, sizeof(expected)>;
     const int size = snprintf(expected,
                               sizeof(expected),
                               "https://%s:%u%s",
-                              configuration.endpoint.tls.server_name,
+                              server_name.c_str(),
                               range_int{configuration.endpoint.port}.to<u32>(),
-                              configuration.endpoint.path);
+                              endpoint_path.c_str());
     UriLength expected_length;
     if (!expected_length.try_set(size)) return false;
     for (auto n : document.children(0)) {
@@ -682,8 +710,8 @@ bool jwks_discovery_valid(json::Document& document, Str body, const RemoteJwks& 
                 const int canonical = snprintf(expected,
                                                sizeof(expected),
                                                "https://%s%s",
-                                               configuration.endpoint.tls.server_name,
-                                               configuration.endpoint.path);
+                                               server_name.c_str(),
+                                               endpoint_path.c_str());
                 UriLength canonical_length;
                 uri = canonical_length.try_set(canonical) &&
                       text.eq({expected, canonical_length.to<u32>()});
@@ -795,7 +823,7 @@ bool jwks_dns_answer(Str packet,
         auto* selected_end = selected.values;
         for (Record* item = records; item < record_end; item += range_constant<1>().index()) {
             auto& record = *item;
-            if (strcmp(record.owner, current) != 0) continue;
+            if (!same_cstr_array(record.owner, current)) continue;
             if (record.used) return false;
             record.used = true;
             if (record.type == 5) {
@@ -805,7 +833,7 @@ bool jwks_dns_answer(Str packet,
                 bool duplicate = false;
                 for (auto* address = selected.values; address < selected_end;
                      address += range_constant<1>().index())
-                    duplicate |= strcmp(*address, record.address) == 0;
+                    duplicate |= same_cstr_array(*address, record.address);
                 if (!duplicate) {
                     __builtin_memcpy(*selected_end, record.address, sizeof(record.address));
                     selected_end += range_constant<1>().index();

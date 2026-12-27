@@ -1,5 +1,6 @@
 #include "rut/native_artifact.h"
 #include "rut/serve_loader.h"
+#include "safecpp/cstring_view.h"
 #if RUT_ENABLE_EBPF
 #include "rut/compiler/ebpf_plan.h"
 #endif
@@ -27,12 +28,16 @@ namespace {
     }
     return true;
 }
+[[nodiscard]] bool arg_eq(const char* a SAFECPP_NUL_TERMINATED,
+                          const char* b SAFECPP_NUL_TERMINATED) {
+    return strcmp(a, b) == 0;
+}
 }  // namespace
 int main(int argc, char** argv) {
-    const bool kEbpfPlan = argc == 4 && strcmp(argv[3], "--ebpf-plan") == 0;
-    const bool kRoutesOnly = argc == 4 && strcmp(argv[3], "--routes-only") == 0;
-    if ((argc != 3 && !kEbpfPlan && !kRoutesOnly) || strlen(argv[2]) != 1 || argv[2][0] < '0' ||
-        argv[2][0] > '3' || isatty(STDOUT_FILENO)) {
+    const bool kEbpfPlan = argc == 4 && arg_eq(argv[3], "--ebpf-plan");
+    const bool kRoutesOnly = argc == 4 && arg_eq(argv[3], "--routes-only");
+    if ((argc != 3 && !kEbpfPlan && !kRoutesOnly) || argv[2][0] < '0' || argv[2][0] > '3' ||
+        argv[2][1] != '\0' || isatty(STDOUT_FILENO)) {
         fprintf(stderr,
                 "Internal helper: rut-compile SOURCE OPT_LEVEL(0..3); [--ebpf-plan]; binary output "
                 "requires a pipe\n");
@@ -47,11 +52,13 @@ int main(int argc, char** argv) {
     const char* temporary = getenv("TMPDIR");
     if (!temporary || !temporary[0]) temporary = "/tmp";
     char directory[4096];
+    safecpp::c_string_view temporary_view;
     // Leave room for program.so and its temporary object file below.
     constexpr rut::i64 kMaxDirectoryLength =
         (rut::range_constant<sizeof(directory)>() - rut::range_constant<16>()).value();
-    if (snprintf(directory, sizeof(directory), "%s/rut-compile-XXXXXX", temporary) >=
-        kMaxDirectoryLength) {
+    if (!safecpp::c_string_view::try_from_buffer(temporary, sizeof(directory), &temporary_view) ||
+        snprintf(directory, sizeof(directory), "%s/rut-compile-XXXXXX", temporary_view.c_str()) >=
+            kMaxDirectoryLength) {
         fprintf(stderr, "rut-compile temporary directory is too long\n");
         return 1;
     }
@@ -59,8 +66,13 @@ int main(int argc, char** argv) {
         perror("rut-compile directory");
         return 1;
     }
+    safecpp::c_string_view directory_view;
+    if (!safecpp::c_string_view::try_from_array(directory, &directory_view)) {
+        rmdir(directory);
+        return 1;
+    }
     char artifact[4096];
-    snprintf(artifact, sizeof(artifact), "%s/program.so", directory);
+    snprintf(artifact, sizeof(artifact), "%s/program.so", directory_view.c_str());
     struct Cleanup {
         const char* artifact;
         const char* directory;
@@ -86,7 +98,12 @@ int main(int argc, char** argv) {
     if (!ok) {
         char message[512];
         rut::format_load_error(error, message, sizeof(message));
-        fprintf(stderr, "%s: %s\n", argv[1], message);
+        safecpp::c_string_view message_view;
+        if (!safecpp::c_string_view::try_from_array(message, &message_view)) {
+            message_view = safecpp::c_string_view::empty_view();
+        }
+        const char* source_path SAFECPP_NUL_TERMINATED = argv[1];
+        fprintf(stderr, "%s: %s\n", source_path, message_view.c_str());
     }
 #if RUT_ENABLE_EBPF
     if (ok && kEbpfPlan) {

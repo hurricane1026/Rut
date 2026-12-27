@@ -27,6 +27,7 @@
 #include "rut/runtime/shard.h"
 #include "rut/runtime/socket.h"
 #include "rut/runtime/tls.h"
+#include "safecpp/cstring_view.h"
 
 #ifdef RUT_ENABLE_JIT
 #include "rut/jit/runtime_helpers.h"
@@ -1867,7 +1868,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             i = next;
-            const char* value = argv[i.index()];
+            SAFECPP_NUL_TERMINATED const char* value = argv[i.index()];
             const char* colon = strrchr(value, ':');
             char address[16]{};
             range_int<1, sizeof(address)> len;

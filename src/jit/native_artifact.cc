@@ -8,6 +8,7 @@
 #include "rut/jit/runtime_helpers.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/serve_loader.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -340,8 +341,11 @@ bool write_native_program(LoadedProgram& p, const char* output) {
         const auto start = regex_pos;
         if (!reserve(regex_pos, regex_end, database_size)) return false;
         auto& regex = regexes[slot.index()];
-        snprintf(
-            regex.symbol, sizeof(regex.symbol), "%s", p.engine.regex_slot(slot.index())->symbol);
+        safecpp::c_string_view symbol_view;
+        if (!safecpp::c_string_view::try_from_array(p.engine.regex_slot(slot.index())->symbol,
+                                                    &symbol_view))
+            return false;
+        snprintf(regex.symbol, sizeof(regex.symbol), "%s", symbol_view.c_str());
         regex.database_offset = start.to_u64();
         regex.database_size = database_size.to<decltype(regex.database_size)>();
         if (database_size != 0) {
@@ -369,7 +373,10 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     LLVMSetInitializer(size_global, LLVMConstInt(LLVMInt64TypeInContext(ctx), size, 0));
     LLVMSetGlobalConstant(size_global, 1);
     char object[4096];
-    if (snprintf(object, sizeof(object), "%s.o", output) >=
+    safecpp::c_string_view output_view;
+    if (!safecpp::c_string_view::try_from_buffer(output, sizeof(object), &output_view))
+        return false;
+    if (snprintf(object, sizeof(object), "%s.o", output_view.c_str()) >=
         range_constant<sizeof(object)>().value())
         return false;
     struct ObjectCleanup {

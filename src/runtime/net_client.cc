@@ -8,6 +8,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 #include <new>
 #include <utility>
 
@@ -24,6 +25,14 @@
 namespace rut {
 namespace {
 using Port = range_int<1, UINT16_MAX + 1>;
+
+template <size_t N>
+[[nodiscard]] bool same_cstr_array(const char (&lhs)[N], const char (&rhs)[N]) noexcept {
+    safecpp::c_string_view left;
+    safecpp::c_string_view right;
+    return safecpp::c_string_view::try_from_array(lhs, &left) &&
+           safecpp::c_string_view::try_from_array(rhs, &right) && left.equals(right);
+}
 }  // namespace
 
 bool net_endpoint(Str configuration, bool datagram, NetEndpoint& endpoint) {
@@ -335,13 +344,13 @@ bool NetClientWorker::borrow(Slot& s) {
             (p.endpoint.port != s.endpoint.port ||
              p.endpoint.pool_idle_ms != s.endpoint.pool_idle_ms ||
              p.endpoint.tls.enabled != s.endpoint.tls.enabled ||
-             __builtin_strcmp(p.endpoint.address, s.endpoint.address) != 0 ||
-             __builtin_strcmp(p.endpoint.dns_server, s.endpoint.dns_server) != 0 ||
+             !same_cstr_array(p.endpoint.address, s.endpoint.address) ||
+             !same_cstr_array(p.endpoint.dns_server, s.endpoint.dns_server) ||
              p.endpoint.dns_port != s.endpoint.dns_port ||
-             __builtin_strcmp(p.endpoint.tls.ca, s.endpoint.tls.ca) != 0 ||
-             __builtin_strcmp(p.endpoint.tls.server_name, s.endpoint.tls.server_name) != 0 ||
-             __builtin_strcmp(p.endpoint.tls.cert, s.endpoint.tls.cert) != 0 ||
-             __builtin_strcmp(p.endpoint.tls.key, s.endpoint.tls.key) != 0))
+             !same_cstr_array(p.endpoint.tls.ca, s.endpoint.tls.ca) ||
+             !same_cstr_array(p.endpoint.tls.server_name, s.endpoint.tls.server_name) ||
+             !same_cstr_array(p.endpoint.tls.cert, s.endpoint.tls.cert) ||
+             !same_cstr_array(p.endpoint.tls.key, s.endpoint.tls.key)))
             continue;
         const u64 now = jwt_monotonic_ms();
         u64 idle = 0;

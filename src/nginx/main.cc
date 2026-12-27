@@ -1,5 +1,6 @@
 #include "rut/nginx/converter.h"
 #include "rut/runtime/mapped_array.h"
+#include "safecpp/cstring_view.h"
 #include <cerrno>
 #include <cstdint>
 #include <cstdio>
@@ -33,8 +34,8 @@ using InputLength = rut::range_int<0, kMaxInputBytes + 1>;
     return true;
 }
 
-bool write_cstr(int fd, const char* text) {
-    return write_all(fd, text, strlen(text));
+void write_cstr(int fd, SAFECPP_NUL_TERMINATED const char* text) {
+    if (!write_all(fd, text, strlen(text))) return;
 }
 
 void report(const char* filename, rut::Span span, rut::Str detail, const char* fallback) {
@@ -158,13 +159,16 @@ int main(int argc, char** argv) {
                            "could not ignore SIGPIPE");
     }
 
-    if (argc != 4 || strcmp(argv[1], "--format") != 0) return usage(argv[0]);
+    if (argc != 4) return usage(argv[0]);
+    SAFECPP_NUL_TERMINATED const char* const flag = argv[1];
+    SAFECPP_NUL_TERMINATED const char* const format_arg = argv[2];
+    if (strcmp(flag, "--format") != 0) return usage(argv[0]);
     Format format;
-    if (strcmp(argv[2], "server") == 0)
+    if (strcmp(format_arg, "server") == 0)
         format = Format::Server;
-    else if (strcmp(argv[2], "http") == 0)
+    else if (strcmp(format_arg, "http") == 0)
         format = Format::Http;
-    else if (strcmp(argv[2], "nginx-http") == 0)
+    else if (strcmp(format_arg, "nginx-http") == 0)
         format = Format::NginxHttp;
     else
         return usage(argv[0]);
@@ -227,10 +231,9 @@ int main(int argc, char** argv) {
     const int output_errno = wrote ? 0 : errno;
     if (!wrote) {
         char output_error[128];
-        snprintf(output_error,
-                 sizeof(output_error),
-                 "output write failed: %s",
-                 output_errno == 0 ? "unknown error" : strerror(output_errno));
+        SAFECPP_NUL_TERMINATED const char* const write_err =
+            output_errno == 0 ? "unknown error" : strerror(output_errno);
+        snprintf(output_error, sizeof(output_error), "output write failed: %s", write_err);
         report("stdout", {}, {}, output_error);
         return 1;
     }
