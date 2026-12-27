@@ -29,7 +29,7 @@
 |---|---|---|---|---|---|
 | K001 | REST API 统一入口、HTTP/HTTPS 反向代理 | 部分支持 | H1/H2 下游、固定端点 H1 HTTPS 转发、`forward(up, load_balance:)`、连接池 | 缺 TLS 连接复用/动态身份与可选 `host:` 索引（`P5`） | S3.2 |
 | K002 | HTTP/2、gRPC 服务入口 | 已支持 | [examples/grpc.rut](../examples/grpc.rut)、`callbacks_grpc.h`（h2c/TLS/mTLS 上游 + deadline + 指标） | 非透传的请求/响应体改写需 `P2` | S2.3 |
-| K003 | 浏览器 gRPC-Web | 缺失 | 仅 H2 原生透传 | `P2`（帧/trailer 改写）+ `.rut` 模块 | S4.1 |
+| K003 | 浏览器 gRPC-Web | 部分支持 | [专用 TLS H2 binary unary 桥接](usage.md#binary-grpc-web-unary-bridge)，固定 h2c 上游 | 缺 text、H1、跨域、流式及多消息 | S4.1 |
 | K004 | HTTP/JSON 到 gRPC 转码 | 部分支持 | 有界且可配置边界的 JSON 与原生 gRPC；可组合固定出站调用、handler-local `var` 与有界循环 | 缺响应体编排与完整 `.rut` 转码模块（`P1`–`P3`） | S4.1 |
 | K005 | WebSocket 长连接代理 | 已支持 | `websocket(up)` 透传与 [websocket-terminate.md](websocket-terminate.md) | 高阶帧改写见 K006 | — |
 | K006 | WebSocket 逐消息大小限制与内容校验 | 部分支持 | 分片检查（`WsForward`/`WsClose`/`WsMessageField`）与 `message.forward(text)`、`message.forward(bytes)` 消息级替换 | 缺主动帧注入与大消息流式校验（`P2`） | S4.1 |
