@@ -117,7 +117,7 @@ using IdentityOffset = range_int<0, 65537>;
     struct stat info{};
     const bool stat_ok = fstat(fd, &info) == 0;
     bool ok = stat_ok && S_ISREG(info.st_mode) && info.st_uid == geteuid() && info.st_nlink == 1 &&
-              ((info.st_mode & 07777) == 0400 || (info.st_mode & 07777) == 0600) &&
+              ((info.st_mode & 07777u) == 0400u || (info.st_mode & 07777u) == 0600u) &&
               info.st_size > 0 && info.st_size <= 65536;
     IdentityBuffer input;
     IdentityOffset length;
