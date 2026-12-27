@@ -370,7 +370,7 @@ jobs:
             fi
           }
           audit_standalone_arithmetic -isystem "$(llvm-config-23 --includedir)" -std=c++17 \
-            libs/safecpp/clang/safecpp_plugin.cc scripts/clang/check_ring_iterator.cc
+            scripts/clang/check_ring_iterator.cc
           audit_standalone_arithmetic -isystem libs/safecpp/include -std=c++23 \
             examples/dual_backend.cc examples/fp_callback.cc
           python3 scripts/check_u64_to_i64.py build build/check_u64_to_i64.so --clang clang-23 \

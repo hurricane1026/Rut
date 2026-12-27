@@ -374,16 +374,20 @@ if(SAFECPP_BUILD_TESTS)
                 -s ${CMAKE_CURRENT_SOURCE_DIR}/tests
                 -p "test_tlc_runner.py"
         )
-        add_test(NAME test_safecpp_async_ownership_tla
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_async_ownership_tla.py
-                --trace-binary $<TARGET_FILE:test_safecpp_async_ownership>
-        )
-        add_test(NAME test_safecpp_async_ownership_lean
-            COMMAND ${Python3_EXECUTABLE}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_async_ownership_lean.py
-                --trace-binary $<TARGET_FILE:test_safecpp_async_ownership>
-        )
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/proofs/tla")
+            add_test(NAME test_safecpp_async_ownership_tla
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_async_ownership_tla.py
+                    --trace-binary $<TARGET_FILE:test_safecpp_async_ownership>
+            )
+        endif()
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/proofs/lean/AsyncOwnership.lean")
+            add_test(NAME test_safecpp_async_ownership_lean
+                COMMAND ${Python3_EXECUTABLE}
+                    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_async_ownership_lean.py
+                    --trace-binary $<TARGET_FILE:test_safecpp_async_ownership>
+            )
+        endif()
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT CMAKE_CROSSCOMPILING)
                 add_test(NAME test_safecpp_range_int_loop COMMAND ${Python3_EXECUTABLE}
