@@ -802,6 +802,19 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENAB
     endforeach()
 endif()
 
+add_executable(tls_identity_fixture tls_identity_fixture.cc)
+target_link_libraries(tls_identity_fixture rut_runtime)
+if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT)
+    foreach(identity_backend epoll io_uring)
+        add_test(NAME test_tls_identity_file_${identity_backend}
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_identity_file.py
+                --server $<TARGET_FILE:rut> --helper $<TARGET_FILE:tls_identity_fixture>
+                --backend ${identity_backend})
+        set_tests_properties(test_tls_identity_file_${identity_backend} PROPERTIES
+            LABELS "integration;tls" TIMEOUT 180 SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
 add_custom_target(test_tls_fixtures DEPENDS ${RUT_TLS_TEST_CERT} ${RUT_TLS_TEST_KEY})
 target_compile_definitions(test_network PRIVATE RUT_TESTDATA_DIR="${RUT_TLS_TESTDATA_DIR}")
 add_dependencies(test_network test_tls_fixtures)
