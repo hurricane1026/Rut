@@ -1332,9 +1332,8 @@ template <typename EventLoopType>
         if (tls_requested && !tls_adopting) {
             tls_requested = false;
             auto candidate = prepare_tls_identity_context(*tls_server, tls_identity_path);
-            if (!candidate) {
-                write_str("TLS identity reload: failed\n");
-            } else if (!publish_tls_identity_context(*tls_server, candidate.value().take())) {
+            if (!candidate ||
+                !publish_tls_identity_context(*tls_server, candidate.value().take())) {
                 write_str("TLS identity reload: failed\n");
             } else {
                 for (const auto i : shard_slots)
