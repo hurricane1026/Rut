@@ -1,5 +1,6 @@
 #include "safecpp/async_ownership.h"
 #include "safecpp/bounded_io.h"
+#include "safecpp/bounded_io_span.h"
 #include "safecpp/byte_span.h"
 #include "safecpp/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
