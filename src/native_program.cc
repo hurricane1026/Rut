@@ -272,21 +272,23 @@ void NativeProgram::destroy() {
 [[nodiscard]] bool load_native_program(const char* source,
                                        NativeProgram& out,
                                        char* error,
-                                       u32 error_size,
+                                       i64 error_size,
                                        u8 opt,
                                        bool request_ebpf_plan,
-                                       u32 upstream_dns_server,
+                                       DnsServerIpv4 upstream_dns_server,
                                        u16 upstream_dns_port,
                                        bool routes_only) {
-    if (!error || !error_size) return false;
+    range_int<1> checked_error_size;
+    if (!error || !checked_error_size.try_set(error_size)) return false;
     error[0] = '\0';
     auto fail = [&](const char* message) {
-        snprintf(error, error_size, "%s", message);
+        snprintf(error, checked_error_size.to_u64(), "%s", message);
         out.destroy();
         return false;
     };
     if (out.library || out.config.route_count || out.regex_handles.initialized()) {
-        snprintf(error, error_size, "native program destination is already populated");
+        snprintf(
+            error, checked_error_size.to_u64(), "native program destination is already populated");
         return false;
     }
     out.config.http_cache_identity = http_cache_config_identity();
@@ -947,8 +949,10 @@ void NativeProgram::destroy() {
             query.close();
             if (status != 1 || query.result.overflow || query.result.count == 0 ||
                 query.result.count > UpstreamTarget::kMaxBackends) {
-                snprintf(
-                    error, error_size, "cannot resolve upstream DNS name: %s", target.dns_host);
+                snprintf(error,
+                         checked_error_size.to_u64(),
+                         "cannot resolve upstream DNS name: %s",
+                         target.dns_host);
                 out.destroy();
                 return false;
             }
