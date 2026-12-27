@@ -76,7 +76,10 @@ namespace {
 // LoadedProgram so any Str that points back into the source stays valid
 // while the server runs. A zero-length file maps to {"", 0} and is a
 // valid (route-less) program.
-bool map_source(const char* path, LoadedProgram& out, bool routes_only, bool& profile_rejected) {
+[[nodiscard]] bool map_source(const char* path,
+                              LoadedProgram& out,
+                              bool routes_only,
+                              bool* profile_rejected) {
     const int kFd = ::open(path, O_RDONLY);
     if (kFd < 0) return false;
 
@@ -92,7 +95,7 @@ bool map_source(const char* path, LoadedProgram& out, bool routes_only, bool& pr
     }
     if (routes_only && (source_size.value() == 0 || source_size.value() > 65536)) {
         ::close(kFd);
-        profile_rejected = true;
+        if (profile_rejected) *profile_rejected = true;
         return false;
     }
     if (source_size.value() == 0) {
@@ -204,7 +207,7 @@ bool load_rut_program(const char* path,
     out.access_log = AccessLogSinkSpec{};
 
     err.stage = LoadStage::Read;
-    if (!map_source(path, out, routes_only, err.routes_only_rejected)) return false;
+    if (!map_source(path, out, routes_only, &err.routes_only_rejected)) return false;
 
     // A zero-byte program leaves src_map null (nothing to unmap). lex()
     // forms its EOF token at source.ptr + source.len, so hand it a

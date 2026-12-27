@@ -4729,8 +4729,8 @@ TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
     REQUIRE_EQ(unlink(a.path), 0);
     REQUIRE_EQ(unlink(b.path), 0);
     range_int<0, 4> iteration;
+    bool is_blue = true;
     do {
-        const bool is_blue = iteration.index() % 2 == 0;
         auto& config = is_blue ? first.p->config : second.p->config;
         RouteParam params[kMaxRouteParams];
         decltype(config.route_count) count = 0;
@@ -4745,6 +4745,7 @@ TEST(native_program, routes_only_isolated_bodies_survive_source_removal) {
         const auto& body = config.response_bodies[result.upstream_id - 1];
         const Str expected = is_blue ? lit_str("blue") : lit_str("green");
         CHECK((Str{body.data, body.len}.eq(expected)));
+        is_blue = !is_blue;
     } while (iteration.try_set((iteration + range_constant<1>()).value()));
 }
 

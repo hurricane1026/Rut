@@ -92,6 +92,11 @@ u32 live_dns_active = RouteConfig::kMaxUpstreams;
     if (add_overflow(ttl, live_dns_stale_ms, &deadline)) return UINT64_MAX;
     return deadline;
 }
+[[nodiscard]] bool next_tracked_ticket(u64 current, u64* out) {
+    if (!out || current >= ShardControlBlock::kTrackedMaxTicket) return false;
+    if (add_overflow(current, u64{1}, out)) return false;
+    return true;
+}
 void live_dns_tick() {
     if (!live_dns_config) return;
     using Upstreams = checked_index_range<RouteConfig::kMaxUpstreams>;
@@ -1181,7 +1186,9 @@ template <typename EventLoopType>
         return true;
     };
     auto stop_all_shards = [&]() {
-        if (config_pending) (void)config_batch.cancel_queued(config_ticket);
+        if (config_pending) {
+            [[maybe_unused]] const auto cancelled = config_batch.cancel_queued(config_ticket);
+        }
         for (const auto i : shard_slots) i.at(shards).stop();
         for (const auto i : shard_slots) i.at(shards).join();
         const bool batch_ok = finish_config_batch();
@@ -1271,13 +1278,9 @@ template <typename EventLoopType>
             } else if (target == config_live_alternate) {
                 write_str(target ? "Config already active: alternate\n"
                                  : "Config already active: primary\n");
-            } else if (config_ticket == ShardControlBlock::kTrackedMaxTicket) {
-                write_str("Config switch failed\n");
-                config_failed = true;
-                break;
             } else {
                 u64 next_ticket = 0;
-                if (add_overflow(config_ticket, u64{1}, &next_ticket)) {
+                if (!next_tracked_ticket(config_ticket, &next_ticket)) {
                     write_str("Config switch failed\n");
                     config_failed = true;
                     break;
@@ -1344,7 +1347,9 @@ template <typename EventLoopType>
     // Each shard will: respond with Connection: close on new requests,
     // probabilistically close idle connections, and exit when empty or
     // when the drain deadline is reached.
-    if (config_pending) (void)config_batch.cancel_queued(config_ticket);
+    if (config_pending) {
+        [[maybe_unused]] const auto cancelled = config_batch.cancel_queued(config_ticket);
+    }
     for (const auto i : shard_slots) i.at(shards).drain(drain_secs);
 
     // Wait for all shard threads to finish (they exit after drain completes).
