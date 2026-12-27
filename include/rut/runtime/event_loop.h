@@ -1744,7 +1744,7 @@ public:
         // nullptr = no update; non-null = apply.
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
         u64 tracked_ticket = 0;
-        if (!cfg) cfg = control->claim_tracked(tracked_ticket);
+        if (!cfg) cfg = control->claim_tracked(&tracked_ticket);
         // A prepared worker is published before its requiring config. Acquire
         // config FIRST, then service, so config adoption cannot outrun binding.
         if (auto* passwords =

@@ -1,8 +1,10 @@
 #pragma once
 
+#include "rut/common/modular_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/epoch_pin.h"
 #include <atomic>
+#include <utility>
 
 namespace rut {
 
@@ -55,19 +57,24 @@ struct alignas(64) ShardControlBlock {
     static constexpr u64 kTrackedPhaseMask = 7;
     static constexpr u64 kTrackedMaxTicket = ~u64{0} >> kTrackedPhaseBits;
 
-    static constexpr bool valid_tracked_ticket(u64 ticket) {
+    [[nodiscard]] static constexpr bool valid_tracked_ticket(u64 ticket) {
         return ticket != 0 && ticket <= kTrackedMaxTicket;
     }
 
-    static constexpr u64 tracked_value(u64 ticket, TrackedConfigPhase phase) {
-        return (ticket << kTrackedPhaseBits) | static_cast<u64>(phase);
+    [[nodiscard]] static constexpr u64 tracked_phase_bits(TrackedConfigPhase phase) {
+        return std::to_underlying(phase);
+    }
+
+    [[nodiscard]] static constexpr u64 tracked_value(u64 ticket, TrackedConfigPhase phase) {
+        return shift_left_bits<kTrackedPhaseBits>(ticket) | tracked_phase_bits(phase);
     }
 
     // One control thread owns submission, cancellation and consumption.
-    bool queue_tracked(const RouteConfig* cfg, u64 ticket) {
+    [[nodiscard]] bool queue_tracked(const RouteConfig* cfg, u64 ticket) {
         const u64 previous = tracked_state.load(std::memory_order_acquire);
         if (!cfg || pending_config.load(std::memory_order_acquire) != nullptr ||
-            !valid_tracked_ticket(ticket) || ticket <= (previous >> kTrackedPhaseBits) ||
+            !valid_tracked_ticket(ticket) ||
+            ticket <= shift_right_bits<kTrackedPhaseBits>(previous) ||
             (previous & kTrackedPhaseMask) != 0)
             return false;
         tracked_cfg.store(cfg, std::memory_order_relaxed);
@@ -76,24 +83,25 @@ struct alignas(64) ShardControlBlock {
         return true;
     }
 
-    const RouteConfig* claim_tracked(u64& ticket) {
+    [[nodiscard]] const RouteConfig* claim_tracked(u64* ticket) {
+        if (!ticket) return nullptr;
         // The CAS acquires publication only when work is present.
         u64 state = tracked_state.load(std::memory_order_relaxed);
-        if ((state & kTrackedPhaseMask) != static_cast<u64>(TrackedConfigPhase::Queued))
+        if ((state & kTrackedPhaseMask) != tracked_phase_bits(TrackedConfigPhase::Queued))
             return nullptr;
-        const u64 desired =
-            tracked_value(state >> kTrackedPhaseBits, TrackedConfigPhase::Installing);
+        const u64 desired = tracked_value(shift_right_bits<kTrackedPhaseBits>(state),
+                                          TrackedConfigPhase::Installing);
         if (!tracked_state.compare_exchange_strong(
                 state, desired, std::memory_order_acq_rel, std::memory_order_acquire))
             return nullptr;
-        ticket = desired >> kTrackedPhaseBits;
+        *ticket = shift_right_bits<kTrackedPhaseBits>(desired);
         return tracked_cfg.load(std::memory_order_acquire);
     }
 
     void finish_tracked(u64 ticket, bool installed) {
         if (!valid_tracked_ticket(ticket)) return;
         u64 expected = tracked_value(ticket, TrackedConfigPhase::Installing);
-        (void)tracked_state.compare_exchange_strong(
+        [[maybe_unused]] const bool finished = tracked_state.compare_exchange_strong(
             expected,
             tracked_value(ticket,
                           installed ? TrackedConfigPhase::Installed : TrackedConfigPhase::Failed),
@@ -101,7 +109,7 @@ struct alignas(64) ShardControlBlock {
             std::memory_order_relaxed);
     }
 
-    bool cancel_tracked(u64 ticket) {
+    [[nodiscard]] bool cancel_tracked(u64 ticket) {
         if (!valid_tracked_ticket(ticket)) return false;
         u64 expected = tracked_value(ticket, TrackedConfigPhase::Queued);
         return tracked_state.compare_exchange_strong(
@@ -111,15 +119,29 @@ struct alignas(64) ShardControlBlock {
             std::memory_order_acquire);
     }
 
-    TrackedConfigPhase tracked_phase(u64 ticket) const {
+    [[nodiscard]] TrackedConfigPhase tracked_phase(u64 ticket) const {
         const u64 state = tracked_state.load(std::memory_order_acquire);
-        if (!valid_tracked_ticket(ticket) || (state >> kTrackedPhaseBits) != ticket ||
-            (state & kTrackedPhaseMask) == 0)
+        if (!valid_tracked_ticket(ticket) || shift_right_bits<kTrackedPhaseBits>(state) != ticket)
             return TrackedConfigPhase::Stale;
-        return static_cast<TrackedConfigPhase>(state & kTrackedPhaseMask);
+        switch (state & kTrackedPhaseMask) {
+            case tracked_phase_bits(TrackedConfigPhase::Queued):
+                return TrackedConfigPhase::Queued;
+            case tracked_phase_bits(TrackedConfigPhase::Installing):
+                return TrackedConfigPhase::Installing;
+            case tracked_phase_bits(TrackedConfigPhase::Installed):
+                return TrackedConfigPhase::Installed;
+            case tracked_phase_bits(TrackedConfigPhase::Failed):
+                return TrackedConfigPhase::Failed;
+            case tracked_phase_bits(TrackedConfigPhase::Cancelled):
+                return TrackedConfigPhase::Cancelled;
+            case tracked_phase_bits(TrackedConfigPhase::Stopped):
+                return TrackedConfigPhase::Stopped;
+            default:
+                return TrackedConfigPhase::Stale;
+        }
     }
 
-    bool consume_tracked(u64 ticket) {
+    [[nodiscard]] bool consume_tracked(u64 ticket) {
         const auto phase = tracked_phase(ticket);
         if (phase != TrackedConfigPhase::Installed && phase != TrackedConfigPhase::Failed &&
             phase != TrackedConfigPhase::Cancelled && phase != TrackedConfigPhase::Stopped)
@@ -132,10 +154,10 @@ struct alignas(64) ShardControlBlock {
 
     void stop_queued_tracked() {
         u64 state = tracked_state.load(std::memory_order_acquire);
-        if ((state & kTrackedPhaseMask) == static_cast<u64>(TrackedConfigPhase::Queued)) {
-            const u64 stopped =
-                tracked_value(state >> kTrackedPhaseBits, TrackedConfigPhase::Stopped);
-            (void)tracked_state.compare_exchange_strong(
+        if ((state & kTrackedPhaseMask) == tracked_phase_bits(TrackedConfigPhase::Queued)) {
+            const u64 stopped = tracked_value(shift_right_bits<kTrackedPhaseBits>(state),
+                                              TrackedConfigPhase::Stopped);
+            [[maybe_unused]] const bool updated = tracked_state.compare_exchange_strong(
                 state, stopped, std::memory_order_acq_rel, std::memory_order_acquire);
         }
     }

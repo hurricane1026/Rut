@@ -2101,13 +2101,14 @@ TEST(shard_control, tracked_ticket_claim_cancel_and_aba) {
     REQUIRE(control.cancel_tracked(1));
     CHECK(control.tracked_phase(1) == TrackedConfigPhase::Cancelled);
     u64 ticket = 0;
-    CHECK(control.claim_tracked(ticket) == nullptr);
+    CHECK(control.claim_tracked(&ticket) == nullptr);
     CHECK_EQ(ticket, 0u);
     REQUIRE(control.consume_tracked(1));
     CHECK(control.tracked_phase(1) == TrackedConfigPhase::Stale);
     CHECK_FALSE(control.queue_tracked(cfg, 1));
     REQUIRE(control.queue_tracked(cfg, 2));
-    CHECK(control.claim_tracked(ticket) == cfg);
+    CHECK(control.claim_tracked(nullptr) == nullptr);
+    CHECK(control.claim_tracked(&ticket) == cfg);
     CHECK_EQ(ticket, 2u);
     CHECK_FALSE(control.cancel_tracked(2));
     control.finish_tracked(1, true);
@@ -2219,8 +2220,7 @@ TEST_F(ShardF, tracked_real_spawn_installs_and_retains_result) {
     auto* cfg = configs.data();
     REQUIRE(self.shard.spawn(false).has_value());
     const bool queued = self.shard.queue_tracked_config(cfg, 1, 1);
-    for (const auto attempt : checked_index_range<300>::constant<300>()) {
-        (void)attempt;
+    for ([[maybe_unused]] const auto attempt : checked_index_range<300>::constant<300>()) {
         if (self.shard.control.tracked_phase(1) == TrackedConfigPhase::Installed) break;
         struct timespec delay = {0, 10000000L};
         nanosleep(&delay, nullptr);

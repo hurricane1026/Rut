@@ -577,7 +577,7 @@ struct Shard {
     // Borrowed configuration must remain alive through result consumption and
     // any later request pins. This API does not grant reclamation rights.
     using NativeShardCount = u32;  // RUT_32BIT: ABI Existing timer validation API parameter.
-    bool queue_tracked_config(const RouteConfig* cfg, i64 shard_count, u64 ticket) {
+    [[nodiscard]] bool queue_tracked_config(const RouteConfig* cfg, i64 shard_count, u64 ticket) {
         range_int<0, __int128_t{UINT32_MAX} + 1> checked_shard_count;
         if (!thread_spawned || !cfg ||
             control.pending_config.load(std::memory_order_acquire) != nullptr ||
