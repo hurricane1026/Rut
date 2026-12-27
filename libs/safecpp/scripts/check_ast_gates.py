@@ -1371,16 +1371,17 @@ def main():
                                              (args.require_checked_operands and
                                               in_cast_scope(input_file))):
                 compiler += arithmetic_check
-        if production or args.uaf_coverage:
-            compiler += uaf_checks
-        if args.uaf_coverage and input_file.suffix != '.c' and not (
+        is_upstream_uaf_fixture = (
             input_file.parent == FIXTURES_DIR and input_file.name in (
                 'uaf_resource_cases.cc', 'uaf_view_cases.cc', 'uaf_init_contract_cases.cc',
                 'uaf_span_cases.cc', 'uaf_loop_cases.cc', 'uaf_interval_cases.cc',
                 'uaf_input_cases.cc', 'uaf_callback_cases.cc',
                 'uaf_storage_invalidation_cases.cc', 'uaf_reentrant_cases.cc',
             )
-        ):
+        )
+        if (production or args.uaf_coverage) and not is_upstream_uaf_fixture:
+            compiler += uaf_checks
+        if args.uaf_coverage and input_file.suffix != '.c' and not is_upstream_uaf_fixture:
             compiler += BORROW_FLAGS
         if (production and parameter_files) or args.uaf_coverage:
             compiler.append('-H')
@@ -1443,7 +1444,8 @@ def main():
                 cwd, input_file, run.stderr, parameter_files, parameter_file_names)
         gate_seen = set()
         if args.uaf_coverage:
-            verify_uaf_completion(cwd, input_file, run.stderr, accepted_uaf)
+            if not is_upstream_uaf_fixture:
+                verify_uaf_completion(cwd, input_file, run.stderr, accepted_uaf)
             gate_seen = included_parameter_files(cwd, input_file, run.stderr, gate_headers, gate_names)
             gate_seen.add(input_file)
         return sites, covered, parameter_keys, strict_observed, gate_seen

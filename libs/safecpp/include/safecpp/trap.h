@@ -21,7 +21,7 @@ inline void log_fatal(const char* file, int line, const char* format, va_list ar
 
 [[noreturn, gnu::cold, gnu::noinline, gnu::format(printf, 3, 4)]]
 inline void log_and_trap(const char* file, int line, const char* format, ...) noexcept {
-    va_list args;
+    va_list args{};
     va_start(args, format);
     log_fatal(file, line, format, args);
     va_end(args);
