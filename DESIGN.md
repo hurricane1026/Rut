@@ -13762,3 +13762,14 @@ a separate upstream socket. This bounded mode supports at most 128 peers,
 16 KiB datagrams and 30-second idle expiry. It cannot be combined with the TCP
 proxy or `.rut` HTTP server and does not provide dynamic targets, protocol
 routing or general L4 load balancing. See [usage](docs/usage.md).
+
+
+### Bounded MQTT client ID routing
+
+The Linux `--mqtt-proxy` mode classifies a restricted plaintext MQTT 3.1.1
+CONNECT before selecting one of two fixed IPv4 targets. It accepts distinct
+1 to 23 byte ASCII alphanumeric client IDs, Clean Session, and no Will or
+credentials. Unknown, invalid or incomplete CONNECT packets do not reach an
+upstream. After selection, the original stream is relayed without inspection.
+The ID is not an authentication claim. This profile does not expose a `.rut`
+module or general MQTT routing. See [usage](docs/usage.md).
