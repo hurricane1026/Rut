@@ -56,6 +56,7 @@ struct LoadError {
     bool has_diag = false;  // true iff `diag` was populated by the frontend
     bool has_verification_failure = false;
     bool source_limit_exceeded = false;
+    bool routes_only_rejected = false;
     Diagnostic diag{};
     // Owns the bytes of `diag.detail`. The frontend's Diagnostic::detail can
     // point into analyzer-owned storage (e.g. imported-file source) that is
@@ -103,13 +104,14 @@ struct LoadedProgram {
 // every imported module read during analysis. Only the native artifact producer
 // may set both final flags: its unresolved DNS configuration is not publishable
 // until the gateway parent has resolved it.
-bool load_rut_program(const char* path,
-                      LoadedProgram& out,
-                      LoadError& err,
-                      jit::OptLevel opt = jit::OptLevel::O2,
-                      u64 max_source_bytes = ~u64{0},
-                      bool retain_native_module = false,
-                      bool allow_unresolved_native_dns = false);
+[[nodiscard]] bool load_rut_program(const char* path,
+                                    LoadedProgram& out,
+                                    LoadError& err,
+                                    jit::OptLevel opt = jit::OptLevel::O2,
+                                    u64 max_source_bytes = ~u64{0},
+                                    bool retain_native_module = false,
+                                    bool allow_unresolved_native_dns = false,
+                                    bool routes_only = false);
 
 bool write_native_program(LoadedProgram& program, const char* output);
 

@@ -3,6 +3,7 @@
 #include "rut/common/access_log_sink.h"
 #include "rut/common/ebpf_plan.h"
 #include "rut/jit/regex_owner.h"
+#include "rut/runtime/dns.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/route_table.h"
@@ -24,14 +25,15 @@ struct NativeProgram {
     MappedArray<RegexOwner> regex_handles;
     void destroy();
 };
-bool load_native_program(const char* source,
-                         NativeProgram& out,
-                         char* error,
-                         u32 error_size,
-                         u8 opt = 2,
-                         bool request_ebpf_plan = false,
-                         u32 upstream_dns_server = 0,
-                         u16 upstream_dns_port = 53);
+[[nodiscard]] bool load_native_program(const char* source,
+                                       NativeProgram& out,
+                                       char* error,
+                                       i64 error_size,
+                                       u8 opt = 2,
+                                       bool request_ebpf_plan = false,
+                                       DnsServerIpv4 upstream_dns_server = 0,
+                                       u16 upstream_dns_port = 53,
+                                       bool routes_only = false);
 // Diagnostic/export only; these APIs do not attach programs to business sockets.
 bool write_ebpf_plan_json(const NativeProgram& program, int fd);
 bool export_ebpf_bytecode(const NativeProgram& program,

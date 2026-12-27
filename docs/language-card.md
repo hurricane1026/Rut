@@ -5575,5 +5575,7 @@ persistence responsibilities. It adds no language syntax.
 The runtime's internal [single-shard installation receipt](shard-config-receipts.md)
 tracks one borrowed configuration with a monotonic ticket and explicit terminal
 result. The [batch helper](shard-config-batches.md) coordinates a fixed local
-shard array with explicit partial outcomes. Neither is a Rut language feature
-or an external management API.
+shard array with explicit partial outcomes. The Linux/JIT runtime can also
+precompile two restricted route-only sources and select either by signal with
+batch receipts. See the same batch contract. This
+is not a Rut language feature or an external management API.
