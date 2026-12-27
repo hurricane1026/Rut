@@ -5,7 +5,7 @@
 
 namespace safecpp {
 
-template <i64 Begin, __int128_t End>
+template <i64 Begin, __int128_t End, typename Storage>
 class range_int;
 
 // Typed modular domain for bit-mixing, hashes, PRNG state, and SWAR bit math.
@@ -63,11 +63,12 @@ public:
         return ModularBits{detail::ModularAccess::template shift_left<Shift>(bits_)};
     }
 
-    template <i64 B, __int128_t E>
+    template <i64 B, __int128_t E, typename Storage>
         requires(B >= 0 && E <= __int128_t{sizeof(T)} * __CHAR_BIT__)
-    [[nodiscard, gnu::always_inline]] constexpr ModularBits shift_left(range_int<B, E> dist) const {
+    [[nodiscard,
+      gnu::always_inline]] constexpr ModularBits shift_left(range_int<B, E, Storage> dist) const {
         if constexpr (sizeof(T) < sizeof(int)) {
-            range_int<1, u64{1} << (sizeof(T) * __CHAR_BIT__)> factor;
+            range_int<1, u64{1} << (sizeof(T) * __CHAR_BIT__), i64> factor;
             if (!factor.try_set(u64{1} << dist.to_u64())) return ModularBits{0};
             return ModularBits{detail::ModularAccess::mul(bits_, factor.template to<T>())};
         } else {
@@ -84,10 +85,10 @@ public:
         return ModularBits{out};
     }
 
-    template <i64 B, __int128_t E>
+    template <i64 B, __int128_t E, typename Storage>
         requires(B >= 0 && E <= __int128_t{sizeof(T)} * __CHAR_BIT__)
     [[nodiscard,
-      gnu::always_inline]] constexpr ModularBits shift_right(range_int<B, E> dist) const {
+      gnu::always_inline]] constexpr ModularBits shift_right(range_int<B, E, Storage> dist) const {
         T out = bits_;
         out >>= dist.to_u64();
         return ModularBits{out};

@@ -9,6 +9,8 @@ namespace safecpp {
 
 // One past INT64_MAX is a valid bound, even though it is not an i64 value.
 inline constexpr __int128_t kI64ExclusiveEnd = __int128_t{INT64_MAX} + 1;
+inline constexpr __int128_t kI32ExclusiveEnd = __int128_t{INT32_MAX} + 1;
+inline constexpr __int128_t kU32ExclusiveEnd = __int128_t{UINT32_MAX} + 1;
 
 namespace detail {
 
@@ -37,6 +39,9 @@ inline constexpr __int128_t kRangeSourceEnd =
 
 template <RangeSource T>
 inline constexpr i64 kRangeSourceBegin = kRangeSourceSigned<T> ? -kRangeSourceEnd<T> : 0;
+
+template <typename T>
+concept RangeStorage = SignedAbiInteger<T> || (UnsignedAbiInteger<T> && sizeof(T) < sizeof(i64));
 
 template <typename T>
 concept RangeSetSource = SignedAbiInteger<T> || UnsignedAbiInteger<T>;
@@ -75,13 +80,17 @@ struct ProductRange {
 
 }  // namespace detail
 
-// An i64 in the half-open interval [Begin, End). Omitting End leaves the
-// value bounded above only by the underlying i64 type.
-template <i64 Begin, __int128_t End = kI64ExclusiveEnd>
+// A bounded integer in the half-open interval [Begin, End). Defaults to i64
+// storage; narrower Storage types (such as i32 or u32 for 4-byte fields) keep
+// compact ABI layouts while performing arithmetic in i64 with proven bounds.
+template <i64 Begin, __int128_t End = kI64ExclusiveEnd, typename Storage = i64>
 class range_int {
     static_assert(Begin < End && End <= kI64ExclusiveEnd);
+    static_assert(detail::RangeStorage<Storage>);
+    static_assert(Begin >= detail::kRangeSourceBegin<Storage> &&
+                  End <= detail::kRangeSourceEnd<Storage>);
 
-    template <i64, __int128_t>
+    template <i64, __int128_t, typename>
     friend class range_int;
 
     template <typename>
@@ -99,10 +108,21 @@ class range_int {
         requires(sizeof(T) <= sizeof(u64) && Shift >= 1 && Shift < sizeof(T) * __CHAR_BIT__)
     friend constexpr auto shift_right_bounded(T value);
 
-    i64 value_ = Begin;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
+    Storage value_ = Begin;
     constexpr range_int(detail::RangeProof, i64 value) : value_(value) {}
 
 public:
+    using storage_type = Storage;
+
     constexpr range_int() = default;
 
     template <detail::RangeSource T>
@@ -115,9 +135,15 @@ public:
         return range_int(detail::kRangeProof, Value);
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
         requires(Begin <= OtherBegin && OtherEnd <= End)
-    constexpr range_int(range_int<OtherBegin, OtherEnd> other) : value_(other.value()) {}
+    constexpr range_int(range_int<OtherBegin, OtherEnd, OtherStorage> other)
+        : value_(other.value_) {}
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
     [[nodiscard]] static constexpr range_int count_leading_zeros(u64 value)
         requires(Begin <= 0 && End > 64)
@@ -135,15 +161,30 @@ public:
         requires(Factor >= 0 && __int128_t{Begin} * Factor >= INT64_MIN &&
                  (End - 1) * Factor <= INT64_MAX)
     [[nodiscard]] constexpr auto scaled_by() const {
+        const i64 lhs = value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the product of both endpoints.
-        const i64 kResult = value_ * Factor;
+        const i64 kResult = lhs * Factor;
         return range_int<Begin * Factor, (End - 1) * Factor + 1>(detail::kRangeProof, kResult);
     }
 
     // The setters mutate this object only after the full range check succeeds.
     [[nodiscard]] constexpr bool try_set(i64 value) {
         if (value < Begin || value >= End) return false;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
         value_ = value;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
         return true;
     }
 
@@ -157,7 +198,21 @@ public:
             }
             i64 converted = 0;
             if (!try_u64_to_i64<kMax>(value, &converted)) return false;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#endif
             value_ = converted;
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
             return true;
         }
     }
@@ -176,15 +231,20 @@ public:
 
     // Set a value only when it does not exceed a bounded limit.
     // The limit's upper bound proves the destination can store the value.
-    template <i64 ValueBegin, __int128_t ValueEnd, i64 LimitBegin, __int128_t LimitEnd>
+    template <i64 ValueBegin,
+              __int128_t ValueEnd,
+              typename ValueStorage,
+              i64 LimitBegin,
+              __int128_t LimitEnd,
+              typename LimitStorage>
         requires(ValueBegin >= Begin && LimitEnd <= End)
-    [[nodiscard]] constexpr bool try_set_at_most(range_int<ValueBegin, ValueEnd> value,
-                                                 range_int<LimitBegin, LimitEnd> limit) {
+    [[nodiscard]] constexpr bool try_set_at_most(
+        range_int<ValueBegin, ValueEnd, ValueStorage> value,
+        range_int<LimitBegin, LimitEnd, LimitStorage> limit) {
         if constexpr (ValueBegin >= LimitEnd) return false;
         if constexpr (ValueEnd - 1 > LimitBegin)
             if (value.value() > limit.value()) return false;
-        value_ = value.value();
-        return true;
+        return try_set(value.value());
     }
 
     [[nodiscard]] constexpr bool try_set(bool) = delete;
@@ -201,10 +261,10 @@ public:
     [[nodiscard]] constexpr bool try_positive_min(i64 requested, range_int* out) const
         requires(Begin == 0)
     {
-        const i64 kMinimum = requested < value_ ? requested : value_;
+        const i64 current = value();
+        const i64 kMinimum = requested < current ? requested : current;
         if (kMinimum <= 0) return false;
-        out->value_ = kMinimum;
-        return true;
+        return out->try_set(kMinimum);
     }
 
     [[nodiscard]] constexpr i64 value() const { return value_; }
@@ -221,20 +281,38 @@ public:
         return (*this <=> other) == 0;
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
-    [[nodiscard]] constexpr auto min(range_int<OtherBegin, OtherEnd> other) const {
-        constexpr auto kLower = Begin < OtherBegin ? Begin : OtherBegin;
-        constexpr auto kUpper = End < OtherEnd ? End : OtherEnd;
-        return range_int<kLower, kUpper>(detail::kRangeProof,
-                                         value_ < other.value() ? value_ : other.value());
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
+    [[nodiscard]] constexpr int operator<=>(
+        range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
+        return lhs < rhs ? -1 : lhs > rhs ? 1 : 0;
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
-    [[nodiscard]] constexpr auto max(range_int<OtherBegin, OtherEnd> other) const {
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
+    [[nodiscard]] constexpr bool operator==(
+        range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
+        return lhs == rhs;
+    }
+
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
+    [[nodiscard]] constexpr auto min(range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        constexpr auto kLower = Begin < OtherBegin ? Begin : OtherBegin;
+        constexpr auto kUpper = End < OtherEnd ? End : OtherEnd;
+        const i64 lhs = value();
+        const i64 rhs = other.value();
+        return range_int<kLower, kUpper>(detail::kRangeProof, lhs < rhs ? lhs : rhs);
+    }
+
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
+    [[nodiscard]] constexpr auto max(range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
         constexpr auto kLower = Begin > OtherBegin ? Begin : OtherBegin;
         constexpr auto kUpper = End > OtherEnd ? End : OtherEnd;
-        return range_int<kLower, kUpper>(detail::kRangeProof,
-                                         value_ > other.value() ? value_ : other.value());
+        const i64 lhs = value();
+        const i64 rhs = other.value();
+        return range_int<kLower, kUpper>(detail::kRangeProof, lhs > rhs ? lhs : rhs);
     }
 
     // A pointer or container index must have a nonnegative lower bound.
@@ -252,10 +330,16 @@ public:
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wconversion"
 #pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #endif
         return value_;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
     }
 
@@ -263,18 +347,25 @@ public:
     // A failed conversion leaves the caller's output unchanged.
     template <detail::RangeSource T>
     [[nodiscard]] constexpr bool to(T* out) const {
+        const i64 current = value();
         if constexpr (Begin < detail::kRangeSourceBegin<T>)
-            if (value_ < detail::kRangeSourceBegin<T>) return false;
+            if (current < detail::kRangeSourceBegin<T>) return false;
         if constexpr (End > detail::kRangeSourceEnd<T>)
-            if (value_ >= detail::kRangeSourceEnd<T>) return false;
+            if (current >= detail::kRangeSourceEnd<T>) return false;
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wconversion"
 #pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #endif
-        *out = value_;
+        *out = current;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
         return true;
     }
@@ -282,8 +373,9 @@ public:
     template <i64 Divisor>
         requires(Divisor > 0)
     [[nodiscard]] constexpr auto divided_by() const {
+        const i64 lhs = value_;
         return range_int<Begin / Divisor, (End - 1) / Divisor + 1>(detail::kRangeProof,
-                                                                   value_ / Divisor);
+                                                                   lhs / Divisor);
     }
 
     [[nodiscard]] constexpr u64 to_u64() const
@@ -292,29 +384,40 @@ public:
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #endif
         return value_;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
     }
 
     // out must point to writable storage. Write only if the ABI type can hold the value.
     template <detail::SignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_signed(T* out) const {
+        const i64 current = value();
         constexpr __int128_t kLimit = u64{1} << (sizeof(T) * __CHAR_BIT__ - 1u);
         if constexpr (Begin < -kLimit || End > kLimit) {
             constexpr i64 kMin = -kLimit;
             constexpr i64 kMax = kLimit - 1;
-            if (value_ < kMin || value_ > kMax) return false;
+            if (current < kMin || current > kMax) return false;
         }
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wconversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
 #endif
-        *out = value_;
+        *out = current;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
         return true;
     }
@@ -322,38 +425,51 @@ public:
     // Write only if the unsigned ABI type can represent the value.
     template <detail::UnsignedAbiInteger T>
     [[nodiscard]] constexpr bool try_to_unsigned(T* out) const {
+        const i64 current = value();
         constexpr __int128_t kHalf = u64{1} << (sizeof(T) * __CHAR_BIT__ - 1u);
         constexpr __int128_t kLimit = kHalf + kHalf;
         if constexpr (Begin < 0)
-            if (value_ < 0) return false;
+            if (current < 0) return false;
         if constexpr (End > kLimit)
-            if (value_ >= kLimit) return false;
+            if (current >= kLimit) return false;
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wconversion"
 #pragma clang diagnostic ignored "-Wsign-conversion"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #endif
-        *out = value_;
+        *out = current;
 #if defined(__clang__)
 #pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
 #endif
         return true;
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
         requires(__int128_t{Begin} + OtherBegin >= INT64_MIN &&
                  End + OtherEnd - 1 <= kI64ExclusiveEnd)
-    [[nodiscard]] constexpr auto operator+(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator+(
+        range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the sum of both operand ranges.
-        const i64 kResult = value_ + other.value();
+        const i64 kResult = lhs + rhs;
         return range_int<Begin + OtherBegin, End + OtherEnd - 1>(detail::kRangeProof, kResult);
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
         requires(Begin - (OtherEnd - 1) >= INT64_MIN && End - OtherBegin <= kI64ExclusiveEnd)
-    [[nodiscard]] constexpr auto operator-(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator-(
+        range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the difference of both operand ranges.
-        const i64 kResult = value_ - other.value();
+        const i64 kResult = lhs - rhs;
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
     }
 
@@ -373,16 +489,34 @@ public:
         return try_set((*this - range_int<1, 2>{}).value());
     }
 
-    template <i64 OtherBegin, __int128_t OtherEnd>
+    template <i64 OtherBegin, __int128_t OtherEnd, typename OtherStorage>
         requires(detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMin >= INT64_MIN &&
                  detail::ProductRange<Begin, End, OtherBegin, OtherEnd>::kMax <= INT64_MAX)
-    [[nodiscard]] constexpr auto operator*(range_int<OtherBegin, OtherEnd> other) const {
+    [[nodiscard]] constexpr auto operator*(
+        range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
         using Product = detail::ProductRange<Begin, End, OtherBegin, OtherEnd>;
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause checks all four endpoint products.
-        const i64 kResult = value_ * other.value();
+        const i64 kResult = lhs * rhs;
         return range_int<Product::kMin, Product::kMax + 1>(detail::kRangeProof, kResult);
     }
 };
+
+// Compact 4-byte storage aliases for structs and binary layouts that require
+// sizeof == 4 while preserving full compile-time range proofs.
+namespace detail {
+
+using CompactI32Storage = i32;  // SAFECPP_32BIT: ABI compact 4-byte signed struct/layout storage
+using CompactU32Storage = u32;  // SAFECPP_32BIT: ABI compact 4-byte unsigned struct/layout storage
+
+}  // namespace detail
+
+template <i64 Begin, __int128_t End = kI32ExclusiveEnd>
+using range_i32 = range_int<Begin, End, detail::CompactI32Storage>;
+
+template <i64 Begin, __int128_t End = kU32ExclusiveEnd>
+using range_u32 = range_int<Begin, End, detail::CompactU32Storage>;
 
 // Construct the exact singleton range for a compile-time i64 value.
 template <i64 Value>
@@ -394,9 +528,9 @@ template <i64 Value>
 // Round a nonnegative range up to a positive alignment. The entire input range
 // must admit adding Alignment - 1 without i64 overflow, even for already
 // aligned values; zero rounds to zero. The result retains its proven bounds.
-template <i64 Alignment, i64 Begin, __int128_t End>
+template <i64 Alignment, i64 Begin, __int128_t End, typename Storage>
     requires(Alignment > 0 && Begin >= 0 && End <= kI64ExclusiveEnd - (__int128_t{Alignment} - 1))
-[[nodiscard]] constexpr auto align_up(range_int<Begin, End> value) {
+[[nodiscard]] constexpr auto align_up(range_int<Begin, End, Storage> value) {
     constexpr auto kPadding = range_constant<Alignment - 1>();
     return (value + kPadding).template divided_by<Alignment>().template scaled_by<Alignment>();
 }
@@ -421,8 +555,8 @@ template <u64 Divisor>
 
 // A positive runtime divisor keeps a full-u64 remainder inside its declared
 // domain, while the result itself is always representable in signed i64.
-template <__int128_t End>
-[[nodiscard]] constexpr auto bounded_remainder(u64 value, range_int<1, End> divisor) {
+template <__int128_t End, typename Storage>
+[[nodiscard]] constexpr auto bounded_remainder(u64 value, range_int<1, End, Storage> divisor) {
     range_int<0, End - 1> result;
     if (!result.try_set(value % divisor.to_u64()))
         SAFECPP_TRAP("remainder exceeds positive divisor range");
@@ -462,35 +596,35 @@ template <unsigned Shift, detail::WrappingInteger T>
 // Mutating steps first exclude the endpoint that cannot be updated. Their
 // arithmetic is representable even for a full signed-64-bit range, and the
 // resulting range widens back into the destination without a narrowing cast.
-template <i64 Begin, __int128_t End>
+template <i64 Begin, __int128_t End, typename Storage>
     requires(__int128_t{Begin} + 1 < End)
-constexpr range_int<Begin, End>& operator++(range_int<Begin, End>& value) {
+constexpr range_int<Begin, End, Storage>& operator++(range_int<Begin, End, Storage>& value) {
     range_int<Begin, End - 1> before;
     if (!before.try_set(value.value())) SAFECPP_TRAP("range_int increment exceeds upper bound");
     value = before + range_constant<1>();
     return value;
 }
 
-template <i64 Begin, __int128_t End>
+template <i64 Begin, __int128_t End, typename Storage>
     requires(__int128_t{Begin} + 1 < End)
-constexpr range_int<Begin, End> operator++(range_int<Begin, End>& value, int) {
+constexpr range_int<Begin, End, Storage> operator++(range_int<Begin, End, Storage>& value, int) {
     const auto previous = value;
     ++value;
     return previous;
 }
 
-template <i64 Begin, __int128_t End>
+template <i64 Begin, __int128_t End, typename Storage>
     requires(__int128_t{Begin} + 1 < End)
-constexpr range_int<Begin, End>& operator--(range_int<Begin, End>& value) {
+constexpr range_int<Begin, End, Storage>& operator--(range_int<Begin, End, Storage>& value) {
     range_int<Begin + 1, End> before;
     if (!before.try_set(value.value())) SAFECPP_TRAP("range_int decrement exceeds lower bound");
     value = before - range_constant<1>();
     return value;
 }
 
-template <i64 Begin, __int128_t End>
+template <i64 Begin, __int128_t End, typename Storage>
     requires(__int128_t{Begin} + 1 < End)
-constexpr range_int<Begin, End> operator--(range_int<Begin, End>& value, int) {
+constexpr range_int<Begin, End, Storage> operator--(range_int<Begin, End, Storage>& value, int) {
     const auto previous = value;
     --value;
     return previous;
