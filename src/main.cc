@@ -429,8 +429,10 @@ static void stop_tcp_proxy(int) {
         write_str("--backend io_uring requested, but io_uring is unavailable\n");
         return 1;
     }
-    const int fd =
-        socket(AF_INET, (udp ? SOCK_DGRAM : SOCK_STREAM) | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const int fd = socket(AF_INET,
+                          udp ? (SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC)
+                              : (SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC),
+                          0);
     if (fd < 0) {
         write_str(udp ? "UDP proxy socket failed\n" : "TCP proxy socket failed\n");
         return 1;

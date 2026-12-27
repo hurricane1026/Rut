@@ -112,9 +112,11 @@ void teardown(IoUringBackend& backend) {
         message.msg_namelen = sizeof(*address);
     }
     const ssize_t n = recvmsg(fd, &message, MSG_TRUNC);
+    range_int<0, INT32_MAX + 1LL> msg_flags;
     *truncated =
         n >= 0 &&
-        (((message.msg_flags / MSG_TRUNC) % 2) != 0 || n > kBuffer ||
+        (!msg_flags.try_set(message.msg_flags) ||
+         (msg_flags.to_u64() & range_constant<MSG_TRUNC>().to_u64()) != 0 || n > kBuffer ||
          (address && (message.msg_namelen < sizeof(*address) || address->sin_family != AF_INET)));
     return n;
 }
