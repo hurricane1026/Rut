@@ -213,6 +213,10 @@ add_library(rut_runtime STATIC
     runtime/route_trie.cc
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(rut_runtime PRIVATE runtime/l4_proxy.cc)
+endif()
+
 target_include_directories(rut_runtime PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )

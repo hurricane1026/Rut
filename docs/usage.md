@@ -3,6 +3,34 @@
 This document explains how to build the `rut` binary and run a `.rut`
 program with it.
 
+## Fixed-endpoint TCP proxy (Linux)
+
+A separate, single-shard process can relay TCP streams to one fixed IPv4
+endpoint without loading a `.rut` program.
+
+```bash
+build/src/rut --tcp-proxy 127.0.0.1:18080 127.0.0.1:19090 --backend epoll
+```
+
+Both endpoints must be numeric IPv4 addresses. The listener may use `0.0.0.0`
+and port `0` (the selected port is reported at startup). The target must be
+unicast with a nonzero port. Obvious local self-loops are rejected. The backend
+may be `epoll`, `io_uring`, or `auto` (the default). Explicitly requesting
+io_uring fails when it is unavailable.
+
+The proxy supports up to 128 concurrent connections, with a 16 KiB buffer per
+direction for each connection. An upstream connection has a three-second
+deadline. A connection closes after 60 seconds without byte progress. On EOF,
+the proxy drains buffered data and forwards a write-side shutdown while the
+opposite direction can continue. SIGINT and SIGTERM stop new accepts and allow
+active connections up to three seconds to drain before they are closed.
+The proxy allows one additional second for readiness cancellation to finish.
+If cancellation does not finish within that period, it tears down the backend,
+closes the remaining connections and exits with a nonzero status.
+This mode cannot be combined with `.rut`, HTTP, TLS or other server options.
+It does not provide UDP, load balancing, dynamic targets, SNI routing, or
+application protocol inspection.
+
 ## The execution model (read this first)
 
 The `rut` server loads a `.rut` file at startup. Compilation runs in the
