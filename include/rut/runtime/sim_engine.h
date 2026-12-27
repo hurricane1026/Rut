@@ -63,7 +63,7 @@ struct SimSummary {
 
     u32 latency_avg() const {
         if (succeeded == 0) return 0;
-        decltype(total) avg;
+        decltype(total) avg = 0;
         return ::safecpp::try_unsigned_divide(latency_sum, succeeded, &avg) ? avg : UINT32_MAX;
     }
 };

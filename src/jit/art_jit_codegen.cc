@@ -195,6 +195,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
     // when an edge endpoint cannot be represented; native ART remains usable.
     range_int<0, __int128_t{UINT32_MAX} + 1> edge_size;
     u32 physical_end;
+    physical_end = 0;
     if (!edge_size.try_set(edge.len.value()) || !(range_int{depth} + edge_size).to(&physical_end)) {
         c.failed = true;
         LLVMBuildBr(c.builder, c.return_best_bb);
@@ -246,6 +247,7 @@ void emit_child_descent(EmitCtx& c, ArtChildRef child_ref, u32 depth) {
         }
         LLVMTypeRef ty = LLVMIntTypeInContext(c.ctx, width.scaled_by<8>().to<unsigned>());
         u32 physical_offset;
+        physical_offset = 0;
         if (!(range_int{depth} + k).to(&physical_offset)) {
             c.failed = true;
             LLVMBuildBr(c.builder, c.return_best_bb);

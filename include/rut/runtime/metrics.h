@@ -249,7 +249,7 @@ struct ShardMetrics {
 // Caller provides array of ShardMetrics pointers and count.
 // Result is a single ShardMetrics with summed counters and merged histograms.
 inline ShardMetrics aggregate_metrics(ShardMetrics* const* shards, u32 count) {
-    ShardMetrics agg;
+    ShardMetrics agg{};
     agg.init();
 
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {

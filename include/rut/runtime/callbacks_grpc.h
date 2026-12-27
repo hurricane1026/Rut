@@ -1369,7 +1369,7 @@ void grpc_on_upstream_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 progress = conn.send_progress;
     const i64 length = conn.send_buf.len();
     const i64 sent = ev.result;
-    i64 next;
+    i64 next = 0;
     if (sent <= 0 || progress > length || !try_sum(progress, sent, &next) || next > length || !h2) {
         if (h2) grpc_record_session_failure(loop, conn, monotonic_us());
         loop->close_conn(conn);
@@ -1529,8 +1529,8 @@ void grpc_drive_upstream(Loop* loop, Connection& conn) {
                                         .min(range_int{stream->send_window})
                                         .min(range_int{h.conn_send_window});
                 range_int<0, __int128_t{UINT32_MAX} + 1> admitted_amount;
-                decltype(stream->send_window) next_stream_window;
-                i64 next_connection_window;
+                decltype(stream->send_window) next_stream_window = 0;
+                i64 next_connection_window = 0;
                 if (!admitted_amount.try_set(amount.value()) ||
                     !grpc_data_send_windows(stream->send_window,
                                             h.conn_send_window,
@@ -2273,8 +2273,8 @@ template <typename Loop>
                                         .min(range_int{stream->send_window})
                                         .min(range_int{h.conn_send_window});
                 range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> admitted_amount;
-                decltype(stream->send_window) next_stream_window;
-                i64 next_connection_window;
+                decltype(stream->send_window) next_stream_window = 0;
+                i64 next_connection_window = 0;
                 if (!admitted_amount.try_set(amount.value()) ||
                     !grpc_data_send_windows(stream->send_window,
                                             h.conn_send_window,
@@ -2795,8 +2795,8 @@ template <typename Loop>
     if (!down || !down_h2) return false;
     range_int<0, UINT32_MAX + 1LL> length;
     if (!length.try_set(len)) return false;
-    ParsedRequest req;
-    HttpParser parser;
+    ParsedRequest req{};
+    HttpParser parser{};
     if (parser.parse(synth, length.to<decltype(HttpParser::header_end)>(), &req) !=
         ParseStatus::Complete)
         return false;

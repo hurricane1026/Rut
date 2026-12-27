@@ -198,7 +198,7 @@ bool write_native_program(LoadedProgram& p, const char* output) {
     if (!reserve(pos, blob_size, regex_bytes) || pos != blob_size.value()) return false;
     const auto regex_end = pos;
     auto field = [&](const void* ptr) {
-        decltype(relocs->field) offset;
+        decltype(relocs->field) offset{};
         if (!byte_span_offset_within(
                 &c, kConfigBytes, ptr, native::ArtifactConfigOffset{0}, &offset))
             return decltype(offset){0};

@@ -282,7 +282,7 @@ struct ResponseInfo {
     const u8* wire, i64 length, i64 cap, u64 wall, u64 delay, ResponseInfo& info) {
     range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
     if (!parser_length.try_set(length)) return false;
-    HttpResponseParser parser;
+    HttpResponseParser parser{};
     parser.reset();
     info.parsed.reset();
     auto& response = info.parsed;
@@ -367,8 +367,8 @@ struct ResponseInfo {
     constexpr i64 kMaxResponse = range_constant<HttpCacheStorage::kMaxResponse>().value();
     range_int<0, kMaxResponse + 1> response_len;
     if (!entry.response.valid() || !response_len.try_set(entry.response.len())) return false;
-    HttpResponseParser parser;
-    ParsedResponse response;
+    HttpResponseParser parser{};
+    ParsedResponse response{};
     parser.reset();
     response.reset();
     if (parser.parse(entry.response.data(), response_len.value(), &response) !=
@@ -464,8 +464,8 @@ struct ResponseInfo {
                                              Key& key) {
     key = {};
     key.config = config;
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     req.reset();
     range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
@@ -582,11 +582,11 @@ struct ResponseInfo {
                                                         i64 length,
                                                         i64* total) {
     if (!total) return false;
-    ResponseInfo info;
+    ResponseInfo info{};
     // Eligibility that does not depend on the live clock; policy is checked at commit.
     range_int<0, __int128_t{UINT32_MAX} + 1> parser_length;
     if (!parser_length.try_set(length)) return false;
-    HttpResponseParser parser;
+    HttpResponseParser parser{};
     parser.reset();
     info.parsed.reset();
     if (parser.parse(response, parser_length.to<decltype(parser.header_end)>(), &info.parsed) !=
@@ -609,7 +609,7 @@ bool HttpCachePolicy::prepare_record(
     if (!response || !response_length.try_set(length) || now_us < fill.started_us) return false;
     u64 kElapsed = 0;
     if (sub_overflow(now_us, fill.started_us, &kElapsed)) return false;
-    ResponseInfo info;
+    ResponseInfo info{};
     if (!response_info(response, length, fill.ttl, wall_us, kElapsed, info) ||
         range_int{info.header_end}.value() > length || info.parsed.content_length < 0 ||
         info.parsed.content_length != (response_length - range_int{info.header_end}).value())

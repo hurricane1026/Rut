@@ -350,8 +350,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
     i64 declared_body,
     CompleteContentLengthResponseClassification* out_classification = nullptr) {
     if (c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0) return false;
-    HttpResponseParser parser;
-    ParsedResponse parsed;
+    HttpResponseParser parser{};
+    ParsedResponse parsed{};
     parser.reset();
     parsed.reset();
     if (parser.parse(c.response_header_buf.data(), c.response_header_buf.len(), &parsed) !=
@@ -372,8 +372,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         c.response_header_buf.data() == nullptr || c.response_header_buf.len() == 0)
         return false;
 
-    HttpResponseParser raw_parser;
-    ParsedResponse raw;
+    HttpResponseParser raw_parser{};
+    ParsedResponse raw{};
     raw_parser.reset();
     raw.reset();
     range_int<0, __int128_t{UINT32_MAX} + 1> raw_header_end_bounded;
@@ -387,8 +387,8 @@ inline bool complete_content_length_content_type_view(const ParsedResponse& resp
         raw.headers_truncated || raw.content_length != declared_body)
         return false;
 
-    HttpResponseParser pinned_parser;
-    ParsedResponse pinned;
+    HttpResponseParser pinned_parser{};
+    ParsedResponse pinned{};
     pinned_parser.reset();
     pinned.reset();
     if (pinned_parser.parse(c.response_header_buf.data(), c.response_header_buf.len(), &pinned) !=
@@ -860,8 +860,8 @@ inline bool response_read_timeout_header_only_head_response_is_stable(
         timeout.body.len.value() != range_int{c.http1_prebuilt_body_len}.value() ||
         !c.response_policy_suppress_body || !c.failure_policy_suppress_body)
         return false;
-    HttpResponseParser parser;
-    ParsedResponse parsed;
+    HttpResponseParser parser{};
+    ParsedResponse parsed{};
     parser.reset();
     parsed.reset();
     if (parser.parse(c.response_header_buf.data(), c.response_header_buf.len(), &parsed) !=

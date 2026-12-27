@@ -273,6 +273,8 @@ namespace {
 [[nodiscard]] Http2Stream* alloc_stream(Http2Conn& c, Http2WireStreamId id) {
     i32 send_window;
     i32 recv_window;
+    send_window = 0;
+    recv_window = 0;
     if (!range_int(c.peer_settings.initial_window_size).to(&send_window) ||
         !range_int(c.our_settings.initial_window_size).to(&recv_window))
         return nullptr;
@@ -332,6 +334,9 @@ void Http2Conn::init_client() {
     u32 unconsumed;
     u32 stream_credit;
     u32 conn_credit;
+    unconsumed = 0;
+    stream_credit = 0;
+    conn_credit = 0;
     if (!(range_int(s->recv_unconsumed) - consumed).to(&unconsumed) ||
         !(range_int(s->recv_credit) + consumed).to(&stream_credit) ||
         !(range_int(conn_recv_credit) + consumed).to(&conn_credit))
@@ -1512,6 +1517,8 @@ struct FrameResult {
                 const auto padding = (frame_payload - range_int(n)).max(range_int<0, 1>{});
                 u32 stream_credit;
                 u32 conn_credit;
+                stream_credit = 0;
+                conn_credit = 0;
                 if (!(range_int(s->recv_credit) + padding).to(&stream_credit) ||
                     !(range_int(c.conn_recv_credit) + padding).to(&conn_credit))
                     return Http2Error::FlowControlError;
@@ -1677,7 +1684,7 @@ struct FrameResult {
 
     while (true) {
         if (conn_recv_credit && w.room(kShortControlFrame)) {
-            i64 next_window;
+            i64 next_window = 0;
             if (!connection_window_add(conn_recv_window, conn_recv_credit, &next_window)) {
                 goaway_sent = w.emit<kLongControlFrame>(
                                   write_goaway, last_stream_id, Http2Error::FlowControlError) ||
@@ -1704,6 +1711,7 @@ struct FrameResult {
                 if (s.state == Http2StreamState::Open ||
                     s.state == Http2StreamState::HalfClosedLocal) {
                     i32 next_window;
+                    next_window = 0;
                     if (!(range_int(s.recv_window) + range_int(s.recv_credit)).to(&next_window)) {
                         goaway_sent =
                             w.emit<kLongControlFrame>(
@@ -1724,7 +1732,7 @@ struct FrameResult {
         FrameStart header_start;
         if (!header_start.try_set(pos.value())) break;
         const auto* frame = in + header_start.index();
-        Http2FrameHeader h;
+        Http2FrameHeader h{};
         if (parse_frame_header(frame, kFrameHeaderSize, &h) != ParseStatus::Complete) break;
         if (h.length > our_settings.max_frame_size) {
             goaway_sent = w.emit<kLongControlFrame>(

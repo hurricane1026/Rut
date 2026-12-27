@@ -200,6 +200,11 @@ bool parse_http_date(Str value, u64& seconds) {
         return true;
     };
     u32 day, year, hour, minute, second;
+    day = 0;
+    year = 0;
+    hour = 0;
+    minute = 0;
+    second = 0;
     if (!number(5, 2, day) || !number(12, 4, year) || !number(17, 2, hour) ||
         !number(20, 2, minute) || !number(23, 2, second) || year < 1970 || hour > 23 ||
         minute > 59 || second > 59)

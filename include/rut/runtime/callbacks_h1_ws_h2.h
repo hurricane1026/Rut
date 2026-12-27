@@ -91,7 +91,7 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
     const i64 progress = c.send_progress;
     const i64 length = c.send_buf.len();
     const i64 sent = ev.result;
-    i64 next;
+    i64 next = 0;
     if (sent <= 0 || progress > length || !try_sum(progress, sent, &next) || next > length) {
         loop->close_conn(c);
         return;
@@ -101,7 +101,7 @@ void h1ws_h2_sent(void* lp, Connection& c, IoEvent ev) {
         return;
     }
     if (next < length) {
-        i64 remaining;
+        i64 remaining = 0;
         if (!try_difference(length, next, &remaining) ||
             !client_send(loop, c, c.send_buf.data() + next, remaining))
             loop->close_conn(c);

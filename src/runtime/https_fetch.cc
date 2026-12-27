@@ -203,6 +203,7 @@ BoundedJsonResponse::Result BoundedJsonResponse::consume() {
         for (::safecpp::range_int<0, __int128_t{kMaxWire} + 2> steps; steps <= kMaxWire; ++steps) {
             const auto cursor = range_int{offset_};
             u32 available;
+            available = 0;
             if (!(wire_size - cursor).to(&available)) return Result::Error;
             range_int<0, kMaxWire> input_start;
             const char* const input = input_start.try_set(cursor.value())

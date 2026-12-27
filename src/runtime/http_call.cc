@@ -169,6 +169,7 @@ bool http_call_policy(Str configuration, HttpsEndpoint& endpoint) {
             return false;
         i64 length = 0;
         u32 value_capacity;
+        value_capacity = 0;
         if ((seen & bit) || cap > sizeof(endpoint.path) ||
             !(range_int{cap} - range_int<1, 2>{}).to(&value_capacity) ||
             !decoded(doc, n.value(), value, value_capacity, &length) || length <= 0 ||
@@ -239,6 +240,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
     if (endpoint.port != 443)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
     u32 physical_body_length;
+    physical_body_length = 0;
     if (!range_int{body_len}.to(&physical_body_length)) return false;
     const int prefix = snprintf(out,
                                 cap,
@@ -250,6 +252,7 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                 port_suffix,
                                 physical_body_length);
     u32 prefix_size;
+    prefix_size = 0;
     if (prefix == 0 || !range_int{prefix}.to(&prefix_size) || prefix_size >= cap) return false;
     json::Writer wire{out, cap, prefix_size};
     if (headers != json::kNone) {

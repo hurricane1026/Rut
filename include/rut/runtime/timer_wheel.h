@@ -127,7 +127,7 @@ struct TimerWheel {
         //   `expiring` without redirecting iteration into the target bucket.
         // - If `on_expire(A)` arms a new node at offset 0, it enters the now-
         //   empty wheel bucket rather than mutating `expiring`.
-        ListNode expiring;
+        ListNode expiring{};
         expiring.init();
         ListNode* head = &slots[slot_after(0)];
         if (!head->empty()) {

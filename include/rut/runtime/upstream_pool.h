@@ -92,6 +92,7 @@ struct UpstreamPool {
     bool put_idle_at(
         i32 fd, u16 upstream_id, u8 backend_idx, u32 now_sec, u64 now_us, i32 completed = 0) {
         u32 idx;
+        idx = 0;
         // The active socket has completed one more clean request at this boundary.
         i32 completed_after = 0;
         if (completed < 0 || max_requests < 0 ||

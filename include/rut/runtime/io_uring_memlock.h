@@ -106,7 +106,7 @@ constexpr u64 saturating_mul(u64 a, u64 b) {
 // to the same result.
 static constexpr i64 kRingsHeaderBytes = 320;
 [[nodiscard]] constexpr u64 round_up_page(u64 n, u64 page_bytes) {
-    u64 remainder;
+    u64 remainder = 0;
     if (!::safecpp::try_unsigned_remainder(n, page_bytes, &remainder)) return 0;
     if (remainder == 0) return n;
     u64 increment = 0;

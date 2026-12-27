@@ -807,6 +807,7 @@ private:
         using GrowStep = range_int<1, range_int{kGrowStep}.template to<i64>() + 1>;
         GrowStep step;
         u32 next_count;
+        next_count = 0;
         if (!step.try_set(
                 remaining.min(range_int<kGrowStep, __int128_t{kGrowStep} + 1>{}).value()) ||
             !(allocated + step).to(&next_count))

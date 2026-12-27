@@ -23,12 +23,13 @@ namespace rut {
 
 static inline u32 load_u32(const u8* p) {
     u32 v;
+    v = 0;
     __builtin_memcpy(&v, p, 4);
     return v;
 }
 
 static inline u64 load_u64(const u8* p) {
-    u64 v;
+    u64 v = 0;
     __builtin_memcpy(&v, p, 8);
     return v;
 }
@@ -484,7 +485,7 @@ template <bool Response, typename Message, typename End>
     {
         const auto version = pos.min(range_constant<UINT32_MAX - 10>());
         u64 ver = load_u64(buf + version.index());
-        u16 crlf_val;
+        u16 crlf_val = 0;
         __builtin_memcpy(&crlf_val, buf + (version + range_constant<8>()).index(), 2);
         if (UNLIKELY(crlf_val != kCRLF)) return ParseStatus::Error;
         if (LIKELY(ver == kHttp11)) {

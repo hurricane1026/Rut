@@ -360,8 +360,8 @@ void capture_request_metadata(Connection& conn) {
         }
     }
 
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     const ParseStatus parse_status = parser.parse(data, kLen, &req);
     conn.req_target_has_fragment |= req.target_has_fragment;
@@ -461,7 +461,7 @@ void capture_request_metadata(Connection& conn) {
         // copied path may be shorter, so prove the original relationship and
         // clamp both offset and length to the bytes actually copied.
         if (req.path_canon.ptr != nullptr) {
-            u64 raw_offset;
+            u64 raw_offset = 0;
             range_int<0, kI64ExclusiveEnd> offset;
             if (!byte_span_offset_within(req.path.ptr,
                                          req.path.len.to_u64(),
@@ -1384,7 +1384,7 @@ u32 consume_upstream_sent(Connection& conn) {
         return 0;
     }
     range_int<0> remaining;
-    i64 left;
+    i64 left = 0;
     if (!try_difference(kTotal, kSent, &left) || !remaining.try_set(left)) {
         conn.upstream_recv_buf.reset();
         return 0;

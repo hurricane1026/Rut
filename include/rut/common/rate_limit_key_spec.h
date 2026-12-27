@@ -104,7 +104,8 @@ using PositiveRateLimitValue = range_int<1, kI64ExclusiveEnd>;
 [[nodiscard]] constexpr u64 rate_limit_emit_interval_us(PositiveRateLimitValue max,
                                                         PositiveRateLimitValue window_sec) {
     constexpr __int128_t kMicrosPerSecond = 1000000;
-    __int128_t micros, numerator;
+    __int128_t micros = 0;
+    __int128_t numerator = 0;
     if (!try_product(window_sec.value(), kMicrosPerSecond, &micros) ||
         !try_sum(micros, (max - range_constant<1>()).value(), &numerator))
         return 0;

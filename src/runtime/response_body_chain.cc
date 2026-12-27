@@ -210,7 +210,7 @@ consteval bool buffered_length_contract() {
                         const bool kNonnegative = wideBuffered >= 0 && wideHeader >= 0 &&
                                                   wideNew >= 0 && wideReceived >= 0 &&
                                                   wideCompleted >= 0;
-                        __int128_t buffered_total, received_total, with_header;
+                        __int128_t buffered_total = 0, received_total = 0, with_header = 0;
                         if (!try_sum(wideBuffered, wideCompleted, &buffered_total) ||
                             !try_sum(wideReceived, wideNew, &received_total) ||
                             !try_sum(wideHeader, received_total, &with_header))
@@ -237,7 +237,7 @@ consteval bool direct_receive_body_bounds_contract() {
         for (const i64 kDeclared : kLengths)
             for (const i32 kResult : kResults) {
                 const i64 kPositiveResult = kResult;
-                __int128_t total;
+                __int128_t total = 0;
                 const bool kFits = kReceived >= 0 && kDeclared >= 0 && kResult > 0 &&
                                    kReceived <= kDeclared && kReceived <= kCap &&
                                    try_sum(kReceived, kPositiveResult, &total) &&
@@ -263,7 +263,7 @@ consteval bool direct_receive_room_contract() {
             continue;
         }
         const i64 room = kRoom;
-        i64 end;
+        i64 end = 0;
         if (!try_sum(kReceived, room, &end) || end != kCap + 1 || kRoom > INT32_MAX) return false;
         range_int<0, __int128_t{INT32_MAX} + 1> probe_range;
         if (!probe_range.try_set(room)) return false;

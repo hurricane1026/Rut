@@ -43,6 +43,7 @@ bool Rs256Policy::import_jwks(
     rut_crypto_span_v1 ids[Rs256KeySet::kMaxKeys]{};
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < count; ++i) {
         u32 length;
+        length = 0;
         if (!try_crypto_length(approved_ids[i.index()].len.value(), &length) ||
             (length != 0 && approved_ids[i.index()].ptr == nullptr))
             return false;
@@ -151,6 +152,7 @@ bool Rs256Policy::load(Str configuration) {
     // first refresh installs the initial verifier bank.
     if (count == 0) return remote_.admit_new_kids;
     u32 physical_count;
+    physical_count = 0;
     if (!range_int{count}.to(&physical_count)) return false;
     return import_jwks(document.raw(jwks), issuer(), audience(), approved, physical_count);
 }
@@ -256,6 +258,7 @@ Rs256Policy::Refresh Rs256Policy::prepare_refresh(Str jwks, Rs256KeySet& output)
     }
     if (selected == 0) return Refresh::Empty;
     u32 physical_selected;
+    physical_selected = 0;
     if (!range_int{selected}.to(&physical_selected)) return Refresh::Invalid;
     return output.load(jwks, approved, physical_selected) ? Refresh::Ready : Refresh::Invalid;
 }
@@ -438,7 +441,7 @@ void Rs256Policies::maintain(u32 shard, u64 monotonic_ms) {
             remote->validator.clear();
         if (remote->fetch.state() != HttpsFetch::State::Busy) {
             if (monotonic_ms < remote->next_attempt) continue;
-            decltype(policy.timeout_seconds) timeout_ms;
+            decltype(policy.timeout_seconds) timeout_ms = 0;
             if (!range_int{policy.timeout_seconds}.scaled_by<1000>().to(&timeout_ms) ||
                 !remote->fetch.start(
                     monotonic_ms,
