@@ -210,8 +210,9 @@ static bool str_eq(const char* a, const char* b) {
     return *a == *b;
 }
 
-static bool valid_grpc_web_path(const char* path) {
-    if (!path || *path++ != '/') return false;
+[[nodiscard]] static bool valid_grpc_web_path(const char* path) {
+    if (!path || *path != '/') return false;
+    ++path;
     bool segment = false;
     bool dot = false;
     for (range_int<0, 254> i; *path && *path != '/';) {

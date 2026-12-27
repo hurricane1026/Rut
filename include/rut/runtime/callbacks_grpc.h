@@ -741,7 +741,7 @@ inline bool grpc_idle_upstream_should_close(
     const u64 kIdle = grpc_elapsed_us(now_us, g.idle_since_us);
     return g.active == 0 && (draining || peer_goaway || kIdle >= keepalive_us);
 }
-inline bool grpc_web_make_headers(GrpcExchange& x) {
+[[nodiscard]] inline bool grpc_web_make_headers(GrpcExchange& x) {
     const hpack::Header headers[] = {
         {{":status", 7}, {"200", 3}},
         {{"content-type", 12},
@@ -785,7 +785,7 @@ void grpc_web_finish(Loop* loop, Http2Conn& h, GrpcExchange& x, const hpack::Hea
     grpc_release_slot(loop, x);
 }
 
-inline bool grpc_web_make_error(GrpcExchange& x) {
+[[nodiscard]] inline bool grpc_web_make_error(GrpcExchange& x) {
     const u8 code = x.failure == 4 ? 4 : x.failure == 8 ? 8 : x.failure == 14 ? 14 : 13;
     const char* text = code == 4 ? "4" : code == 8 ? "8" : code == 14 ? "14" : "13";
     const hpack::Header status[] = {{{"grpc-status", 11}, {text, code >= 10 ? 2 : 1}}};
@@ -1844,7 +1844,9 @@ template <typename Loop>
     else if (auto* stream = down_h2->find_stream(sid); stream && stream->headers_received_us)
         deadline_base = stream->headers_received_us;
     u64 deadline = 0;
-    if (web_body && add_overflow(deadline_base, u64{30'000'000}, &deadline)) return false;
+    if (web_body) {
+        if (add_overflow(deadline_base, u64{30'000'000}, &deadline)) return false;
+    }
     if (kWebsocket) {
         u64 timeout_us = 30'000'000;
         if constexpr (requires { loop->upstream_timeout; })
@@ -2069,9 +2071,13 @@ template <typename Loop>
         if (fresh) loop->close_conn(*up);
         return false;
     }
+    static_assert(range_constant<kGrpcWebMaxPayload + 5>().value() <=
+                  range_constant<GrpcExchange::kHeaders>().value());
+    range_int<0, kGrpcWebMaxPayload + 6> web_upload_size;
     if (web_body) {
         GrpcWebFrame frame;
-        if (grpc_web_parse_request(web_body, web_body_len, &frame) != GrpcWebError::None) {
+        if (grpc_web_parse_request(web_body, web_body_len, &frame) != GrpcWebError::None ||
+            !web_upload_size.try_set(web_body_len)) {
             stream->state = Http2StreamState::Closed;
             grpc_release_backend_active(*x);
             grpc_destroy_exchange(loop->pool, *x);
@@ -2080,8 +2086,8 @@ template <typename Loop>
         }
         x->grpc_web = true;
         x->web_default_content_type = web_default_type;
-        x->web_upload_len = web_body_len;
-        __builtin_memcpy(x->request_trailers, web_body, static_cast<size_t>(web_body_len));
+        x->web_upload_len = web_upload_size.value();
+        __builtin_memcpy(x->request_trailers, web_body, web_upload_size.to_u64());
     }
     x->request_headers_len = kWritten;
     x->ws_offers_len = bounded_offers.template to<decltype(x->ws_offers_len)>();
@@ -2094,9 +2100,9 @@ template <typename Loop>
     x->expected_request_bytes = req.content_length;
     x->request_end = end || x->grpc_web;
     if (x->grpc_web) {
-        x->request_bytes = static_cast<u64>(web_body_len);
+        x->request_bytes = web_upload_size.to_u64();
         x->has_request_length = true;
-        x->expected_request_bytes = web_body_len;
+        x->expected_request_bytes = web_upload_size.value();
     }
     x->upstream_id = uid;
     if (target.max_inflight) {
@@ -2404,6 +2410,12 @@ void grpc_request_trailers(
     void* ctx, Http2Conn& h, Http2WireStreamId sid, const hpack::Header* hs, i64 n, bool) {
     if (n < 0 || n > range_constant<Http2Conn::kMaxHeadersPerReq>().value()) return;
     auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
+    if (h.pending_stream == sid && h.pending_grpc_web) {
+        h2_clear_pending(h);
+        if (Connection* conn = d->conn()) conn->release_gauge_leases_for_stream(sid);
+        h2_emit_status(*d, sid, 400);
+        return;
+    }
     if constexpr (requires {
                       d->loop->grpc_upstreams;
                       d->loop->pool.alloc_bulk_lease();

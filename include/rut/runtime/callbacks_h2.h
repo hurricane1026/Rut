@@ -2399,9 +2399,21 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
                 if (!i.try_set((i + range_constant<1>()).value())) break;
             }
         }
-        if (configured && req.method == HttpMethod::POST && req.path.ptr &&
-            req.path.len.value() == static_cast<i64>(__builtin_strlen(configured)) &&
-            __builtin_memcmp(req.path.ptr, configured, __builtin_strlen(configured)) == 0) {
+        bool path_matches = false;
+        if (configured && req.method == HttpMethod::POST && req.path.ptr) {
+            range_int<0> i;
+            bool matched = true;
+            while (i < req.path.len.value()) {
+                if (configured[i.index()] == '\0' ||
+                    req.path.ptr[i.index()] != configured[i.index()]) {
+                    matched = false;
+                    break;
+                }
+                ++i;
+            }
+            path_matches = matched && configured[i.index()] == '\0';
+        }
+        if (path_matches) {
             bool web_type = false;
             bool unsupported = false;
             range_int<0, __int128_t{Http2Conn::kMaxHeadersPerReq} + 1> count;
@@ -2916,23 +2928,6 @@ void h2_on_data_cb(void* ctx,
 // cancelled. The timer/upstream are armed only AFTER process() returns, so at RST
 // time there is no in-flight I/O to undo; the config epoch pinned for the suspend
 // is released by the post-process path once async_stream is clear.
-template <typename Loop>
-void h2_on_trailers_cb(void* ctx,
-                       Http2Conn& c,
-                       Http2WireStreamId stream_id,
-                       const hpack::Header* hs,
-                       i64 n,
-                       bool end) {
-    auto* d = static_cast<H2Dispatch<Loop>*>(ctx);
-    if (c.pending_stream == stream_id && c.pending_grpc_web) {
-        h2_clear_pending(c);
-        if (Connection* conn = d->conn()) conn->release_gauge_leases_for_stream(stream_id);
-        h2_emit_status(*d, stream_id, 400);
-        return;
-    }
-    grpc_request_trailers<Loop>(ctx, c, stream_id, hs, n, end);
-}
-
 inline void h2_on_reset_cb(void* /*ctx*/,
                            Http2Conn& c,
                            Http2WireStreamId stream_id,
@@ -3189,7 +3184,7 @@ void on_h2_data(void* lp, Connection& conn, IoEvent ev) {
     ScopedH2Dispatch<Loop, Connection> dispatch_guard(loop,
                                                       conn,
                                                       &h2_on_headers_cb<Loop>,
-                                                      &h2_on_trailers_cb<Loop>,
+                                                      &grpc_request_trailers<Loop>,
                                                       &h2_on_data_cb<Loop>,
                                                       &h2_on_reset_dispatch_cb<Loop>);
     // Pin the RCU config epoch BEFORE snapshotting and matching the config, so a

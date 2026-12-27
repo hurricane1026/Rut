@@ -4712,7 +4712,7 @@ TEST(grpc_proxy, grpc_web_interleaved_responses_replenish_shared_receive_window)
 
     bool saw_connection_window_update = false;
     for (const auto i : checked_index_range<4>::constant<4>()) {
-        const Http2WireStreamId stream_id = i.value() % 2 == 0 ? 1 : 3;
+        const Http2WireStreamId stream_id = bounded_remainder<2>(i.to_u64()) == 0 ? 1 : 3;
         const i64 input_len =
             http2_write_data(input, sizeof(input), stream_id, payload, kChunkLength, false);
         REQUIRE_GT(input_len, 0);
@@ -4740,7 +4740,7 @@ TEST(grpc_proxy, grpc_web_interleaved_responses_replenish_shared_receive_window)
     __builtin_memcpy(input + padded_header_len.value(), padded_payload, sizeof(padded_payload));
     i64 padded_output_len = 0;
     REQUIRE_FALSE(h.process(input,
-                            padded_header_len.value() + sizeof(padded_payload),
+                            (padded_header_len + range_constant<sizeof(padded_payload)>()).value(),
                             output,
                             sizeof(output),
                             &padded_output_len,
@@ -4758,14 +4758,14 @@ TEST(grpc_proxy, grpc_web_interleaved_responses_replenish_shared_receive_window)
     CHECK(saw_connection_window_update);
     CHECK_EQ(first.download_len, 2 * kChunkLength);
     CHECK_EQ(second.download_len, 2 * kChunkLength + 1);
-    CHECK_EQ(first.response_bytes, 2 * kChunkLength);
-    CHECK_EQ(second.response_bytes, 2 * kChunkLength + 1);
+    CHECK_EQ(first.response_bytes, range_constant<2 * kChunkLength>().to_u64());
+    CHECK_EQ(second.response_bytes, range_constant<2 * kChunkLength + 1>().to_u64());
     CHECK_EQ(first_stream->recv_unconsumed, 0);
     CHECK_EQ(second_stream->recv_unconsumed, 0);
     CHECK_FALSE(h.recv_credit_failed);
 
     const hpack::Header status[] = {{{"grpc-status", 11}, {"0", 1}}};
-    const i64 credited_before_finish = h.conn_recv_credit;
+    const auto credited_before_finish = h.conn_recv_credit;
     grpc_web_finish(&loop, h, first, status, 1);
     CHECK_GT(first.web_result_len, 0);
     CHECK_EQ(first.download_len, 0);
