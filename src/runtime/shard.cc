@@ -3,6 +3,8 @@
 
 #include "rut/runtime/shard.h"
 
+#include "rut/runtime/config_reload_batch.h"
+
 namespace rut {
 
 // Explicit template instantiations are not needed since Shard<Backend>
