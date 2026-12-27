@@ -80,7 +80,7 @@ This file currently remains the umbrella design doc until that split happens.
 ### 1.2 Non-Goals
 
 - General-purpose programming language
-- General L4 load balancing (the fixed-endpoint TCP proxy below is the limited exception)
+- General L4 load balancing (the fixed-endpoint TCP and UDP proxies below are limited exceptions)
 - DPDK / kernel bypass networking (not worth the trade-off in cloud environments)
 - Compatibility with nginx configuration format
 - Multiple equivalent language surfaces for the same operation
@@ -13749,5 +13749,16 @@ Linux also provides a dedicated single-shard `--tcp-proxy` process mode. It
 relays a TCP stream between one IPv4 listener and one fixed numeric IPv4
 target using the selected epoll or io_uring backend. It is independent of the
 `.rut` HTTP server and cannot be combined with its configuration, TLS or HTTP
-options. It does not implement UDP, dynamic target selection, SNI routing,
+options. It does not implement dynamic target selection, SNI routing,
 protocol inspection or general L4 load balancing. See [usage](docs/usage.md).
+
+
+### Fixed-endpoint UDP proxy
+
+Linux also provides a dedicated single-shard `--udp-proxy` process mode. It
+forwards datagrams between an explicit unicast IPv4 listener and a fixed
+unicast IPv4 target using epoll or io_uring. Each client address and port has
+a separate upstream socket. This bounded mode supports at most 128 peers,
+16 KiB datagrams and 30-second idle expiry. It cannot be combined with the TCP
+proxy or `.rut` HTTP server and does not provide dynamic targets, protocol
+routing or general L4 load balancing. See [usage](docs/usage.md).
