@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/route_host.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/grpc_web.h"
 #include "rut/runtime/http_outbound_permit.h"
 #include "rut/runtime/http_parser.h"
 #include "rut/runtime/parse_integer.h"
