@@ -161,8 +161,9 @@ public:
         requires(Factor >= 0 && __int128_t{Begin} * Factor >= INT64_MIN &&
                  (End - 1) * Factor <= INT64_MAX)
     [[nodiscard]] constexpr auto scaled_by() const {
+        const i64 lhs = value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the product of both endpoints.
-        const i64 kResult = i64{value_} * Factor;
+        const i64 kResult = lhs * Factor;
         return range_int<Begin * Factor, (End - 1) * Factor + 1>(detail::kRangeProof, kResult);
     }
 
@@ -372,8 +373,9 @@ public:
     template <i64 Divisor>
         requires(Divisor > 0)
     [[nodiscard]] constexpr auto divided_by() const {
+        const i64 lhs = value_;
         return range_int<Begin / Divisor, (End - 1) / Divisor + 1>(detail::kRangeProof,
-                                                                   i64{value_} / Divisor);
+                                                                   lhs / Divisor);
     }
 
     [[nodiscard]] constexpr u64 to_u64() const
@@ -453,8 +455,10 @@ public:
                  End + OtherEnd - 1 <= kI64ExclusiveEnd)
     [[nodiscard]] constexpr auto operator+(
         range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the sum of both operand ranges.
-        const i64 kResult = i64{value_} + i64{other.value_};
+        const i64 kResult = lhs + rhs;
         return range_int<Begin + OtherBegin, End + OtherEnd - 1>(detail::kRangeProof, kResult);
     }
 
@@ -462,8 +466,10 @@ public:
         requires(Begin - (OtherEnd - 1) >= INT64_MIN && End - OtherBegin <= kI64ExclusiveEnd)
     [[nodiscard]] constexpr auto operator-(
         range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause bounds the difference of both operand ranges.
-        const i64 kResult = i64{value_} - i64{other.value_};
+        const i64 kResult = lhs - rhs;
         return range_int<Begin - (OtherEnd - 1), End - OtherBegin>(detail::kRangeProof, kResult);
     }
 
@@ -489,8 +495,10 @@ public:
     [[nodiscard]] constexpr auto operator*(
         range_int<OtherBegin, OtherEnd, OtherStorage> other) const {
         using Product = detail::ProductRange<Begin, End, OtherBegin, OtherEnd>;
+        const i64 lhs = value_;
+        const i64 rhs = other.value_;
         // SAFECPP_INTEGER_RANGE: the requires clause checks all four endpoint products.
-        const i64 kResult = i64{value_} * i64{other.value_};
+        const i64 kResult = lhs * rhs;
         return range_int<Product::kMin, Product::kMax + 1>(detail::kRangeProof, kResult);
     }
 };
