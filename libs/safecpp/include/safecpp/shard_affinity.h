@@ -88,10 +88,12 @@ constexpr typename remove_shard_reference<T>::type&& move_shard_arg(T&& arg) noe
 
 }  // namespace detail
 
-class shard_id {
-    u32 id_ = UINT32_MAX;
+using shard_id_raw_t = u32;  // SAFECPP_32BIT: ABI compact shard identifier
 
-    explicit constexpr shard_id(u32 raw, int) noexcept : id_(raw) {}
+class shard_id {
+    shard_id_raw_t id_ = UINT32_MAX;
+
+    explicit constexpr shard_id(shard_id_raw_t raw, int) noexcept : id_(raw) {}
 
 public:
     constexpr shard_id() noexcept = default;
@@ -100,20 +102,20 @@ public:
         return shard_id(UINT32_MAX, 0);
     }
 
-    SAFECPP_NODISCARD static constexpr bool try_from(u32 raw, shard_id* out) noexcept {
+    SAFECPP_NODISCARD static constexpr bool try_from(shard_id_raw_t raw, shard_id* out) noexcept {
         if (out == nullptr || raw == UINT32_MAX) return false;
         *out = shard_id(raw, 0);
         return true;
     }
 
-    template <u32 Value>
+    template <shard_id_raw_t Value>
     SAFECPP_NODISCARD static constexpr shard_id constant() noexcept {
         static_assert(Value != UINT32_MAX, "shard_id constant cannot be invalid sentinel");
         return shard_id(Value, 0);
     }
 
     SAFECPP_NODISCARD constexpr bool is_valid() const noexcept { return id_ != UINT32_MAX; }
-    SAFECPP_NODISCARD constexpr u32 raw() const noexcept { return id_; }
+    SAFECPP_NODISCARD constexpr shard_id_raw_t raw() const noexcept { return id_; }
 
     SAFECPP_NODISCARD constexpr bool operator==(const shard_id& other) const noexcept {
         return id_ == other.id_;

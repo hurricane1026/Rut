@@ -22,10 +22,12 @@ namespace safecpp {
 //     decision when target origin changes (e.g. redirects).
 //   - Explicit redaction for logs and volatile zeroing for secret buffers.
 
+using origin_scheme_id_t = u32;  // SAFECPP_32BIT: PROTOCOL compact URI scheme identifier
+
 struct origin_authority {
-    u32 scheme_id = 0;  // 0 = invalid; e.g. 1 = http, 2 = https
-    u64 host_hash = 0;  // 0 = invalid
-    u16 port = 0;       // 0 = invalid
+    origin_scheme_id_t scheme_id = 0;  // 0 = invalid; e.g. 1 = http, 2 = https
+    u64 host_hash = 0;                 // 0 = invalid
+    u16 port = 0;                      // 0 = invalid
 
     SAFECPP_NODISCARD constexpr bool is_valid() const noexcept {
         return scheme_id != 0 && host_hash != 0 && port != 0;

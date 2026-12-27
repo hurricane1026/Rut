@@ -462,10 +462,12 @@ using monotonic_ms = timestamp<monotonic_clock_tag, 1000 * 1000>;
 using realtime_ns = timestamp<realtime_clock_tag, 1>;
 
 // Opaque POSIX file descriptor: equality-only, rejects arithmetic and implicit int conversions.
-class file_descriptor {
-    i32 fd_ = -1;
+using posix_fd_t = i32;  // SAFECPP_32BIT: ABI POSIX file descriptor
 
-    explicit constexpr file_descriptor(i32 raw, int) noexcept : fd_(raw) {}
+class file_descriptor {
+    posix_fd_t fd_ = -1;
+
+    explicit constexpr file_descriptor(posix_fd_t raw, int) noexcept : fd_(raw) {}
 
 public:
     constexpr file_descriptor() noexcept = default;
@@ -474,14 +476,15 @@ public:
         return file_descriptor(-1, 0);
     }
 
-    [[nodiscard]] static constexpr bool try_from_raw(i32 raw, file_descriptor* out) noexcept {
+    [[nodiscard]] static constexpr bool try_from_raw(posix_fd_t raw,
+                                                     file_descriptor* out) noexcept {
         if (out == nullptr || raw < 0) return false;
         *out = file_descriptor(raw, 0);
         return true;
     }
 
     [[nodiscard]] constexpr bool is_valid() const noexcept { return fd_ >= 0; }
-    [[nodiscard]] constexpr i32 raw() const noexcept { return fd_; }
+    [[nodiscard]] constexpr posix_fd_t raw() const noexcept { return fd_; }
 
     [[nodiscard]] constexpr bool operator==(const file_descriptor&) const noexcept = default;
 };

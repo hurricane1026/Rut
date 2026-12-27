@@ -134,14 +134,16 @@ public:
         return true;
     }
 
-    [[nodiscard]] constexpr bool try_read_be32(u32* out) noexcept
+    using wire_be32_t = u32;  // SAFECPP_32BIT: PROTOCOL 32-bit big-endian wire integer
+
+    [[nodiscard]] constexpr bool try_read_be32(wire_be32_t* out) noexcept
         requires reading
     {
         if (out == nullptr || !try_subtract_from(&remaining_, size_t{4})) return false;
-        const ModularBits<u32> b0{next_[0]};
-        const ModularBits<u32> b1{next_[1]};
-        const ModularBits<u32> b2{next_[2]};
-        const ModularBits<u32> b3{next_[3]};
+        const ModularBits<wire_be32_t> b0{next_[0]};
+        const ModularBits<wire_be32_t> b1{next_[1]};
+        const ModularBits<wire_be32_t> b2{next_[2]};
+        const ModularBits<wire_be32_t> b3{next_[3]};
         *out = (b0.template shift_left<24u>() | b1.template shift_left<16u>() |
                 b2.template shift_left<8u>() | b3)
                    .bits();

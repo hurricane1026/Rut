@@ -69,16 +69,19 @@ public:
 };
 
 // Evidence that a backend observed terminal completion for a specific (slot_id, generation).
+using async_result_code_t = i32;  // SAFECPP_32BIT: ABI io_uring CQE res / POSIX completion result
+using async_user_count_t = u32;   // SAFECPP_32BIT: ABI compact slot user lease counter
+
 class completion_evidence {
     u64 slot_id_ = 0;
     u64 generation_ = 0;
-    i32 result_code_ = 0;
+    async_result_code_t result_code_ = 0;
     bool canceled_ = false;
 
 public:
     constexpr completion_evidence(u64 slot_id,
                                   u64 generation,
-                                  i32 result_code,
+                                  async_result_code_t result_code,
                                   bool canceled = false) noexcept
         : slot_id_(slot_id),
           generation_(generation),
@@ -87,7 +90,9 @@ public:
 
     SAFECPP_NODISCARD constexpr u64 slot_id() const noexcept { return slot_id_; }
     SAFECPP_NODISCARD constexpr u64 generation() const noexcept { return generation_; }
-    SAFECPP_NODISCARD constexpr i32 result_code() const noexcept { return result_code_; }
+    SAFECPP_NODISCARD constexpr async_result_code_t result_code() const noexcept {
+        return result_code_;
+    }
     SAFECPP_NODISCARD constexpr bool was_canceled() const noexcept { return canceled_; }
 };
 
@@ -182,11 +187,11 @@ public:
 class async_slot {
     u64 slot_id_ = 0;
     u64 generation_ = 1;
-    u32 active_users_ = 0;
+    async_user_count_t active_users_ = 0;
     async_state state_ = async_state::Idle;
     bool closing_ = false;
     bool completion_observed_ = false;
-    i32 last_result_ = 0;
+    async_result_code_t last_result_ = 0;
 
 public:
     explicit constexpr async_slot(u64 slot_id) noexcept : slot_id_(slot_id) {}
@@ -197,13 +202,17 @@ public:
     SAFECPP_NODISCARD constexpr u64 slot_id() const noexcept { return slot_id_; }
     SAFECPP_NODISCARD constexpr u64 generation() const noexcept { return generation_; }
     SAFECPP_NODISCARD constexpr async_state state() const noexcept { return state_; }
-    SAFECPP_NODISCARD constexpr u32 active_users() const noexcept { return active_users_; }
+    SAFECPP_NODISCARD constexpr async_user_count_t active_users() const noexcept {
+        return active_users_;
+    }
     SAFECPP_NODISCARD constexpr bool is_closing() const noexcept { return closing_; }
     SAFECPP_NODISCARD constexpr bool is_in_flight() const noexcept {
         return state_ == async_state::Submitting || state_ == async_state::Submitted ||
                state_ == async_state::CancelRequested;
     }
-    SAFECPP_NODISCARD constexpr i32 last_result() const noexcept { return last_result_; }
+    SAFECPP_NODISCARD constexpr async_result_code_t last_result() const noexcept {
+        return last_result_;
+    }
 
     // Acquire a user lease to observe the slot. Denied while closing.
     SAFECPP_NODISCARD SAFECPP_RETURN_TYPESTATE(unknown) SAFECPP_CONSTEXPR_DTOR async_user_lease
