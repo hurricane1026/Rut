@@ -117,6 +117,8 @@ constexpr bool yield_kind_matches_event(jit::YieldKind kind, IoEventType type) {
         case IoEventType::RelayRead:
         case IoEventType::RelayWrite:
         case IoEventType::ResponseReadTimer:
+        case IoEventType::L4Ready:
+        case IoEventType::L4Cancel:
         case IoEventType::Count:
             return false;
     }
@@ -143,6 +145,8 @@ constexpr jit::YieldKind yield_kind_from_event(IoEventType type) {
             return jit::YieldKind::Timer;
         case IoEventType::Accept:
         case IoEventType::ResponseReadTimer:
+        case IoEventType::L4Ready:
+        case IoEventType::L4Cancel:
         case IoEventType::Count:
             return jit::YieldKind::HttpGet;
     }
