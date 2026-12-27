@@ -1,7 +1,8 @@
 #include "rut/runtime/grpc_protocol.h"
 #include "rut/runtime/grpc_web.h"
 #include "test.h"
-#include <cstring>
+
+#include <string.h>
 
 using namespace rut;
 
@@ -27,8 +28,9 @@ TEST(grpc_web, request) {
         CHECK(grpc_web_parse_request(data, n.value(), &frame) == GrpcWebError::ShortFrame);
     } while (n.try_set((n + range_constant<1>()).value()));
     CHECK(grpc_web_parse_request(data, 8, &frame) == GrpcWebError::None);
+    CHECK_EQ(frame.offset, 5);
     CHECK_EQ(frame.length, 3);
-    CHECK_EQ(memcmp(frame.payload, data + 5, 3), 0);
+    CHECK_EQ(memcmp(data + frame.offset, data + 5, 3), 0);
     const u8 extra[] = {0, 0, 0, 0, 0, 0};
     CHECK(grpc_web_parse_request(extra, 6, &frame) == GrpcWebError::MultipleFrames);
     const u8 compressed[] = {1, 0, 0, 0, 0};
@@ -45,6 +47,7 @@ TEST(grpc_web, request) {
         CHECK(grpc_web_parse_request(max, cut.value(), &frame) == GrpcWebError::ShortFrame);
     } while (cut.try_set((cut + range_constant<1>()).value()));
     CHECK(grpc_web_parse_request(max, sizeof(max), &frame) == GrpcWebError::None);
+    CHECK_EQ(frame.offset, 5);
     CHECK_EQ(frame.length, 4096);
 }
 
@@ -71,7 +74,7 @@ TEST(grpc_web, response) {
     CHECK(grpc_web_write_response(
               fields, 2, response, sizeof(response), out, sizeof(out), &written) ==
           GrpcWebError::None);
-    CHECK_EQ(written, sizeof(expected));
+    CHECK_EQ(written, range_constant<sizeof(expected)>().value());
     CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
 }
 
@@ -126,7 +129,7 @@ TEST(grpc_web, message_boundaries_and_response_rules) {
           GrpcWebError::None);
     const u8 expected[] = {0,   0,   0,   0,   0,   0x80, 0,   0,   0,   14,  'g', 'r',
                            'p', 'c', '-', 's', 't', 'a',  't', 'u', 's', ':', ' ', '0'};
-    CHECK_EQ(written, sizeof(expected));
+    CHECK_EQ(written, range_constant<sizeof(expected)>().value());
     CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
 }
 

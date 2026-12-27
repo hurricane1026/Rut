@@ -1,7 +1,10 @@
 #pragma once
 
+#include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/hpack.h"
-#include <cstring>
+
+#include <string.h>
 
 namespace rut {
 
@@ -10,7 +13,7 @@ constexpr i64 kGrpcWebMaxPayload = 4096;
 constexpr i64 kGrpcWebMaxMessage = 1024;
 constexpr i64 kGrpcWebMaxHeaders = 128;
 constexpr i64 kGrpcWebMaxResponse = 5 + kGrpcWebMaxPayload + 5 + 13 + 2 + 16 + kGrpcWebMaxMessage;
-static_assert(kGrpcWebMaxResponse <= 16 * 1024);
+static_assert(kGrpcWebMaxResponse <= 16LL * 1024LL);
 
 enum class GrpcWebError : u8 {
     None,
@@ -26,54 +29,61 @@ enum class GrpcWebError : u8 {
 };
 
 struct GrpcWebFrame {
-    const u8* payload = nullptr;  // borrowed from input
+    i64 offset = 0;  // payload offset within input
     i64 length = 0;
 };
 
-inline bool grpc_web_equal(Str value, const char* text, i64 length) {
-    return value.len.value() == length && value.ptr &&
-           memcmp(value.ptr, text, static_cast<size_t>(length)) == 0;
+[[nodiscard]] inline bool grpc_web_equal(Str value, const char* text, i64 length) {
+    if (value.len.value() != length || !value.ptr || !text) return false;
+    return memcmp(value.ptr, text, value.len.to_u64()) == 0;
 }
 
 // Parameters, text mode, JSON, and prefix matches are deliberately unsupported.
-inline bool grpc_web_content_type(Str value) {
+[[nodiscard]] inline bool grpc_web_content_type(Str value) {
     const i64 length = value.len.value();
     if (!value.ptr || (length != 20 && length != 26)) return false;
     constexpr char expected[] = "application/grpc-web+proto";
     range_int<0, 26> i;
     while (i < length) {
         char c = value.ptr[i.index()];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        range_int<'A', 'Z' + 1> upper_c;
+        if (upper_c.try_set(range_int{c}.value()))
+            c = (upper_c + range_constant<'a' - 'A'>()).to<decltype(c)>();
         if (c != expected[i.index()]) return false;
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     return true;
 }
 
-inline GrpcWebError grpc_web_parse_request(const u8* data, i64 length, GrpcWebFrame* frame) {
+[[nodiscard]] inline GrpcWebError grpc_web_parse_request(const u8* data,
+                                                         i64 length,
+                                                         GrpcWebFrame* frame) {
     if (!frame || length < 0 || (!data && length != 0)) return GrpcWebError::InvalidArgument;
     if (length < 5) return GrpcWebError::ShortFrame;
-    if (data[0] & 0x80) return GrpcWebError::ClientTrailer;
-    if (data[0] & 1) return GrpcWebError::Compressed;
-    if (data[0] != 0) return GrpcWebError::InvalidFlag;
-    const u64 wire_size = (static_cast<u64>(data[1]) << 24) | (static_cast<u64>(data[2]) << 16) |
-                          (static_cast<u64>(data[3]) << 8) | static_cast<u64>(data[4]);
-    if (wire_size > static_cast<u64>(kGrpcWebMaxPayload)) return GrpcWebError::Oversized;
+    const u64 flags = data[0];
+    if ((flags & 0x80u) != 0) return GrpcWebError::ClientTrailer;
+    if ((flags & 1u) != 0) return GrpcWebError::Compressed;
+    if (flags != 0) return GrpcWebError::InvalidFlag;
+    const u64 wire_size =
+        (range_int{data[1]}.scaled_by<(1u << 24u)>() + range_int{data[2]}.scaled_by<(1u << 16u)>() +
+         range_int{data[3]}.scaled_by<(1u << 8u)>() + range_int{data[4]})
+            .to_u64();
+    if (wire_size > range_constant<kGrpcWebMaxPayload>().to_u64()) return GrpcWebError::Oversized;
     range_int<0, kGrpcWebMaxPayload + 1> bounded_size;
     if (!bounded_size.try_set(wire_size)) return GrpcWebError::Oversized;
     const auto total = bounded_size + range_constant<5>();
     if (length < total.value()) return GrpcWebError::ShortFrame;
     if (length > total.value()) return GrpcWebError::MultipleFrames;
-    frame->payload = data + 5;
+    frame->offset = 5;
     frame->length = bounded_size.value();
     return GrpcWebError::None;
 }
 
-inline bool grpc_web_hex(char c) {
+[[nodiscard]] inline bool grpc_web_hex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-inline bool grpc_web_message_valid(Str value) {
+[[nodiscard]] inline bool grpc_web_message_valid(Str value) {
     const i64 length = value.len.value();
     if (length < 0 || length > kGrpcWebMaxMessage || (!value.ptr && length)) return false;
     range_int<0, kGrpcWebMaxMessage + 1> i;
@@ -98,13 +108,13 @@ inline bool grpc_web_message_valid(Str value) {
 // response must be exactly one uncompressed data frame. Other statuses require no
 // response frame. Input and output ranges must not overlap. On failure no bytes or
 // output length are changed.
-inline GrpcWebError grpc_web_write_response(const hpack::Header* headers,
-                                            i64 count,
-                                            const u8* response,
-                                            i64 response_len,
-                                            u8* out,
-                                            i64 capacity,
-                                            i64* written) {
+[[nodiscard]] inline GrpcWebError grpc_web_write_response(const hpack::Header* headers,
+                                                          i64 count,
+                                                          const u8* response,
+                                                          i64 response_len,
+                                                          u8* out,
+                                                          i64 capacity,
+                                                          i64* written) {
     if (count < 0 || count > kGrpcWebMaxHeaders || (!headers && count) || response_len < 0 ||
         (!response && response_len) || capacity < 0 || !written || (!out && capacity))
         return GrpcWebError::InvalidArgument;
@@ -150,22 +160,22 @@ inline GrpcWebError grpc_web_write_response(const hpack::Header* headers,
     const auto trailer_len = range_constant<13>() + status_len + message_prefix + message_len;
     const auto total = response_size + range_constant<5>() + trailer_len;
     if (capacity < total.value() || !out) return GrpcWebError::ShortOutput;
-    if (response_len) memcpy(out, response, static_cast<size_t>(response_size.value()));
+    if (response_len) __builtin_memcpy(out, response, response_size.to_u64());
     u8* p = out + response_size.index();
+    const u64 wire_trailer_len = trailer_len.to_u64();
     p[0] = 0x80;
-    p[1] = static_cast<u8>(trailer_len.value() >> 24);
-    p[2] = static_cast<u8>(trailer_len.value() >> 16);
-    p[3] = static_cast<u8>(trailer_len.value() >> 8);
-    p[4] = static_cast<u8>(trailer_len.value());
-    memcpy(p + 5, "grpc-status: ", 13);
-    memcpy(p + 18, status.ptr, static_cast<size_t>(status_len.value()));
+    p[1] = bounded_remainder<256>(shift_right_bits<24u>(wire_trailer_len)).to<u8>();
+    p[2] = bounded_remainder<256>(shift_right_bits<16u>(wire_trailer_len)).to<u8>();
+    p[3] = bounded_remainder<256>(shift_right_bits<8u>(wire_trailer_len)).to<u8>();
+    p[4] = bounded_remainder<256>(wire_trailer_len).to<u8>();
+    __builtin_memcpy(p + 5, "grpc-status: ", 13);
+    __builtin_memcpy(p + 18, status.ptr, status_len.to_u64());
     if (have_message) {
         const auto message_header = range_constant<18>() + status_len;
         const auto message_start = range_constant<34>() + status_len;
-        memcpy(p + message_header.index(), "\r\ngrpc-message: ", 16);
+        __builtin_memcpy(p + message_header.index(), "\r\ngrpc-message: ", 16);
         if (message_len.value())
-            memcpy(
-                p + message_start.index(), message.ptr, static_cast<size_t>(message_len.value()));
+            __builtin_memcpy(p + message_start.index(), message.ptr, message_len.to_u64());
     }
     *written = total.value();
     return GrpcWebError::None;
