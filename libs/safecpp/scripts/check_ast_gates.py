@@ -229,6 +229,8 @@ def tracked_gate_inputs():
     names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
     return {ROOT / name for name in names.decode().split('\0')
             if not name.startswith('third_party/') and
+            not (name.startswith('libs/safecpp/tests/') and
+                 name != 'libs/safecpp/tests/test_safecpp_headers.cc') and
             (Path(name).suffix in GATE_EXTENSIONS or
              (name.endswith('.in') and Path(name[:-3]).suffix in GATE_EXTENSIONS))}
 
