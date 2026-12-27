@@ -1165,7 +1165,7 @@ def main():
                     *ISYSTEM_FLAGS, '-std=c++23',
                     FIXTURES_DIR / 'uaf_cfg_gate_cases.cc'], check=True)
     verify_fixture([args.clang, *load_plugin, '-Xclang', '-add-plugin', '-Xclang',
-                    'safecpp-uaf-cfg-gate', '-Xclang', '-verify', '-std=c++23',
+                    'safecpp-uaf-cfg-gate', '-Xclang', '-verify', '-ferror-limit=0', '-std=c++23',
                     '-I', SAFECPP_INCLUDE, FIXTURES_DIR / 'uaf_resource_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
@@ -1307,6 +1307,13 @@ def main():
                     flags += ('-ferror-limit=0', '-Xclang', '-verify=expected,escape')
                 elif path.name == 'uaf_contract_cases.cc':
                     flags += ('-Xclang', '-verify')
+                elif path.name in (
+                    'uaf_resource_cases.cc', 'uaf_view_cases.cc', 'uaf_init_contract_cases.cc',
+                    'uaf_span_cases.cc', 'uaf_loop_cases.cc', 'uaf_interval_cases.cc',
+                    'uaf_input_cases.cc', 'uaf_callback_cases.cc',
+                    'uaf_storage_invalidation_cases.cc', 'uaf_reentrant_cases.cc',
+                ):
+                    flags += ('-ferror-limit=0', '-DSAFECPP_ANALYZE_INIT')
                 elif path.name == 'uaf_cfg_gate_cases.cc':
                     flags += ('-Xclang', '-verify=typestate')
             elif path.parent == ROOT / 'scripts/musl_derisk':
@@ -1366,7 +1373,14 @@ def main():
                 compiler += arithmetic_check
         if production or args.uaf_coverage:
             compiler += uaf_checks
-        if args.uaf_coverage and input_file.suffix != '.c':
+        if args.uaf_coverage and input_file.suffix != '.c' and not (
+            input_file.parent == FIXTURES_DIR and input_file.name in (
+                'uaf_resource_cases.cc', 'uaf_view_cases.cc', 'uaf_init_contract_cases.cc',
+                'uaf_span_cases.cc', 'uaf_loop_cases.cc', 'uaf_interval_cases.cc',
+                'uaf_input_cases.cc', 'uaf_callback_cases.cc',
+                'uaf_storage_invalidation_cases.cc', 'uaf_reentrant_cases.cc',
+            )
+        ):
             compiler += BORROW_FLAGS
         if (production and parameter_files) or args.uaf_coverage:
             compiler.append('-H')

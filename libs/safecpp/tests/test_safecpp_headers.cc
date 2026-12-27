@@ -1,11 +1,20 @@
+#include "safecpp/async_ownership.h"
+#include "safecpp/bounded_io.h"
 #include "safecpp/byte_span.h"
 #include "safecpp/checked_arithmetic.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/complete_reset.h"
+#include "safecpp/initialized_memory.h"
 #include "safecpp/integer_conversion.h"
 #include "safecpp/linear_type.h"
 #include "safecpp/modular_int.h"
+#include "safecpp/object_lifetime.h"
 #include "safecpp/range_int.h"
+#include "safecpp/semantic_int.h"
+#include "safecpp/sensitive_context.h"
+#include "safecpp/shard_affinity.h"
 #include "safecpp/unique_ptr.h"
+#include "safecpp/validated_view.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,6 +140,55 @@ void test_byte_span() {
     EXPECT(byte_span_within(buf, i64{16}, buf + 16, i64{0}));
 }
 
+template <typename Cursor>
+concept CanRead = requires(Cursor& cursor, u8 (&bytes)[2]) { cursor.try_read(bytes); };
+
+template <typename Cursor>
+concept CanWrite = requires(Cursor& cursor, const u8 (&bytes)[2]) { cursor.try_write(bytes); };
+
+static_assert(CanRead<bounded_reader> && !CanWrite<bounded_reader>);
+static_assert(CanWrite<bounded_writer> && !CanRead<bounded_writer>);
+static_assert(!__is_constructible(bounded_reader, const u8*));
+static_assert(!__is_constructible(bounded_writer, const u8 (&)[2]));
+
+void test_bounded_io() {
+    const u8 input[] = {1, 2, 3, 4};
+    u8 pair[] = {9, 9};
+    bounded_reader reader(input);
+    EXPECT(reader.try_limit(3));
+    EXPECT(!reader.try_limit(4) && !reader.try_limit(-1));
+    EXPECT(!reader.try_read(pair, -1));
+    EXPECT(!reader.try_read(pair, 3));
+    EXPECT(reader.remaining() == 3 && pair[0] == 9 && pair[1] == 9);
+    EXPECT(reader.try_read(pair) && pair[0] == 1 && pair[1] == 2);
+    EXPECT(!reader.try_read(pair));
+    EXPECT(reader.remaining() == 1 && pair[0] == 1 && pair[1] == 2);
+    EXPECT(reader.try_read(pair, 1) && pair[0] == 3 && pair[1] == 2);
+    EXPECT(reader.try_read(pair, 0) && reader.remaining() == 0);
+    EXPECT(!reader.try_read(pair, 1));
+
+    u8 output[] = {0, 0, 0, 7};
+    bounded_writer writer(output);
+    EXPECT(writer.try_limit(3));
+    EXPECT(!writer.try_write(pair, 3));
+    EXPECT(!writer.try_write(input, INT64_MAX));
+    EXPECT(!writer.try_write(input, -1));
+    EXPECT(writer.remaining() == 3 && output[0] == 0);
+    EXPECT(writer.try_write(input, 1));
+    EXPECT(!writer.try_write(input, 3));
+    EXPECT(writer.remaining() == 2 && output[1] == 0 && output[2] == 0);
+    EXPECT(writer.try_write(pair));
+    EXPECT(writer.try_write(input, 0) && writer.remaining() == 0);
+    EXPECT(!writer.try_write(input, 1));
+    EXPECT(output[0] == 1 && output[1] == 3 && output[2] == 2 && output[3] == 7);
+
+    u8 bytes[] = {1, 2, 3, 4};
+    bounded_writer overlap(bytes);
+    EXPECT(overlap.try_write(pair, 1));
+    EXPECT(overlap.try_write(bytes, 3));
+    EXPECT(bytes[0] == 3 && bytes[1] == 3 && bytes[2] == 2 && bytes[3] == 3);
+}
+
 void test_linear_typestate() {
     LinearToken tok{7};
     EXPECT(tok.id() == 7);
@@ -189,6 +247,7 @@ int main() {
     test_modular_types();
     test_checked_index_range();
     test_byte_span();
+    test_bounded_io();
     test_linear_typestate();
     test_unique_ptr_and_borrow();
     ::printf("safecpp header tests passed\n");

@@ -46,26 +46,18 @@ class SuccessCache:
         self.env = sorted(os.environ.items())
 
     def lookup(self, cwd, source, command, flags):
-        volatile = re.compile(r'__(?:TIME|DATE|TIMESTAMP)__')
-        for index, flag in enumerate(flags):
-            definition = flag
-            if flag == '-D' and index + 1 < len(flags):
-                definition = f'-D{flags[index + 1]}'
-            if definition.startswith('-D') and volatile.search(definition):
-                return None, None
         # Re-resolve includes on every run, including newly shadowed headers.
         # Opaque compiler inputs cannot be fingerprinted by rewriting includes.
-        opaque_prefixes = ('@', '-include', '-imacros', '--config', '-fmodule',
-                           '-fprebuilt-module-path', '-ivfsoverlay', '-Xclang',
-                           '-fplugin', '-Wp,', '-M', '-P', '-o')
-        if any(f.startswith(opaque_prefixes) for f in flags):
+        if any(f.startswith(('@', '-include-pch', '-fmodule', '-ivfsoverlay', '-Xclang',
+                             '-fplugin', '-Wp,', '-M', '-P', '-o')) for f in flags):
             return None, None
         scan = subprocess.run([command[0], *flags, '-E', '-frewrite-includes'],
                               cwd=cwd, capture_output=True)
         if (scan.returncode or not scan.stdout or
                 re.search(rb'__(TIME|DATE|TIMESTAMP)__', scan.stdout)):
             return None, None
-        # The rewrite preserves #embed directives rather than their bytes.
+        # Treat any embed token as opaque; conservative false cache misses are
+        # preferable to missing bytes hidden by comments, digraphs, or embeds.
         if re.search(rb'\b(?:embed|__has_embed|__pp_embed)\b', scan.stdout):
             return None, None
         identity = json.dumps([str(cwd), str(source), list(map(str, command)),
@@ -118,6 +110,20 @@ def findings(result):
             continue
         filename, row, column, severity, message = match.groups()
         gate = UAF_MESSAGE_GATE.get(message)
+        if message.startswith(("read before definite initialization of '",
+                               "constructor may leave field '",
+                               "incomplete definite initialization analysis")):
+            gate = 'init'
+        elif message.startswith('[reset] '):
+            gate = 'reset'
+        elif message.startswith('[lifetime] '):
+            gate = 'lifetime'
+        elif message.startswith('[shard] '):
+            gate = 'shard'
+        elif message.startswith('[sensitive] '):
+            gate = 'sensitive'
+        elif message.startswith('[cstring] '):
+            gate = 'cstring'
         if gate:
             seen[gate] += 1
         elif severity == 'warning':
@@ -128,7 +134,8 @@ def findings(result):
                                             'asynchronous retention must', 'a parameter cannot be both')):
             gate = 'borrow'
         if not gate and message.startswith(('returned view borrows', 'resource contract',
-                                            'view source must', 'view requires', 'incomplete UAF CFG')):
+                                            'view source must', 'view requires', 'incomplete UAF CFG',
+                                            'SAFECPP_NO_REENTER')):
             gate = 'cfg'
         yield gate or 'clang', message, (result.cwd / filename).resolve(), int(row), int(column)
     for gate, count in result.counts.items():

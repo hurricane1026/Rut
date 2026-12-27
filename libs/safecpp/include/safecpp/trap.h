@@ -5,7 +5,8 @@
 #include <stdio.h>
 #include <syslog.h>
 
-namespace safecpp::detail {
+namespace safecpp {
+namespace detail {
 
 [[gnu::cold, gnu::format(printf, 3, 0)]]
 inline void log_fatal(const char* file, int line, const char* format, va_list args) noexcept {
@@ -27,12 +28,15 @@ inline void log_and_trap(const char* file, int line, const char* format, ...) no
     __builtin_trap();
 }
 
-}  // namespace safecpp::detail
+}  // namespace detail
+}  // namespace safecpp
 #else
-namespace safecpp::detail {
+namespace safecpp {
+namespace detail {
 [[noreturn, gnu::cold, gnu::noinline, gnu::format(printf, 3, 4)]]
 void log_and_trap(const char* file, int line, const char* format, ...) noexcept;
-}  // namespace safecpp::detail
+}  // namespace detail
+}  // namespace safecpp
 #endif
 
 #define SAFECPP_TRAP(...) ::safecpp::detail::log_and_trap(__FILE__, __LINE__, __VA_ARGS__)

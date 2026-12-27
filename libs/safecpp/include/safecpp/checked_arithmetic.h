@@ -1,29 +1,51 @@
 #pragma once
 
+#ifndef SAFECPP_NODISCARD
+#if defined(__has_cpp_attribute) && __cplusplus >= 201703L
+#if __has_cpp_attribute(nodiscard) >= 201603L
+#define SAFECPP_NODISCARD [[nodiscard]]
+#endif
+#endif
+#ifndef SAFECPP_NODISCARD
+#if defined(__GNUC__) || defined(__clang__)
+#define SAFECPP_NODISCARD __attribute__((warn_unused_result))
+#else
+#define SAFECPP_NODISCARD
+#endif
+#endif
+#endif
+
 namespace safecpp {
 
 // Return true if the mathematical result does not fit in Result. Like the
 // compiler builtins, these operations always write the result bits. Callers
 // must handle overflow before using the output as an exact value.
 template <typename Left, typename Right, typename Result>
-[[nodiscard, gnu::always_inline]] constexpr bool add_overflow(Left left, Right right, Result* out) {
+SAFECPP_NODISCARD [[gnu::always_inline]] constexpr bool add_overflow(Left left,
+                                                                     Right right,
+                                                                     Result* out) {
     return __builtin_add_overflow(left, right, out);
 }
 
 template <typename Left, typename Right, typename Result>
-[[nodiscard, gnu::always_inline]] constexpr bool sub_overflow(Left left, Right right, Result* out) {
+SAFECPP_NODISCARD [[gnu::always_inline]] constexpr bool sub_overflow(Left left,
+                                                                     Right right,
+                                                                     Result* out) {
     return __builtin_sub_overflow(left, right, out);
 }
 
 template <typename Left, typename Right, typename Result>
-[[nodiscard, gnu::always_inline]] constexpr bool mul_overflow(Left left, Right right, Result* out) {
+SAFECPP_NODISCARD [[gnu::always_inline]] constexpr bool mul_overflow(Left left,
+                                                                     Right right,
+                                                                     Result* out) {
     return __builtin_mul_overflow(left, right, out);
 }
 
 // Accumulate an exact result. A failed addition leaves the counter unchanged.
 template <typename Result, typename Increment>
-[[nodiscard, gnu::always_inline]] constexpr bool try_add_to(Result* total, Increment increment) {
-    Result next;
+SAFECPP_NODISCARD [[gnu::always_inline]] constexpr bool try_add_to(Result* total,
+                                                                   Increment increment) {
+    Result next{};
     if (add_overflow(*total, increment, &next)) return false;
     *total = next;
     return true;
@@ -31,19 +53,23 @@ template <typename Result, typename Increment>
 
 // Subtract an exact amount, preserving the original counter on rejection.
 template <typename Result, typename Decrement>
-[[nodiscard, gnu::always_inline]] constexpr bool try_subtract_from(Result* total,
-                                                                   Decrement decrement) {
-    Result next;
+SAFECPP_NODISCARD [[gnu::always_inline]] constexpr bool try_subtract_from(Result* total,
+                                                                          Decrement decrement) {
+    Result next{};
     if (sub_overflow(*total, decrement, &next)) return false;
     *total = next;
     return true;
 }
 
+#if defined(__cpp_concepts) && __cpp_concepts >= 201907L
+
 namespace detail {
+__extension__ using unsigned_int128_t = unsigned __int128;
+
 template <typename T>
 concept WrappingInteger = __is_same(T, unsigned char) || __is_same(T, unsigned short) ||
                           __is_same(T, unsigned int) || __is_same(T, unsigned long) ||
-                          __is_same(T, unsigned long long) || __is_same(T, unsigned __int128);
+                          __is_same(T, unsigned long long) || __is_same(T, unsigned_int128_t);
 template <typename T>
 concept SignedInteger = __is_same(T, signed char) || __is_same(T, short) || __is_same(T, int) ||
                         __is_same(T, long) || __is_same(T, long long) || __is_same(T, __int128);
@@ -183,5 +209,7 @@ template <__int128_t Divisor, detail::SignedInteger T>
     constexpr T kDivisor = Divisor;
     return dividend % kDivisor;
 }
+
+#endif  // defined(__cpp_concepts) && __cpp_concepts >= 201907L
 
 }  // namespace safecpp

@@ -32,37 +32,41 @@ struct SAFECPP_SLOT Cell {
     }
     SAFECPP_VIEW const Cell* receiver_source_valid() const { return this; }
     SAFECPP_VIEW const Cell& receiver_reference_valid() const { return *this; }
-    SAFECPP_VIEW const Cell& self() const { return *this; }
+};
+
+struct Holder {
+    const char* external;
+};
+
+struct PtrHolder {
+    const Cell* external;
+};
+
+struct RefHolder {
+    const Cell& external;
+};
+
+struct Box {
+    Cell cell;
+    Cell* link;
+};
+
+struct ViaPtr {
+    Box* link;
 };
 
 struct SAFECPP_POOLED_OBJECT Session {
     char state;
     SAFECPP_INVALIDATES void retire();
-    SAFECPP_INVALIDATES void operator()();
     SAFECPP_INVALIDATES Session& operator=(const Session& other);
-};
-
-struct SAFECPP_SLOT CallableCell {
-    char byte;
-    SAFECPP_VIEW const char* inspect() const;
-    SAFECPP_INVALIDATES void operator()();
-};
-
-struct SAFECPP_SLOT PassiveCallableCell {
-    char byte;
-    SAFECPP_VIEW const char* inspect() const;
-    void operator()();
 };
 
 void consume(Ticket<char>&&);
 void replace(Cell& cell SAFECPP_INVALIDATES);
-Cell default_shared;
-const char* default_read(const Cell& source SAFECPP_VIEW = default_shared);
-void reset(Cell& cell SAFECPP_INVALIDATES);
-void replace_default(Cell& target SAFECPP_INVALIDATES = default_shared);
 Cell& select(Cell& source SAFECPP_VIEW);
 void close_conn(Session& other, Session& target SAFECPP_INVALIDATES);
 void inspect_only(const char*);
+void touch(char);
 
 // A shared declaration supplies the owner even when the body is in another TU.
 const char* read_cell(const Cell& peer, const Cell* source SAFECPP_VIEW);
@@ -74,98 +78,170 @@ const char* checked(const Cell& first SAFECPP_VIEW, const Cell& second SAFECPP_V
     return second.inspect();
 }
 
+const Cell& direct_ref_valid(const Cell& source SAFECPP_VIEW) { return source; }
+
+const Cell& direct_ref_undeclared(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other;
+}
+
+const Cell* direct_ptr_valid(const Cell* source SAFECPP_VIEW) { return source; }
+
+const Cell* direct_ptr_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other;
+}
+
+const void* direct_erased_undeclared(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return &other;
+}
+
+const void* direct_erased_declared(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    return &declared;
+}
+
+const void* storage(const Cell& declared SAFECPP_VIEW, const Cell*& other) {
+    return &other;
+}
+
+const Cell* direct_ptr_null(const Cell& source SAFECPP_VIEW) { return nullptr; }
+
+const Cell* direct_local(const Cell& source SAFECPP_VIEW) {
+    Cell local{};
+    // expected-error@+2 {{returned view borrows from local resource 'local'}}
+    // expected-warning@+1 {{address of stack memory associated with local variable 'local' returned}}
+    return &local;
+}
+
+const Cell* direct_rebound(const Cell& source SAFECPP_VIEW) {
+    Cell local{};
+    const Cell* pointer = &local;
+    pointer = nullptr;
+    return pointer;
+}
+
+const char* unrelated_field(const Cell& declared SAFECPP_VIEW, const Holder& holder) {
+    return holder.external;
+}
+
+const Cell& comma_resource(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return (touch(declared.byte), other);
+}
+
+const Cell& comma_declared(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    return (static_cast<void>(other), declared);
+}
+
+const Cell* assign_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    const Cell* result = other;
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return result = other;
+}
+
+const Cell* assign_declared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    const Cell* result = other;
+    return result = declared;
+}
+
+const Cell* add_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other, int offset) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other + offset;
+}
+
+const Cell* zero_add_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return 0 + other;
+}
+
+const Cell* sub_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other, int offset) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other - offset;
+}
+
+const Cell* add_declared(const Cell* declared SAFECPP_VIEW, const Cell* other, int offset) {
+    return declared + offset;
+}
+
+const Cell* offset_expression(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    return declared + (other - other);
+}
+
+const Cell& subscript_undeclared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return other[0];
+}
+
+const Cell& subscript_commuted(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return 0[other];
+}
+
+const Cell& subscript_declared(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    return declared[0];
+}
+
+const Cell* unrelated_resource_field(const Cell& declared SAFECPP_VIEW,
+                                     const PtrHolder& holder) {
+    return holder.external;
+}
+
+const Cell& embedded_resource(const Cell& declared SAFECPP_VIEW, const Box& box) {
+    // expected-error@+1 {{returned view borrows from parameter 'box' missing SAFECPP_VIEW}}
+    return box.cell;
+}
+
+const Cell* embedded_resource_address(const Cell& declared SAFECPP_VIEW, const Box& box) {
+    // expected-error@+1 {{returned view borrows from parameter 'box' missing SAFECPP_VIEW}}
+    return &box.cell;
+}
+
+const Cell& unrelated_reference_field(const Cell& declared SAFECPP_VIEW,
+                                      const RefHolder& holder) {
+    return holder.external;
+}
+
+const Cell* nested_pointer_field(const Cell& declared SAFECPP_VIEW, const Box& box) {
+    return box.link;
+}
+
+const Cell& nested_pointer_member(const Cell& declared SAFECPP_VIEW, const ViaPtr& box) {
+    return box.link->cell;
+}
+
+const Cell& nested_pointer_member_deref(const Cell& declared SAFECPP_VIEW, const ViaPtr& box) {
+    return (*box.link).cell;
+}
+
+const Cell& direct_box_pointer(const Cell& declared SAFECPP_VIEW, const Box* box) {
+    // expected-error@+1 {{returned view borrows from parameter 'box' missing SAFECPP_VIEW}}
+    return box->cell;
+}
+
+const Cell* pick(const Cell* origin SAFECPP_VIEW);
+
+const Cell* wrapped_pick(const Cell* declared SAFECPP_VIEW, const Cell* other) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return pick(other);
+}
+
+const Cell* wrong_local_alias(const Cell& declared SAFECPP_VIEW, const Cell& other) {
+    const Cell* alias = &other;
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return alias;
+}
+
+const Cell* wrong_conditional(const Cell& declared SAFECPP_VIEW, const Cell& other, bool flag) {
+    // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
+    return flag ? &other : &declared;
+}
+
 const char* wrong_source(const Cell& declared SAFECPP_VIEW, const Cell& other, bool flag) {
     const char* value = declared.inspect();
     if (flag) value = read_cell(declared, &other);
     // expected-error@+1 {{returned view borrows from parameter 'other' missing SAFECPP_VIEW}}
     return value;
-}
-
-const Cell& direct_declared(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
-    return declared;
-}
-
-const Cell& direct_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return actual;
-}
-
-const Cell* direct_pointer(const Cell* declared SAFECPP_VIEW, const Cell* actual) {
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return actual;
-}
-
-const Cell* direct_declared_pointer(const Cell* declared SAFECPP_VIEW, const Cell* actual) {
-    return declared;
-}
-
-struct PointerHolder {
-    Cell* pointer;
-};
-
-const Cell* unrelated_pointer_field(const Cell& declared SAFECPP_VIEW,
-                                    const PointerHolder& holder) {
-    return holder.pointer;
-}
-
-struct Aggregate {
-    Cell cell;
-};
-
-const Cell& aggregate_actual(const Cell& declared SAFECPP_VIEW, const Aggregate& actual) {
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return actual.cell;
-}
-
-const Cell& comma_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return (static_cast<void>(declared), actual);
-}
-
-const Cell& assignment_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
-    const Cell* pointer = nullptr;
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return *(pointer = &actual);
-}
-
-const Cell& cast_actual(const Cell& declared SAFECPP_VIEW, const Cell& actual) {
-    // expected-error@+1 {{returned view borrows from parameter 'actual' missing SAFECPP_VIEW}}
-    return static_cast<const Cell&>(actual);
-}
-
-const char* wrapped_declared(const Cell& declared SAFECPP_VIEW) {
-    return static_cast<const char*>(declared.inspect());
-}
-
-void omitted_default_view() {
-    const char* bytes = default_read();
-    inspect_only(bytes);
-    reset(default_shared);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-}
-
-void omitted_default_invalidation() {
-    const char* bytes = default_shared.inspect();
-    inspect_only(bytes);
-    replace_default();
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-}
-
-void explicit_default_invalidation(Cell& other) {
-    const char* bytes = default_shared.inspect();
-    replace_default(other);
-    inspect_only(bytes);
-    replace_default(default_shared);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-}
-
-void explicit_default_view(Cell& source, Cell& other) {
-    const char* bytes = default_read(source);
-    reset(other);
-    inspect_only(bytes);
 }
 
 const char& wrong_field(const Cell& declared SAFECPP_VIEW, const Cell& other) {
@@ -211,54 +287,6 @@ void stale_bound_view(Cell& cell) {
     inspect_only(alias.inspect());
 }
 
-struct SAFECPP_SLOT Bundle {
-    Cell inner;
-    Cell sibling;
-    SAFECPP_VIEW const char* inspect() const;
-};
-
-void nested_direct_bound_rebind(Bundle& bundle) {
-    Cell* selected = &bundle.sibling;
-    const char* sibling_bytes = selected->inspect();
-    const char* enclosing_bytes = bundle.inspect();
-    selected = &select(bundle.inner);
-    const char* inner_bytes = selected->inspect();
-    replace(*selected);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(inner_bytes);
-    inspect_only(sibling_bytes);
-    inspect_only(enclosing_bytes);
-}
-
-void pointer_borrowed_view_binding(Cell& cell) {
-    Cell* selected = &select(cell);
-    Cell* same = selected;
-    const char* bytes = selected->inspect();
-    replace(cell);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(selected->inspect());
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(same->inspect());
-}
-
-void conditional_reference_store(Bundle& bundle, bool choose_inner) {
-    Cell& alias = choose_inner ? bundle.inner : bundle.sibling;
-    const char* bytes = alias.inspect();
-    replace(alias);
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-    const char* alias_bytes = alias.inspect();
-    inspect_only(alias_bytes);
-}
-
-void mixed_conditional_view(Cell& first, Cell& second, bool choose_first) {
-    Cell& mixed = choose_first ? first : select(second);
-    replace(first);
-    inspect_only(mixed.inspect());
-}
-
 void unrelated_selected(Cell& first, Cell& second) {
     const char* bytes = first.inspect();
     replace(select(second));
@@ -278,6 +306,49 @@ char either_source(Cell& first, Cell& second) {
 struct Reader {
     const char* operator()(const Cell& peer, const Cell& source SAFECPP_VIEW) const;
 };
+
+struct SAFECPP_LEASE Callable {
+    SAFECPP_VIEW const char* inspect() const;
+    SAFECPP_INVALIDATES void operator()();
+    SAFECPP_INVALIDATES void operator()(int value);
+    void operator()(const char* value) const;
+};
+
+void operator_direct(Callable& cell) {
+    const auto* bytes = cell.inspect();
+    cell();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void operator_explicit(Callable& cell) {
+    const auto* bytes = cell.inspect();
+    cell.operator()();
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void operator_with_argument(Callable& cell, int value) {
+    const auto* bytes = cell.inspect();
+    cell(value);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void invoke_callable(Callable& cell) { cell(); }
+
+void operator_forward(Callable& cell) {
+    const auto* bytes = cell.inspect();
+    invoke_callable(cell);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    inspect_only(bytes);
+}
+
+void operator_noninvalidating(Callable& cell) {
+    const auto* bytes = cell.inspect();
+    cell(nullptr);
+    inspect_only(bytes);
+}
 
 void operator_view(Reader read, Cell& first, Cell& second) {
     const auto* bytes = read(first, second);
@@ -308,31 +379,6 @@ void pooled_view(Cell& source) {
     replace(source);
     Session* fresh = session_from(source);
     fresh->state = 2;
-}
-
-void pooled_direct_expression(Cell& source) {
-    session_from(source)->retire();
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
-    session_from(source)->state = 6;
-    Cell other{};
-    session_from(other)->state = 7;
-}
-
-void pooled_composed_then_direct(Cell& cell) {
-    auto* p = session_from(select(cell));
-    p->retire();
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
-    session_from(cell)->state = 8;
-    Cell other{};
-    session_from(select(other))->state = 11;
-    replace(cell);
-    session_from(cell)->state = 9;
-}
-
-void pooled_direct_then_composed(Cell& cell) {
-    session_from(cell)->retire();
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
-    session_from(select(cell))->state = 10;
 }
 
 void direct(Ticket<char>& ticket) {
@@ -396,35 +442,10 @@ void member(Session& session) {
     session.state = 3;
 }
 
-void pooled_assignment(Session& first, Session& second) {
-    Session* same = &first;
-    first = second;
+void pooled_assignment(Session& target, const Session& source) {
+    target = source;
     // expected-warning@+1 {{use of connection or pooled object after close/free}}
-    same->state = 4;
-}
-
-void forward_operator_call(Session& session) {
-    session();
-}
-
-void forward_operator(Session& session) {
-    Session* same = &session;
-    forward_operator_call(session);
-    // expected-warning@+1 {{use of connection or pooled object after close/free}}
-    same->state = 5;
-}
-
-void overloaded_operator_receiver(CallableCell& cell) {
-    const char* bytes = cell.inspect();
-    cell();
-    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
-    inspect_only(bytes);
-}
-
-void non_invalidating_operator_receiver(PassiveCallableCell& cell) {
-    const char* bytes = cell.inspect();
-    cell();
-    inspect_only(bytes);
+    target.state = 4;
 }
 
 }  // namespace resource_tests

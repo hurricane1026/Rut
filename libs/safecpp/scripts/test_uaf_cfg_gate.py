@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 SAFECPP_ROOT = Path(__file__).resolve().parents[1]
-ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs' else SAFECPP_ROOT)
+ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs'
+        else SAFECPP_ROOT / 'tests' / 'compat')
 ALIAS_MESSAGE = (
     'use of pointer or reference alias after owning lease/slot was released or overwritten'
 )

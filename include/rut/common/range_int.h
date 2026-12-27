@@ -11,7 +11,9 @@ using ::safecpp::bounded_quotient;
 using ::safecpp::bounded_remainder;
 using ::safecpp::kI64ExclusiveEnd;
 using ::safecpp::range_constant;
+using ::safecpp::range_i32;
 using ::safecpp::range_int;
+using ::safecpp::range_u32;
 using ::safecpp::shift_right_bounded;
 using ::safecpp::signed_wrapping_value;
 

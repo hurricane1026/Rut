@@ -1621,6 +1621,9 @@ target_include_directories(test_types PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/testing
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(test_types PRIVATE -fconstexpr-steps=4194304)
+endif()
 add_test(NAME test_types COMMAND test_types)
 set_tests_properties(test_types PROPERTIES LABELS "unit")
 

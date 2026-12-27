@@ -48,6 +48,75 @@ class TlcRunnerTests(unittest.TestCase):
         out = "Error: Temporal properties were violated.\nState 1: <Initial predicate>\n"
         self.assertEqual(tlc_runner.classify_tlc_output(13, out), "liveness")
 
+    def test_classify_deadlock(self) -> None:
+        out = (
+            "Error: Deadlock reached.\n"
+            "Error: The behavior up to this point is:\n"
+            "State 1: <Initial predicate>\n"
+            '/\\ state = "Idle"\n'
+            "1 states generated, 1 distinct states found, 0 states left on queue.\n"
+        )
+        self.assertEqual(tlc_runner.classify_tlc_output(11, out), "deadlock")
+
+    def test_classify_deadlock_requires_exit_code_and_trace(self) -> None:
+        trace = "State 1: <Initial predicate>\n"
+        self.assertEqual(
+            tlc_runner.classify_tlc_output(11, "Error: Deadlock reached.\n"), "error"
+        )
+        self.assertEqual(tlc_runner.classify_tlc_output(11, trace), "error")
+        self.assertEqual(
+            tlc_runner.classify_tlc_output(11, f"Deadlock reached.\n{trace}"), "error"
+        )
+        for code in (1, 12, 13, 75, 150, 255):
+            with self.subTest(returncode=code):
+                self.assertEqual(
+                    tlc_runner.classify_tlc_output(
+                        code, f"Error: Deadlock reached.\n{trace}"
+                    ),
+                    "error",
+                )
+
+    def test_classify_tool_and_spec_errors(self) -> None:
+        cases = [
+            (
+                "parse_error",
+                150,
+                "***Parse Error***\n"
+                "tla2sany.semantic.AbortException\n"
+                "Error: Parsing or semantic analysis failed.\n",
+            ),
+            (
+                "semantic_error",
+                150,
+                "Semantic errors:\n"
+                "Unknown operator: `SlotId'.\n"
+                "Error: Parsing or semantic analysis failed.\n",
+            ),
+            (
+                "runtime_eval_error",
+                75,
+                "Error: TLC threw an unexpected exception.\n"
+                "The exception was a java.lang.RuntimeException\n"
+                "Error: The behavior up to this point is:\n"
+                "State 1: <Initial predicate>\n",
+            ),
+            (
+                "missing_file",
+                255,
+                "Error: TLC threw an unexpected exception.\n"
+                "The exception was a tlc2.tool.ConfigFileException\n"
+                "File not found.\n",
+            ),
+            (
+                "java_cli_error",
+                1,
+                "Error: Could not find or load main class tlc2.TLC\n",
+            ),
+        ]
+        for name, code, out in cases:
+            with self.subTest(case=name):
+                self.assertEqual(tlc_runner.classify_tlc_output(code, out), "error")
+
     def test_classify_error_fallback(self) -> None:
         self.assertEqual(tlc_runner.classify_tlc_output(1, "parse error"), "error")
 
