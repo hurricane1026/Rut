@@ -14,9 +14,9 @@ template <i64 Max = INT64_MAX>
 template <i64 Max = INT64_MAX, typename = typename detail::enable_if<(Max >= 0)>::type>
 #endif
 SAFECPP_NODISCARD constexpr bool try_u64_to_i64(u64 value, i64* out) {
+    if (value > u64{Max}) return false;
     i64 converted = 0;
     if (add_overflow(value, 0LL, &converted)) return false;
-    if (converted > Max) return false;
     *out = converted;
     return true;
 }
