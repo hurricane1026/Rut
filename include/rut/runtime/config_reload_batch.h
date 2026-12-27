@@ -33,17 +33,19 @@ public:
                        checked_index_range<N>::try_make(count_.value(), &indices_);
     }
     ConfigReloadBatch(const ConfigReloadBatch&) = delete;
-    ConfigReloadBatch& operator=(const ConfigReloadBatch&) = delete;
+    [[nodiscard]] ConfigReloadBatch& operator=(const ConfigReloadBatch&) = delete;
 
-    ConfigBatchStart begin(const RouteConfig* cfg, u64 ticket) {
+    [[nodiscard]] ConfigBatchStart begin(const RouteConfig* cfg, u64 ticket) {
         if (active_) return ConfigBatchStart::Busy;
         if (!valid_count_ || !ShardControlBlock::valid_tracked_ticket(ticket) ||
             !Shard<Loop>::candidate_valid(cfg, count_.value()))
             return ConfigBatchStart::Invalid;
         for (const auto index : indices_) {
             auto& shard = index.at(shards_);
-            if (!shard.thread_spawned || !shard.loop || shard.id != index.value() ||
-                !shard.loop->is_running() || shard.loop->is_draining())
+            range_int<0, N> shard_id;
+            if (!shard.thread_spawned || !shard.loop || !shard_id.try_set(shard.id) ||
+                shard_id.value() != index.value() || !shard.loop->is_running() ||
+                shard.loop->is_draining())
                 return ConfigBatchStart::Unavailable;
             if (!shard.control.can_queue_tracked(ticket)) return ConfigBatchStart::Busy;
         }
@@ -58,7 +60,7 @@ public:
         return ConfigBatchStart::Started;
     }
 
-    ConfigBatchSnapshot poll(u64 ticket) const {
+    [[nodiscard]] ConfigBatchSnapshot poll(u64 ticket) const {
         ConfigBatchSnapshot result{};
         result.ticket = ticket;
         if (!active_ || ticket != ticket_) return result;
@@ -91,15 +93,17 @@ public:
         return result;
     }
 
-    ConfigBatchSnapshot cancel_queued(u64 ticket) {
+    [[nodiscard]] ConfigBatchSnapshot cancel_queued(u64 ticket) {
         if (active_ && ticket == ticket_) {
-            for (const auto index : indices_)
-                (void)index.at(shards_).control.cancel_tracked(ticket);
+            for (const auto index : indices_) {
+                [[maybe_unused]] const bool cancelled =
+                    index.at(shards_).control.cancel_tracked(ticket);
+            }
         }
         return poll(ticket);
     }
 
-    bool consume(u64 ticket) {
+    [[nodiscard]] bool consume(u64 ticket) {
         const auto snapshot = poll(ticket);
         if (snapshot.outcome == ConfigBatchOutcome::Pending ||
             snapshot.outcome == ConfigBatchOutcome::Stale)

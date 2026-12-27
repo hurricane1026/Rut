@@ -2304,8 +2304,7 @@ void tracked_batch_real(rut::test::TestCase* _tc) {
     CHECK(batch.begin(nullptr, 1) == ConfigBatchStart::Invalid);
     const auto started = batch.begin(cfg, 1);
     ConfigBatchSnapshot result{};
-    for (const auto attempt : checked_index_range<300>::constant<300>()) {
-        (void)attempt;
+    for ([[maybe_unused]] const auto attempt : checked_index_range<300>::constant<300>()) {
         result = batch.poll(1);
         if (result.outcome != ConfigBatchOutcome::Pending) break;
         struct timespec delay = {0, 10000000L};
@@ -2371,7 +2370,7 @@ TEST(shard_control, tracked_batch_deterministic_partial_and_cancel) {
     CHECK_FALSE(batch.consume(1));
     CHECK(batch.cancel_queued(99).outcome == ConfigBatchOutcome::Stale);
     u64 claimed = 0;
-    CHECK(shards[0].control.claim_tracked(claimed) == cfg);
+    CHECK(shards[0].control.claim_tracked(&claimed) == cfg);
     CHECK(claimed == 1);
     CHECK(batch.cancel_queued(1).outcome == ConfigBatchOutcome::Pending);
     shards[0].control.finish_tracked(1, true);
