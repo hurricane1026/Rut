@@ -193,14 +193,14 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
 
 }  // namespace
 
-bool load_rut_program(const char* path,
-                      LoadedProgram& out,
-                      LoadError& err,
-                      jit::OptLevel opt,
-                      u64 max_source_bytes,
-                      bool retain_native_module,
-                      bool allow_unresolved_native_dns,
-                      bool routes_only) {
+[[nodiscard]] bool load_rut_program(const char* path,
+                                    LoadedProgram& out,
+                                    LoadError& err,
+                                    jit::OptLevel opt,
+                                    u64 max_source_bytes,
+                                    bool retain_native_module,
+                                    bool allow_unresolved_native_dns,
+                                    bool routes_only) {
     err = LoadError{};
     out.has_listener = false;
     out.listener = ListenerSpec{};

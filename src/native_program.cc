@@ -269,15 +269,15 @@ void NativeProgram::destroy() {
     ebpf_plan = ebpf::Plan{};
 }
 
-bool load_native_program(const char* source,
-                         NativeProgram& out,
-                         char* error,
-                         u32 error_size,
-                         u8 opt,
-                         bool request_ebpf_plan,
-                         u32 upstream_dns_server,
-                         u16 upstream_dns_port,
-                         bool routes_only) {
+[[nodiscard]] bool load_native_program(const char* source,
+                                       NativeProgram& out,
+                                       char* error,
+                                       u32 error_size,
+                                       u8 opt,
+                                       bool request_ebpf_plan,
+                                       u32 upstream_dns_server,
+                                       u16 upstream_dns_port,
+                                       bool routes_only) {
     if (!error || !error_size) return false;
     error[0] = '\0';
     auto fail = [&](const char* message) {
