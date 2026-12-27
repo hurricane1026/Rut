@@ -4326,8 +4326,8 @@ TEST(response_read_timeout, route_preflight_marker_fails_closed_for_every_nonzer
     CHECK_EQ(duration.routes[1].preflight_forward_policy_bundle_id, 0u);
 
     const u32 stable_route_count = duration.route_count;
-    std::vector<u8> stable_config(sizeof(RouteConfig));
-    __builtin_memcpy(stable_config.data(), &duration, sizeof(RouteConfig));
+    std::vector<u8> stable_config(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(stable_config.data(), &duration.metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(duration.add_jit_handler("/none-with-id",
                                          kRouteMethodGet,
                                          &response_read_timeout_preflight_handler,
@@ -4359,7 +4359,9 @@ TEST(response_read_timeout, route_preflight_marker_fails_closed_for_every_nonzer
                                          ForwardPreflightMode::EagerDirect,
                                          99));
     CHECK_EQ(duration.route_count, stable_route_count);
-    CHECK_EQ(__builtin_memcmp(stable_config.data(), &duration, sizeof(RouteConfig)), 0);
+    CHECK_EQ(
+        __builtin_memcmp(stable_config.data(), &duration.metadata(), sizeof(RouteConfigMetadata)),
+        0);
 
     RouteEntry route{};
     CHECK_FALSE(route_requires_response_read_timeout_preflight_close(&route, &duration));

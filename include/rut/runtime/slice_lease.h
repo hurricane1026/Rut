@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/placement_new.h"
 #include "rut/common/linear_type.h"
 #include "rut/common/trap.h"
 #include "rut/common/types.h"
@@ -178,6 +179,14 @@ struct RUT_SLOT SliceSlot {
             if (ptr_ || !raw.data_ptr || raw.byte_cap < range_constant<sizeof(T)>().value())
                 RUT_TRAP("invalid slice link");
             ptr_ = reinterpret_cast<T*>(raw.data_ptr);
+        }
+
+        [[nodiscard]] T* emplace_into_empty(RUT_CONSUME_PARAM SliceLease&& lease) {
+            const auto raw = lease.detach_raw();
+            if (ptr_ || !raw.data_ptr || raw.byte_cap < range_constant<sizeof(T)>().value())
+                RUT_TRAP("invalid slice link");
+            ptr_ = ::new (raw.data_ptr) T{};
+            return ptr_;
         }
         [[nodiscard]] SliceLease take(const SlicePool& pool);
     };

@@ -110,55 +110,84 @@ constexpr T* launder(T* p) noexcept {
 
 template <typename T, typename E>
 struct Storage {
-    alignas(MaxAlign<T, E>::value) char buf[MaxSize<T, E>::value];
-    bool has_val;
+    union {
+        char dummy_;
+        T val_;
+        E err_;
+    };
+    bool has_val = false;
+
+    constexpr Storage() noexcept : dummy_(0) {}
+    constexpr ~Storage() noexcept {}
 
     // Construct value
-    template <typename... Args>
-    constexpr void construct_val(Args&&... args) {
-        ::new (static_cast<void*>(buf)) T(static_cast<Args&&>(args)...);
+    constexpr void construct_val() {
+        ::new (__builtin_addressof(val_)) T();
+        has_val = true;
+    }
+    constexpr void construct_val(const T& v) {
+        ::new (__builtin_addressof(val_)) T(v);
+        has_val = true;
+    }
+    constexpr void construct_val(T&& v) {
+        using MoveRef = T&&;
+        ::new (__builtin_addressof(val_)) T(MoveRef(v));
         has_val = true;
     }
 
     // Construct error
-    template <typename... Args>
-    constexpr void construct_err(Args&&... args) {
-        ::new (static_cast<void*>(buf)) E(static_cast<Args&&>(args)...);
+    constexpr void construct_err(const E& e) {
+        ::new (__builtin_addressof(err_)) E(e);
+        has_val = false;
+    }
+    constexpr void construct_err(E&& e) {
+        using MoveRef = E&&;
+        ::new (__builtin_addressof(err_)) E(MoveRef(e));
         has_val = false;
     }
 
-    constexpr T& val() { return *launder(reinterpret_cast<T*>(buf)); }
-    constexpr const T& val() const { return *launder(reinterpret_cast<const T*>(buf)); }
-    constexpr E& err() { return *launder(reinterpret_cast<E*>(buf)); }
-    constexpr const E& err() const { return *launder(reinterpret_cast<const E*>(buf)); }
+    [[nodiscard]] constexpr T& val() { return val_; }
+    [[nodiscard]] constexpr const T& val() const { return val_; }
+    [[nodiscard]] constexpr E& err() { return err_; }
+    [[nodiscard]] constexpr const E& err() const { return err_; }
 
     constexpr void destroy() {
         if (has_val)
-            val().~T();
+            val_.~T();
         else
-            err().~E();
+            err_.~E();
     }
 };
 
 // Void specialization — no value storage, only error
 template <typename E>
 struct Storage<void, E> {
-    alignas(alignof(E)) char buf[sizeof(E)];
-    bool has_val;
+    union {
+        char dummy_;
+        E err_;
+    };
+    bool has_val = false;
+
+    constexpr Storage() noexcept : dummy_(0) {}
+    constexpr ~Storage() noexcept {}
 
     constexpr void construct_val() { has_val = true; }
 
-    template <typename... Args>
-    constexpr void construct_err(Args&&... args) {
-        ::new (static_cast<void*>(buf)) E(static_cast<Args&&>(args)...);
+    constexpr void construct_err(const E& e) {
+        ::new (__builtin_addressof(err_)) E(e);
+        has_val = false;
+    }
+    constexpr void construct_err(E&& e) {
+        using MoveRef = E&&;
+        ::new (__builtin_addressof(err_)) E(MoveRef(e));
         has_val = false;
     }
 
-    constexpr E& err() { return *launder(reinterpret_cast<E*>(buf)); }
-    constexpr const E& err() const { return *launder(reinterpret_cast<const E*>(buf)); }
+    [[nodiscard]] constexpr E& err() { return err_; }
+    [[nodiscard]] constexpr const E& err() const { return err_; }
 
     constexpr void destroy() {
-        if (!has_val) err().~E();
+        if (!has_val) err_.~E();
     }
 };
 

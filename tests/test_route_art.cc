@@ -702,14 +702,16 @@ TEST(route_config, unmatched_owned_table_exact_pool_dedup_and_atomic_rejection) 
     CHECK_FALSE(overflow->has_unmatched_metadata());
     auto unrelated = rut::make_mapped<RouteConfig>();
     REQUIRE(unrelated->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> unrelated_before(sizeof(RouteConfig));
-    __builtin_memcpy(unrelated_before.data(), unrelated.get(), sizeof(RouteConfig));
+    std::vector<u8> unrelated_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(unrelated_before.data(), &unrelated->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(unrelated->install_unmatched_policy_table(exact, 2, ids));
-    CHECK_EQ(__builtin_memcmp(unrelated_before.data(), unrelated.get(), sizeof(RouteConfig)), 0);
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), cfg.get(), sizeof(RouteConfig));
+    CHECK_EQ(__builtin_memcmp(
+                 unrelated_before.data(), &unrelated->metadata(), sizeof(RouteConfigMetadata)),
+             0);
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &cfg->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(cfg->install_unmatched_policy_table(exact, 2, ids));
-    CHECK_EQ(__builtin_memcmp(before.data(), cfg.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &cfg->metadata(), sizeof(RouteConfigMetadata)), 0);
 
     StrictLocalResponsePolicySpec duplicate[2] = {
         local_policy({"Bad", 3}, {"text/plain", 10}, {"rut", 3}, {"x", 1}),
@@ -814,10 +816,11 @@ TEST(route_config, unmatched_copy_rebases_integer_addresses_without_pointer_subt
     REQUIRE(one_past.try_set_len(1));
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(rejected->copy_unmatched_policy_table_from_owned(*source));
-    CHECK_EQ(__builtin_memcmp(before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 }
 
 TEST(route_config, unmatched_complete_install_rejects_partial_destination_and_bad_head_mapping) {
@@ -829,10 +832,10 @@ TEST(route_config, unmatched_complete_install_rejects_partial_destination_and_ba
     auto rejects_unchanged = [&](auto prepopulate) {
         auto cfg = rut::make_mapped<RouteConfig>();
         prepopulate(*cfg);
-        std::vector<u8> before(sizeof(RouteConfig));
-        __builtin_memcpy(before.data(), cfg.get(), sizeof(RouteConfig));
+        std::vector<u8> before(sizeof(RouteConfigMetadata));
+        __builtin_memcpy(before.data(), &cfg->metadata(), sizeof(RouteConfigMetadata));
         CHECK_FALSE(cfg->install_unmatched_policy_table(&reject, 1, options));
-        CHECK_EQ(__builtin_memcmp(before.data(), cfg.get(), sizeof(RouteConfig)), 0);
+        CHECK_EQ(__builtin_memcmp(before.data(), &cfg->metadata(), sizeof(RouteConfigMetadata)), 0);
     };
     rejects_unchanged([](RouteConfig& c) { c.strict_local_response_policy_count = 1; });
     rejects_unchanged([](RouteConfig& c) { c.strict_local_response_bytes_used = 1; });
@@ -912,11 +915,13 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
 
     auto partial_destination = rut::make_mapped<RouteConfig>();
     partial_destination->exact_strict_local_response_bindings[15].reserved1 = 1;
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), partial_destination.get(), sizeof(RouteConfig));
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &partial_destination->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(
         partial_destination->install_strict_local_response_table(policies, 3, unmatched, exact, 2));
-    CHECK_EQ(__builtin_memcmp(before.data(), partial_destination.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 before.data(), &partial_destination->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     ExactStrictLocalResponseBinding invalid_source[kMaxExactStrictLocalResponseBindings]{};
     __builtin_memcpy(invalid_source, exact, sizeof(invalid_source));
@@ -926,11 +931,13 @@ TEST(route_config, exact_strict_table_dedups_remaps_owns_copies_and_rolls_back_a
         invalid_source[1].path, invalid_source[0].path, sizeof(invalid_source[1].path));
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> rejected_before(sizeof(RouteConfig));
-    __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> rejected_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(
         rejected->install_strict_local_response_table(policies, 3, unmatched, invalid_source, 2));
-    CHECK_EQ(__builtin_memcmp(rejected_before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     ExactStrictLocalResponseBinding reused_source_id[kMaxExactStrictLocalResponseBindings]{};
     __builtin_memcpy(reused_source_id, exact, sizeof(reused_source_id));
@@ -1175,15 +1182,17 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
 
     auto overflow = rut::make_mapped<RouteConfig>();
     REQUIRE(overflow->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> overflow_before(sizeof(RouteConfig));
-    __builtin_memcpy(overflow_before.data(), overflow.get(), sizeof(RouteConfig));
+    std::vector<u8> overflow_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(overflow_before.data(), &overflow->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(
         overflow->install_strict_local_response_table(policies,
                                                       kMaxStrictLocalResponsePolicies,
                                                       unmatched,
                                                       bindings,
                                                       kMaxExactStrictLocalResponseBindings + 1));
-    CHECK_EQ(__builtin_memcmp(overflow_before.data(), overflow.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 overflow_before.data(), &overflow->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     StrictLocalResponsePolicySpec duplicate_policies[2] = {shared, shared};
     ExactStrictLocalResponseBinding duplicate[kMaxExactStrictLocalResponseBindings]{};
@@ -1193,11 +1202,13 @@ TEST(route_config, exact_strict_mixed_view_capacity_and_normalized_duplicates_ar
         exact_local_binding("/duplicate", kRouteMethodGet, 2, ExactPathView::SlashNormalized);
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept-duplicate", kRouteMethodGet, 208));
-    std::vector<u8> rejected_before(sizeof(RouteConfig));
-    __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> rejected_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(rejected->install_strict_local_response_table(
         duplicate_policies, 2, unmatched, duplicate, 2));
-    CHECK_EQ(__builtin_memcmp(rejected_before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 }
 
 TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_combined) {
@@ -1306,12 +1317,14 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
 
     auto dedup_rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(dedup_rejected->add_static("/kept-dedup", kRouteMethodGet, 208));
-    std::vector<u8> dedup_before(sizeof(RouteConfig));
-    __builtin_memcpy(dedup_before.data(), dedup_rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> dedup_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(dedup_before.data(), &dedup_rejected->metadata(), sizeof(RouteConfigMetadata));
     dedup_pre_route[kRouteMethodAny] = 1;
     CHECK_FALSE(dedup_rejected->install_strict_local_response_table_with_pre_route(
         equal_policies, 3, dedup_pre_route, dedup_unmatched, dedup_exact, 1));
-    CHECK_EQ(__builtin_memcmp(dedup_before.data(), dedup_rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 dedup_before.data(), &dedup_rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
     for (const auto i : ::safecpp::checked_index_range<3>::constant<3>())
         dedup_body[i.index()].assign("source-mutated");
     CHECK(deduplicated->strict_local_response_policies[0].body.eq({"same-owned", 10}));
@@ -1327,12 +1340,13 @@ TEST(route_config, pre_route_strict_table_is_concrete_owned_transactional_and_co
 
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 209));
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     pre_route[kRouteMethodAny] = 1;
     CHECK_FALSE(rejected->install_strict_local_response_table_with_pre_route(
         policies, 4, pre_route, unmatched, exact, 1));
-    CHECK_EQ(__builtin_memcmp(before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 }
 
 TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_deduplicates) {
@@ -1434,8 +1448,8 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
 
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     auto forged = policies[0];
     forged.reason = {"No Content", 10};
     forged.server = {"nginx/1.29.7", 12};
@@ -1446,7 +1460,8 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     ExactStrictLocalResponseBinding neutral[kMaxExactStrictLocalResponseBindings]{};
     CHECK_FALSE(rejected->install_strict_local_response_table_with_pre_route(
         &forged, 1, empty_pre_route, forged_unmatched, neutral, 0));
-    CHECK_EQ(__builtin_memcmp(before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     forged = policies[0];
     forged.reason = {"No Content", 10};
@@ -1454,7 +1469,8 @@ TEST(route_config, no_content204_owned_install_normalizes_empty_views_and_dedupl
     forged.header_order = StrictLocalResponseHeaderOrder::DateServerLength;
     CHECK_FALSE(rejected->install_strict_local_response_table_with_pre_route(
         &forged, 1, empty_pre_route, forged_unmatched, neutral, 0));
-    CHECK_EQ(__builtin_memcmp(before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 }
 
 int main(int argc, char** argv) {

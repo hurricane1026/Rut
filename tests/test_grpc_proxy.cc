@@ -2342,8 +2342,8 @@ struct GrpcDriveFixture {
     void allocate_session(GrpcExchange& x) {
         SliceLease storage = pool.alloc_lease();
         if (!storage) RUT_TRAP("test session allocation failed");
-        ::new (storage.data()) WsH2Session{};
-        x.ws_storage.store_into_empty(storage.transfer());
+        if (!x.ws_storage.emplace_into_empty(storage.transfer()))
+            RUT_TRAP("test session emplace failed");
     }
 
     RateLimiter rate_limiter{};

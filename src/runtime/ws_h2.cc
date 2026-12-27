@@ -78,7 +78,7 @@ bool fill_closes(WsH2Session& session) {
     static_assert(sizeof(WsH2Session) <= SlicePool::kSliceSize);
     SliceLease storage = pool.alloc_lease();
     if (!storage) return false;
-    auto* session = ::new (storage.data()) WsH2Session{};
+    auto* session = exchange.ws_storage.emplace_into_empty(storage.transfer());
     auto& c = session->callback;
     c.reset();
     c.peer_addr = down.peer_addr;
@@ -99,14 +99,12 @@ bool fill_closes(WsH2Session& session) {
     c.ws_close_code = route.ws_close_code;
     c.ws_close_reason = route.ws_close_reason;
     c.ws_forward_text = route.ws_forward_text;
-    exchange.ws_storage.store_into_empty(storage.transfer());
     return true;
 }
 
 void ws_h2_destroy(SlicePool& pool, GrpcExchange& exchange) {
-    SliceLease storage = exchange.ws_storage.take();
-    if (!storage) return;
-    auto* session = storage.as<WsH2Session>();
+    auto* session = exchange.ws();
+    if (!session) return;
     auto& c = session->callback;
     if (c.ws_session_started && !c.ws_session_close_notified) {
         c.ws_session_close_notified = true;
@@ -120,7 +118,8 @@ void ws_h2_destroy(SlicePool& pool, GrpcExchange& exchange) {
     c.ws_u2c_out.release(pool);
     c.response_header_slice.release(pool);
     session->~WsH2Session();
-    storage.release(pool);
+    SliceLease storage = exchange.ws_storage.take(pool);
+    if (storage) storage.release(pool);
 }
 
 bool ws_h2_prepare_request(WsH2Session& session, const ParsedRequest& request, ParsedRequest* out) {
