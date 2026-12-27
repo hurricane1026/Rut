@@ -43712,7 +43712,9 @@ TEST(state_invariant, jit_event_helpers_map_runtime_events) {
                                       IoEventType::RelayWrite,
                                       IoEventType::Timeout,
                                       IoEventType::HandlerTimer,
-                                      IoEventType::ResponseReadTimer};
+                                      IoEventType::ResponseReadTimer,
+                                      IoEventType::L4Ready,
+                                      IoEventType::L4Cancel};
     static_assert(sizeof(kTypes) / sizeof(kTypes[0]) == std::to_underlying(IoEventType::Count));
     for (const IoEventType type : kTypes) {
         CHECK_EQ(yield_kind_matches_event(jit::YieldKind::Any, type),
