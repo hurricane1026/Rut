@@ -49,7 +49,8 @@ class SuccessCache:
         # Re-resolve includes on every run, including newly shadowed headers.
         # Opaque compiler inputs cannot be fingerprinted by rewriting includes.
         if any(f.startswith(('@', '-include-pch', '-imacros', '-fmodule', '-ivfsoverlay', '-Xclang',
-                             '-fplugin', '-Wp,', '-M', '-P', '-o')) for f in flags):
+                             '-fplugin', '-Wp,', '-M', '-P', '-o')) or
+               re.search(r'__(TIME|DATE|TIMESTAMP)__', f) for f in flags):
             return None, None
         scan = subprocess.run([command[0], *flags, '-E', '-frewrite-includes'],
                               cwd=cwd, capture_output=True)
