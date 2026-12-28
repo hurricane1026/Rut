@@ -835,6 +835,7 @@ void NativeProgram::destroy() {
             return fail("cannot rebuild native route index");
         c.route_count = (i + range_constant<1>()).to<decltype(c.route_count)>();
     }
+    if (!c.jwe_metadata_valid()) return fail("invalid native JWE metadata");
     if (!c.strict_local_response_table_is_valid()) return fail("invalid native response metadata");
     if (h.ebpf_plan_size) {
         memcpy(&out.ebpf_plan, ebpf_data, sizeof(out.ebpf_plan));
@@ -896,7 +897,7 @@ void NativeProgram::destroy() {
             return fail("invalid routes-only native counts");
         for (const auto i : routes) {
             const auto& route = i.at(c.routes);
-            if (route.action != RouteAction::JitHandler || !route.fn ||
+            if (route.action != RouteAction::JitHandler || !route.fn || route.needs_jwe ||
                 route.needs_password_gateway || route.needs_req_body ||
                 route.h2_buffer_forward_body || route.rate_limit.count || route.throttle_down_bps ||
                 route.request_body_limit || route.http_cache_ttl || route.compress.enabled() ||
