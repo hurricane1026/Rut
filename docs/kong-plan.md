@@ -101,7 +101,7 @@ guards/loop control、#1392 FNV builtins 也已合并。它们不等于 M1 或�
 | **S3.2** | 🟡 已有 H1 TLS/Host scopes/权重/一致性哈希/主动探活/DNS刷新 | **传输/TLS/上游可编程缺口补齐**：在已有 HTTP/1 上游 TLS 与 Host 路由上补连接复用、下游 SNI 多证书 + mTLS SAN/Issuer 映射、`forward(up, backend: idx)`、IPv6 DNS 与重试预算 | S2.1, S3.1 | 双后端熔断/重试风暴测试、mTLS 过期/吊销/SAN 授权端到端测试；纯 `.rut` 交付灰度/ACME 轮换 |
 | **S3.3** | 📋 待排期 | **企业登录/目录协议 + 可观测性**：在已有 introspection/upstream OAuth/session profiles 上补 OIDC discovery/refresh、token cache、SAML/CAS、直连 LDAP；底座补 `log.emit` + 预声明 `metric.*` 与异步导出 | S3.1, S3.2 | 完整协议 fixture + XXE/重放负面用例；慢收集端不耗尽内存且丢弃计数准确 |
 | **S4.1** | 🟡 已有原生 gRPC + WS 分片检查/消息级转发 | **流式分块钩子 + 协议/AI `.rut` 模块**：SSE/大 Body 分块回调 + WS 主动注帧与大消息增量校验；纯 `.rut` 交付 Protobuf/gRPC-Gateway/gRPC-Web、GraphQL 成本限流/缓存/DeGraphQL、AI Proxy/Token 流式结算/Prompt Guard/RAG/MCP Proxy/A2A | S2.3, S3.1 | 真实客户端/服务端互通、流式取消结算、畸形帧模糊测试通过 |
-| **S4.2** | 📋 待排期 | **L4 Stream + 消息/发现/Serverless + 纯 Rut 控制面**：TCP/UDP Stream 入口（含 SNI 透传）；纯 `.rut` 交付 MQTT/Kafka/Dubbo/Consul/Nacos/K8s/Serverless；底座暴露 RCU 热发布与运行时密钥/证书重载，纯 `.rut` 实现 Admin API、Hybrid 推送、Vault 同步、K8s 控制器与 SSR Portal（HTTP/3 单列独立评估） | S3.2, S3.3 | 协议互通 + 模糊测试、热更新回滚/断连重连/权限审计测试通过 |
+| **S4.2** | 📋 待排期 | **L4 Stream + 消息/发现/Serverless + 纯 Rut 控制面**：TCP/UDP Stream 入口（含 SNI 透传）；纯 `.rut` 交付 MQTT/Kafka/Dubbo/Consul/Nacos/K8s/Serverless（Dubbo 固定 Echo 示例已通过 32 次经 Rut 到 Apache Dubbo Go 3.3.2 的端到端请求，尚非通用调用）；底座暴露 RCU 热发布与运行时密钥/证书重载，纯 `.rut` 实现 Admin API、Hybrid 推送、Vault 同步、K8s 控制器与 SSR Portal（HTTP/3 单列独立评估） | S3.2, S3.3 | 协议互通 + 模糊测试、热更新回滚/断连重连/权限审计测试通过 |
 
 ## 6. 统一合入门槛（Release Gate）
 

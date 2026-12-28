@@ -1,0 +1,18 @@
+import "clients/dubbo-echo.rut"
+
+func dubboConfiguration() -> bool {
+    guard let endpoint = json.parse(env("DUBBO_ENDPOINT")) else { false }
+    json.get(endpoint, "/poolIdleMs") == nil
+}
+
+route POST "/dubbo/echo" {
+    let value = req.bodyBytes
+    guard value.count >= 1 && value.count <= 31 && req.body.matches(re"^[A-Za-z0-9._-]+$") else { return 400 }
+    guard dubboConfiguration() else { return 502 }
+    guard let request = dubboRequest(value) else { return 502 }
+    let opening = tcp(env("DUBBO_ENDPOINT"), 1000)
+    guard let connection = opening else { return 502 }
+    let pending = dubboExchange(connection, request, value)
+    guard let result = pending else { return 502 }
+    return response(200, body: result)
+}
