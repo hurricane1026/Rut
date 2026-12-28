@@ -597,7 +597,8 @@ struct Shard {
                cfg->first_out_of_range_timer_shard(checked_shard_count.to<NativeShardCount>()) <
                    0 &&
                cfg->rate_limit_ids_valid() && cfg->forward_policy_tables_valid() &&
-               cfg->password_gateway_metadata_valid() && !cfg->requires_password_gateway();
+               cfg->password_gateway_metadata_valid() && !cfg->requires_password_gateway() &&
+               cfg->jwe_metadata_valid() && !cfg->requires_jwe();
     }
 
     [[nodiscard]] bool queue_tracked_config(const RouteConfig* cfg, i64 shard_count, u64 ticket) {

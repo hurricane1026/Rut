@@ -40,7 +40,7 @@ TEST(jwe_helper, optional_bytes_and_native_registration) {
     CHECK(conn.json_arena.current == nullptr);
     char key[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        key[i.index()] = static_cast<char>(i.value());
+        key[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     {
@@ -55,7 +55,8 @@ TEST(jwe_helper, optional_bytes_and_native_registration) {
         CHECK(conn.json_arena.current == nullptr);
         rut_helper_jwe_decrypt_dir_a256gcm(&conn, kCompact, sizeof(kCompact) - 1, &has, &ptr, &len);
         REQUIRE_EQ(has, 1);
-        REQUIRE_EQ(len, sizeof(kPlain) - 1);
+        constexpr i64 kPlainLen = sizeof(kPlain) - 1;
+        REQUIRE_EQ(len, kPlainLen);
         CHECK_EQ(memcmp(ptr, kPlain, sizeof(kPlain) - 1), 0);
         CHECK(conn.json_arena.current != nullptr);
         CHECK(conn.json_arena.backend.sensitive);

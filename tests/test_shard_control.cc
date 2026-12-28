@@ -171,10 +171,13 @@ TEST(shard_control, jwe_metadata_and_publication) {
     Shard<ProbeLoop> shard;
     shard.loop = &probe;
     REQUIRE(shard.reload_config_unchecked(&good));
+    CHECK(Shard<ProbeLoop>::candidate_valid(&good, 1));
     needs.routes[0].needs_jwe = 2;
+    CHECK_FALSE(Shard<ProbeLoop>::candidate_valid(&needs, 1));
     CHECK_FALSE(shard.reload_config_unchecked(&needs));
     CHECK(shard.active_config.config_ptr() == &good);
     needs.routes[0].needs_jwe = 1;
+    CHECK_FALSE(Shard<ProbeLoop>::candidate_valid(&needs, 1));
     CHECK_FALSE(shard.reload_config_unchecked(&needs));
     CHECK(shard.active_config.config_ptr() == &good);
     shard.route_config = PinnedConfigSlot::borrowed(&needs);
@@ -206,7 +209,8 @@ TEST(shard_control, jwe_gate_allows_queue_and_join_discards_pending) {
     const int fd = mkstemp(path);
     REQUIRE(fd >= 0);
     const char raw[32]{};
-    const bool wrote = write(fd, raw, sizeof(raw)) == sizeof(raw);
+    constexpr ssize_t kRawLen = sizeof(raw);
+    const bool wrote = write(fd, raw, sizeof(raw)) == kRawLen;
     close(fd);
     JweStartupKey key;
     const bool loaded = wrote && key.load(path);
@@ -253,7 +257,8 @@ TEST(shard_control, jwe_aborted_gate_rejects_queue) {
     const int fd = mkstemp(path);
     REQUIRE(fd >= 0);
     const char raw[32]{};
-    const bool wrote = write(fd, raw, sizeof(raw)) == sizeof(raw);
+    constexpr ssize_t kRawLen = sizeof(raw);
+    const bool wrote = write(fd, raw, sizeof(raw)) == kRawLen;
     close(fd);
     JweStartupKey key;
     const bool loaded = wrote && key.load(path);

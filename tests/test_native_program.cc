@@ -61,7 +61,7 @@
 
 using namespace rut;
 TEST(native_program, jwe_layout_uses_version_48) {
-    CHECK_EQ(native::kVersion, 48);
+    CHECK_EQ(native::kVersion, 48u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);

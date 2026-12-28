@@ -897,7 +897,7 @@ void NativeProgram::destroy() {
             return fail("invalid routes-only native counts");
         for (const auto i : routes) {
             const auto& route = i.at(c.routes);
-            if (route.action != RouteAction::JitHandler || !route.fn ||
+            if (route.action != RouteAction::JitHandler || !route.fn || route.needs_jwe ||
                 route.needs_password_gateway || route.needs_req_body ||
                 route.h2_buffer_forward_body || route.rate_limit.count || route.throttle_down_bps ||
                 route.request_body_limit || route.http_cache_ttl || route.compress.enabled() ||

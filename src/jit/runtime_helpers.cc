@@ -3435,7 +3435,7 @@ extern "C" void rut_helper_jwe_decrypt_dir_a256gcm(
     if (!has_value || !out_ptr || !out_len) return;
     range_int<0, 5601> size;
     if (!conn || !compact || !size.try_set(len)) return;
-    auto& storage = static_cast<ConnectionBase*>(conn)->json_arena;
+    auto& storage = reinterpret_cast<ConnectionBase*>(conn)->json_arena;
     if (!storage.backend.pool) return;
     Str result{};
     if (!open_shard_jwe({compact, size.value()}, storage, &result)) return;
