@@ -25,7 +25,7 @@ void h1_tls_sent(void*, Connection&, IoEvent);
 // The idle slot owns a connection handle, never a detached fd or borrowed view.
 // A clean socket probe is deliberately repeated when the handle is borrowed.
 template <typename Loop>
-bool h1_tls_idle_child_clean(Loop* loop, Connection& child, ConnHandle handle) {
+[[nodiscard]] bool h1_tls_idle_child_clean(Loop* loop, Connection& child, ConnHandle handle) {
     auto* state = h1_tls_transport_state(child);
     if (!state || state->transport_handle != handle ||
         h1_tls_conn_handle_of(loop, child) != handle || !state->ready || state->eof ||
@@ -79,7 +79,7 @@ bool h1_tls_idle_child_clean(Loop* loop, Connection& child, ConnHandle handle) {
 }
 
 template <typename Loop>
-bool h1_tls_reuse_request_allowed(Loop* loop, const Connection& owner) {
+[[nodiscard]] bool h1_tls_reuse_request_allowed(Loop* loop, const Connection& owner) {
     if constexpr (!requires {
                       loop->h1_tls_reuse_enabled;
                       loop->upstream;
@@ -117,7 +117,7 @@ bool h1_tls_reuse_request_allowed(Loop* loop, const Connection& owner) {
 }
 
 template <typename Loop>
-bool h1_tls_park(Loop* loop, Connection& owner, bool exact_buffer) {
+[[nodiscard]] bool h1_tls_park(Loop* loop, Connection& owner, bool exact_buffer) {
     if constexpr (!requires {
                       loop->h1_tls_idle;
                       loop->free_conn_slots();
@@ -160,7 +160,7 @@ bool h1_tls_park(Loop* loop, Connection& owner, bool exact_buffer) {
 }
 
 template <typename Loop>
-bool h1_tls_take(Loop* loop, Connection& owner) {
+[[nodiscard]] bool h1_tls_take(Loop* loop, Connection& owner) {
     if constexpr (!requires { loop->h1_tls_idle; })
         return false;
     else {

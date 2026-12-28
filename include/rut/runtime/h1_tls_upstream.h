@@ -35,7 +35,7 @@ struct H1TlsUpstream {
 }
 
 template <typename Loop>
-bool h1_tls_idle_child_clean(Loop*, Connection&, ConnHandle);
+[[nodiscard]] bool h1_tls_idle_child_clean(Loop*, Connection&, ConnHandle);
 
 template <typename Loop>
 [[nodiscard]] inline Connection* h1_tls_resolve_conn(Loop* loop, ConnHandle handle) {
