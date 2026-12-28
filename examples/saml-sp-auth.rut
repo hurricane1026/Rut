@@ -1,0 +1,20 @@
+// Accept identity only from the dedicated, mutually authenticated SP proxy.
+import "middleware/auth.rut"
+
+func trustedHeaders() -> bool {
+    req.bodyBytes.count == 0 && req.headerCount("Cookie") == 0 && req.headerCount("Authorization") == 0 && req.headerCount("SAMLResponse") == 0 && req.headerCount("RelayState") == 0 && req.uniqueHeader("X-Rut-SP-App").or("") == env("SAML_SP_APPLICATION") && req.uniqueHeader("X-Rut-SP-IdP").or("") == env("SAML_IDP_ENTITY_ID")
+}
+
+route GET "/saml/me" {
+    let identity = auth.pinnedMtlsIdentity(env("SAML_SP_PIN"), "saml-sp", "saml-agent")
+    guard identity.consumerId == "saml-sp" && identity.credentialId == "saml-agent" else { return 403 }
+    guard req.method == GET && req.isTls && req.path == "/saml/me" else { return 404 }
+    guard env("SAML_SP_APPLICATION").matches(re"^[A-Za-z0-9._-]{1,128}$") && env("SAML_IDP_ENTITY_ID").matches(re"^[!-~]{1,512}$") else { return 503 }
+    guard trustedHeaders() else { return 400 }
+    let subject = req.uniqueHeader("X-Rut-SP-Subject").or("")
+    guard subject.matches(re"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$") && subject != "unset" else { return 400 }
+    return response(200, body: subject, headers: {"Content-Type": "text/plain", "Cache-Control": "no-store"})
+}
+
+route POST "/saml/me" { return 404 }
+route "/" { return 404 }
