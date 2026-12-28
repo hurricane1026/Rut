@@ -829,7 +829,7 @@ template <typename EventLoopType>
                                                  u32 upstream_pool_capacity,
                                                  i64 http_cache_capacity,
                                                  i32 upstream_max_requests,
-                                                 bool h1_tls_reuse,
+                                                 [[maybe_unused]] bool h1_tls_reuse,
                                                  TlsServerContext* tls_server,
                                                  const char* tls_identity_path,
                                                  const char* grpc_web_path,
@@ -957,8 +957,6 @@ template <typename EventLoopType>
             shard.loop->allow_limited_chunked_requests = allow_limited_chunked_requests;
 #ifdef __linux__
             shard.loop->h1_tls_reuse_enabled = h1_tls_reuse;
-#else
-            (void)h1_tls_reuse;
 #endif
         }
         if (!rc) {

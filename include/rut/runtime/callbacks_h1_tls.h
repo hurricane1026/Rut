@@ -47,9 +47,14 @@ template <typename Loop>
     if (!ssl || SSL_pending(ssl) || SSL_has_pending(ssl) || SSL_get_shutdown(ssl) ||
         BIO_ctrl_pending(SSL_get_rbio(ssl)) || BIO_ctrl_pending(SSL_get_wbio(ssl)))
         return false;
-    if constexpr (requires {
-                      loop->backend.send_state[child.id];
-                      loop->backend.quiesce_recv(child.id, false, 0);
+    if constexpr (requires(decltype(child.id)* interest_slot) {
+                      loop->backend.send_state[child.id].remaining;
+                      !loop->backend.quiesce_recv(child.id, false, 0);
+                      !loop->backend.fd_interest_slot(child.id, IoEventType::Recv, interest_slot);
+                      loop->backend.fd_interest[*interest_slot].events;
+                      decltype(loop->backend)::kPendingCap;
+                      loop->backend.pending_count;
+                      loop->backend.pending_completions;
                   }) {
         if (loop->backend.send_state[child.id].remaining != 0 ||
             !loop->backend.quiesce_recv(child.id, false, 0))
