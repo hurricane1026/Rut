@@ -2,7 +2,6 @@
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/json.h"
-#include "safecpp/checked_index_range.h"
 namespace rut::base64url_internal {
 constexpr i64 kBase64InputLimit = 3LL * json::kMaxBytes;
 [[nodiscard]] inline bool decode(Str in, char* out, i64 capacity, i64* result_length) {
