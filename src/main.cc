@@ -829,6 +829,7 @@ template <typename EventLoopType>
                                                  u32 upstream_pool_capacity,
                                                  i64 http_cache_capacity,
                                                  i32 upstream_max_requests,
+                                                 [[maybe_unused]] bool h1_tls_reuse,
                                                  TlsServerContext* tls_server,
                                                  const char* tls_identity_path,
                                                  const char* grpc_web_path,
@@ -954,6 +955,9 @@ template <typename EventLoopType>
             shard.upstream->idle_timeout_sec = upstream_idle_timeout;
             shard.upstream->max_requests = upstream_max_requests;
             shard.loop->allow_limited_chunked_requests = allow_limited_chunked_requests;
+#ifdef __linux__
+            shard.loop->h1_tls_reuse_enabled = h1_tls_reuse;
+#endif
         }
         if (!rc) {
             write_str("Failed to init shard ");
@@ -1743,6 +1747,7 @@ int main(int argc, char** argv) {
     i32 upstream_max_requests = 0;
     bool upstream_max_requests_specified = false;
     const char* jwe_key_path = nullptr;
+    bool h1_tls_reuse = false;
     const char* jwt_signing_key_file = nullptr;
     const char* jwt_signing_key_id = nullptr;
     const char* tls_identity_file = nullptr;
@@ -1819,6 +1824,18 @@ int main(int argc, char** argv) {
             }
             i = next;
             alternate_path = argv[i.index()];
+            continue;
+        }
+        if (str_eq(argv[i.index()], "--h1-tls-reuse")) {
+#ifndef __linux__
+            write_str("--h1-tls-reuse is only supported on Linux\n");
+            return 1;
+#endif
+            if (h1_tls_reuse) {
+                write_str("--h1-tls-reuse may only be specified once\n");
+                return 1;
+            }
+            h1_tls_reuse = true;
             continue;
         }
         if (str_eq(argv[i.index()], "--upstream-keepalive-max-requests")) {
@@ -2767,6 +2784,7 @@ int main(int argc, char** argv) {
                                           upstream_pool_capacity,
                                           http_cache_capacity,
                                           upstream_max_requests,
+                                          h1_tls_reuse,
                                           tls_server.get(),
                                           tls_identity_file,
                                           grpc_web_path,
@@ -2807,6 +2825,7 @@ int main(int argc, char** argv) {
             upstream_pool_capacity,
             http_cache_capacity,
             upstream_max_requests,
+            h1_tls_reuse,
             tls_server.get(),
             tls_identity_file,
             grpc_web_path,
@@ -2839,6 +2858,7 @@ int main(int argc, char** argv) {
                                                  upstream_pool_capacity,
                                                  http_cache_capacity,
                                                  upstream_max_requests,
+                                                 h1_tls_reuse,
                                                  tls_server.get(),
                                                  tls_identity_file,
                                                  grpc_web_path,
@@ -2871,6 +2891,7 @@ int main(int argc, char** argv) {
                                              upstream_pool_capacity,
                                              http_cache_capacity,
                                              upstream_max_requests,
+                                             h1_tls_reuse,
                                              tls_server.get(),
                                              tls_identity_file,
                                              grpc_web_path,
