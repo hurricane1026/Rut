@@ -32,7 +32,7 @@ struct Worker {
     bool entered = false;
 };
 void* run_worker(void* opaque) {
-    auto& worker = *static_cast<Worker*>(opaque);
+    auto& worker = *reinterpret_cast<Worker*>(opaque);
     JweThreadBinding existing;
     const char raw[32] = {};
     if (worker.prebind && !existing.bind({raw, 32})) {

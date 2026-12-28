@@ -16,7 +16,7 @@ class JweStartupKey {
 public:
     JweStartupKey() = default;
     JweStartupKey(const JweStartupKey&) = delete;
-    JweStartupKey& operator=(const JweStartupKey&) = delete;
+    [[nodiscard]] JweStartupKey& operator=(const JweStartupKey&) = delete;
     ~JweStartupKey();
     [[nodiscard]] bool load(const char* path);
     [[nodiscard]] bool configured() const { return configured_; }
@@ -33,7 +33,7 @@ class JweStartupGate {
 public:
     JweStartupGate(JweStartupKey& key, i64 shard_count);
     JweStartupGate(const JweStartupGate&) = delete;
-    JweStartupGate& operator=(const JweStartupGate&) = delete;
+    [[nodiscard]] JweStartupGate& operator=(const JweStartupGate&) = delete;
     ~JweStartupGate();
     [[nodiscard]] bool finish();
     void abort();

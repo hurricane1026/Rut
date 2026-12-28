@@ -416,7 +416,7 @@ struct Shard {
         return spawn(pin_cpu, nullptr);
     }
 
-    core::Expected<void, Error> spawn(i64 pin_cpu, JweStartupGate* gate) {
+    [[nodiscard]] core::Expected<void, Error> spawn(i64 pin_cpu, JweStartupGate* gate) {
         if (!loop) return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
         if (live_log_ring && !live_log_producer.initialized())
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
