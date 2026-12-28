@@ -10,6 +10,7 @@
 #include "rut/runtime/consumer_file.h"
 #include "rut/runtime/consumer_registry.h"
 #include "rut/runtime/format_integer.h"
+#include "rut/runtime/jwe_startup.h"
 #ifdef __linux__
 #include "rut/runtime/epoll_event_loop.h"
 #include "rut/runtime/io_backend.h"
@@ -842,7 +843,8 @@ template <typename EventLoopType>
                                                  const RouteConfig* route_config,
                                                  const RouteConfig* alternate_config,
                                                  bool serve_metrics,
-                                                 bool relay_stats_enabled) {
+                                                 bool relay_stats_enabled,
+                                                 JweStartupKey& jwe_key) {
     using ShardSlots = checked_index_range<kMaxShards>;
     ShardSlots shard_slots;
     if (!ShardSlots::try_make(shard_count, &shard_slots)) {
@@ -1397,11 +1399,13 @@ template <typename EventLoopType>
     bool tls_adopting = false;
     if (adopting) publish_consumers();
 
-    // Spawn shard threads
+    // The gate holds spawned threads until every key context is ready.
+    JweStartupGate jwe_gate(jwe_key, shard_count);
+    JweStartupGate* gate = jwe_key.configured() ? &jwe_gate : nullptr;
     for (const auto i : shard_slots) {
         auto pin = -1;
         if (pin_cpus) pin = i.template to<decltype(pin)>();
-        auto rc = i.at(shards).spawn(pin);
+        auto rc = i.at(shards).spawn(pin, gate);
         if (!rc) {
             write_str("Failed to spawn shard ");
             write_u32(i.template to<decltype(shard_count)>());
@@ -1410,11 +1414,21 @@ template <typename EventLoopType>
             ShardSlots spawned;
             if (!ShardSlots::try_make(i.value(), &spawned))
                 RUT_TRAP("spawned shard prefix exceeds startup range");
+            if (gate) gate->abort();
             for (const auto j : spawned) j.at(shards).stop();
             for (const auto j : spawned) j.at(shards).join();
+            jwe_key.clear();
             if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
             return {RunShardsOutcomeKind::Failure};
         }
+    }
+
+    if (gate && !gate->finish()) {
+        write_str("Failed to initialize shard JWE key contexts\n");
+        for (const auto i : shard_slots) i.at(shards).join();
+        jwe_key.clear();
+        if (!finish_access_logs_and_shutdown()) write_str("Startup cleanup was incomplete\n");
+        return {RunShardsOutcomeKind::Failure};
     }
 
     // Start access log background flusher (if configured).
@@ -1727,6 +1741,7 @@ int main(int argc, char** argv) {
     bool upstream_pool_capacity_specified = false;
     i32 upstream_max_requests = 0;
     bool upstream_max_requests_specified = false;
+    const char* jwe_key_path = nullptr;
     const char* jwt_signing_key_file = nullptr;
     const char* jwt_signing_key_id = nullptr;
     const char* tls_identity_file = nullptr;
@@ -2130,6 +2145,14 @@ int main(int argc, char** argv) {
                     write_str("--access-log-syslog-format requires rfc3164 or rfc5424\n");
                     return 1;
                 }
+            } else if (str_eq(argv[i.index()], "--jwe-key-file")) {
+                if (jwe_key_path || next >= argc || !argv[next.index()][0] ||
+                    starts_with_dash_dash(argv[next.index()])) {
+                    write_str("--jwe-key-file requires one path\n");
+                    return 1;
+                }
+                i = next;
+                jwe_key_path = argv[i.index()];
             } else if (str_eq(argv[i.index()], "--jwt-signing-key-file")) {
                 if (jwt_signing_key_file || next >= argc ||
                     starts_with_dash_dash(argv[next.index()])) {
@@ -2237,6 +2260,7 @@ int main(int argc, char** argv) {
                 str_eq(argv[i.index()], "--tls-identity-file") ||
                 str_eq(argv[i.index()], "--grpc-web-unary") ||
                 str_eq(argv[i.index()], "--tls-cert") || str_eq(argv[i.index()], "--tls-key") ||
+                str_eq(argv[i.index()], "--jwe-key-file") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-file") ||
                 str_eq(argv[i.index()], "--jwt-signing-key-id") ||
                 str_eq(argv[i.index()], "--tls-client-ca") ||
@@ -2286,6 +2310,10 @@ int main(int argc, char** argv) {
     if (ebpf_plan_requested) {
         if (jwt_signing_key_file || jwt_signing_key_id) {
             write_str("eBPF plan diagnostics do not accept JWT signing key options\n");
+            return 1;
+        }
+        if (jwe_key_path) {
+            write_str("eBPF plan diagnostics do not accept JWE key options\n");
             return 1;
         }
 #if !RUT_ENABLE_EBPF
@@ -2703,6 +2731,14 @@ int main(int argc, char** argv) {
         }
     }
 
+    JweStartupKey jwe_key;
+    if (jwe_key_path && !jwe_key.load(jwe_key_path)) {
+        write_str("Failed to load JWE key file\n");
+#ifdef RUT_ENABLE_JIT
+        program.destroy();
+#endif
+        return 1;
+    }
     const SigningStartupConfig signing_startup{jwt_signing_key_file ? &signing_key : nullptr,
                                                signing_id};
     signing_startup_config = &signing_startup;
@@ -2745,7 +2781,8 @@ int main(int argc, char** argv) {
                                           route_config,
                                           alternate_config,
                                           serve_metrics,
-                                          relay_stats_enabled);
+                                          relay_stats_enabled,
+                                          jwe_key);
 #else
     // io_uring now terminates TLS too (event-loop TlsEngine), so it is preferred
     // whenever available — TLS no longer forces the epoll fallback.
@@ -2784,7 +2821,8 @@ int main(int argc, char** argv) {
             route_config,
             alternate_config,
             serve_metrics,
-            relay_stats_enabled);
+            relay_stats_enabled,
+            jwe_key);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
             backend_selection == BackendSelection::Auto) {
             write_str("Backend: io_uring TLS startup failed; falling back to epoll (TLS)\n");
@@ -2815,7 +2853,8 @@ int main(int argc, char** argv) {
                                                  route_config,
                                                  alternate_config,
                                                  serve_metrics,
-                                                 relay_stats_enabled);
+                                                 relay_stats_enabled,
+                                                 jwe_key);
         }
     } else {
         write_str(tls_server ? "Backend: epoll (TLS)\n" : "Backend: epoll\n");
@@ -2846,7 +2885,8 @@ int main(int argc, char** argv) {
                                              route_config,
                                              alternate_config,
                                              serve_metrics,
-                                             relay_stats_enabled);
+                                             relay_stats_enabled,
+                                             jwe_key);
     }
 #endif
     signing_startup_config = nullptr;

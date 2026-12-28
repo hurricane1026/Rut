@@ -10,6 +10,7 @@
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/io_uring_init_failure.h"
+#include "rut/runtime/jwe_startup.h"
 #include "rut/runtime/metrics.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/shard_control.h"
@@ -109,6 +110,7 @@ struct Shard {
     pthread_t thread = 0;
     PasswordGateway automatic_password_gateway;
     bool password_gateway_started = false;
+    JweStartupGate* jwe_gate = nullptr;
     bool thread_spawned = false;  // true between spawn() and join()
 
     // Initialize shard: mmap EventLoop, init backend + arena.
@@ -410,6 +412,11 @@ struct Shard {
     // Spawn the shard's thread. Optionally pin to CPU core.
     // pin_cpu: -1 = no pinning, >=0 = pin to that core.
     core::Expected<void, Error> spawn(i32 pin_cpu = -1) {
+        // Preserve the existing entry point for shards without a startup gate.
+        return spawn(pin_cpu, nullptr);
+    }
+
+    [[nodiscard]] core::Expected<void, Error> spawn(i64 pin_cpu, JweStartupGate* gate) {
         if (!loop) return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
         if (live_log_ring && !live_log_producer.initialized())
             return core::make_unexpected(Error::make(EINVAL, Error::Source::Thread));
@@ -482,9 +489,11 @@ struct Shard {
                           })
                 loop->password_gateway = &automatic_password_gateway;
         }
+        jwe_gate = gate;
         i32 rc = pthread_create(&thread, &attr, thread_entry, this);
         pthread_attr_destroy(&attr);
         if (rc != 0) {
+            jwe_gate = nullptr;
             if (kStartedPasswordNow) {
                 automatic_password_gateway.stop();
                 password_gateway_started = false;
@@ -607,6 +616,7 @@ struct Shard {
             pthread_join(thread, nullptr);
             thread_spawned = false;
             control.stop_queued_tracked();
+            jwe_gate = nullptr;
             // Apply any pending updates the thread didn't consume.
             // Thread is guaranteed gone — no race.
             auto* cfg = control.pending_config.exchange(nullptr, std::memory_order_acq_rel);
@@ -703,6 +713,19 @@ private:
 #if defined(__linux__) && !defined(__GLIBC__)
     i32 start_cpu = -1;
 #endif
+    static void run_loop(Shard* self) {
+        bind_local_http_cache(self->http_cache.data());
+        self->control.adopt_consumers();
+        self->loop->run();
+        set_shard_consumers(nullptr);
+        bind_local_http_cache(nullptr);
+    }
+
+    [[gnu::noinline]] static void run_with_jwe(Shard* self) {
+        JweThreadBinding binding;
+        if (self->jwe_gate->enter(binding)) run_loop(self);
+    }
+
     static void* thread_entry(void* arg) {
         auto* self = static_cast<Shard*>(arg);
 #if defined(__linux__) && !defined(__GLIBC__)
@@ -715,11 +738,10 @@ private:
             (void)sched_setaffinity(0, sizeof(cpuset), &cpuset);
         }
 #endif
-        bind_local_http_cache(self->http_cache.data());
-        self->control.adopt_consumers();
-        self->loop->run();
-        set_shard_consumers(nullptr);
-        bind_local_http_cache(nullptr);
+        if (self->jwe_gate)
+            run_with_jwe(self);
+        else
+            run_loop(self);
         return nullptr;
     }
 

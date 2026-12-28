@@ -2,8 +2,9 @@
 
 This profile is a synchronous C++ runtime facility for a fixed direct-key JWE
 Compact representation. It is not exposed to Rut programs, the compiler, JIT,
-native artifacts or the command line. It provides no key provisioning or key
-rotation interface. Its key must come from trusted caller-controlled storage;
+native artifacts or as a Rut language operation. The server can initialize the
+internal shard contexts from a trusted startup key file; rotation requires a
+restart. The key must come from trusted caller-controlled storage;
 keep key material and plaintext out of logs and public responses.
 
 The accepted protected header is exactly the UTF-8 byte sequence
@@ -50,6 +51,21 @@ and delegates to the arena operation. It returns failure when no key is bound.
 The binding must remain on its owning thread and cannot be used reentrantly.
 This internal wrapper does not provide process startup, shard integration or a
 Rut language entry point.
+
+## Startup key file
+
+`rut --jwe-key-file PATH` reads exactly 32 raw key bytes from a private regular
+file owned by a trusted user. The file is opened without following symbolic
+links. Store a uniformly generated independent key in the file, protect its
+permissions and do not place key material in the command line, environment,
+source, compiled artifacts or logs. The process reads the file once at startup.
+Every shard initializes its own thread-local context before the process reports
+that it is listening. A key read or shard initialization failure prevents
+startup. The temporary startup key is erased after all shards have initialized
+or startup has failed. Key rotation requires restart.
+
+This option prepares internal runtime state only. It does not enable a `.rut`
+builtin, expose decryption to handlers or provide a live key reload mechanism.
 
 ## Standards and evidence
 
