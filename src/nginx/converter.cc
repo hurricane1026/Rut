@@ -6,6 +6,7 @@
 #include "rut/common/forward_target_transform.h"
 #include "rut/common/range_int.h"
 #include "rut/common/strict_local_response.h"
+#include "safecpp/cstring_view.h"
 
 namespace rut::nginx {
 
@@ -1852,7 +1853,9 @@ public:
 
     [[nodiscard]] bool put_lit(const char* text, i64 len) { return put(Str{text, len}); }
 
-    [[nodiscard]] bool put_cstr(const char* text) { return put(Str{text, __builtin_strlen(text)}); }
+    [[nodiscard]] bool put_cstr(SAFECPP_NUL_TERMINATED const char* text) {
+        return put(Str{text, __builtin_strlen(text)});
+    }
 
     bool put_u16(u16 value) {
         char digits[5];

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/range_int.h"
+#include "safecpp/cstring_view.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -70,7 +71,10 @@ inline int datagram_socket(int family = AF_INET) {
 
 // Parse a bare address literal without resolving names or accepting IPv6 scope IDs.
 inline socklen_t ip_socket_address(const char* literal, in_port_t port, sockaddr_storage& result) {
-    if (!literal || strchr(literal, '%')) return 0;
+    size_t len = 0;
+    if (!literal || !::safecpp::bounded_strlen(literal, INET6_ADDRSTRLEN, &len) ||
+        memchr(literal, '%', len) != nullptr)
+        return 0;
     sockaddr_in ipv4{};
     if (inet_pton(AF_INET, literal, &ipv4.sin_addr) == 1) {
         ipv4.sin_family = AF_INET;

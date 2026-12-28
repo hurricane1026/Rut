@@ -10,6 +10,7 @@
 #include "rut/runtime/https_fetch.h"
 #include "rut/runtime/json.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 #include <new>
 #include <utility>
 
@@ -122,10 +123,13 @@ bool ForwardAuthPolicy::valid() const {
 
 bool forward_auth_policy_valid(Str header, Str configuration, u32 timeout_ms) {
     ForwardAuthPolicy policy;
+    size_t identity_bytes = 0;
     StrLength identity_len;
     return safe_field(header) && timeout_ms >= 1 && timeout_ms <= 60000 &&
            policy.load(configuration) &&
-           identity_len.try_set(__builtin_strlen(policy.identity_header)) &&
+           ::safecpp::bounded_strlen(
+               policy.identity_header, sizeof(policy.identity_header), &identity_bytes) &&
+           identity_len.try_set(identity_bytes) &&
            !http_header_name_eq_ci(
                header.ptr, header.len.value(), policy.identity_header, identity_len.value());
 }
@@ -202,9 +206,17 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
             return kReply;
         }
     } else {
+        size_t identity_bytes = 0;
         StrLength identity_len;
+        ::safecpp::c_string_view endpoint_path;
+        ::safecpp::c_string_view server_name;
         if (!policy.valid() || !safe_field(header) ||
-            !identity_len.try_set(__builtin_strlen(policy.identity_header)) ||
+            !::safecpp::bounded_strlen(
+                policy.identity_header, sizeof(policy.identity_header), &identity_bytes) ||
+            !identity_len.try_set(identity_bytes) ||
+            !::safecpp::c_string_view::try_from_array(policy.endpoint.path, &endpoint_path) ||
+            !::safecpp::c_string_view::try_from_array(policy.endpoint.tls.server_name,
+                                                      &server_name) ||
             http_header_name_eq_ci(
                 header.ptr, header.len.value(), policy.identity_header, identity_len.value()) ||
             !wire_value(method, 16) || !wire_value(target, 2048) || target.ptr[0] != '/' ||
@@ -212,12 +224,13 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
             validate_response_header(header.ptr, header.len, credential.ptr, credential.len) !=
                 HttpHeaderValidation::Ok)
             return {};
-        i32 header_length = 0;
-        i32 credential_length = 0;
-        i32 method_length = 0;
-        i32 target_length = 0;
+        int header_length = 0;
+        int credential_length = 0;
+        int method_length = 0;
+        int target_length = 0;
         if (!header.len.to(&header_length) || !credential.len.to(&credential_length) ||
-            !method.len.to(&method_length) || !target.len.to(&target_length))
+            !method.len.to(&method_length) || !target.len.to(&target_length) || header_length < 0 ||
+            credential_length < 0 || method_length < 0 || target_length < 0)
             return {};
         for (auto& slot : slots) {
             if (__atomic_load_n(&slot.state, __ATOMIC_ACQUIRE) != Empty) continue;
@@ -227,16 +240,16 @@ ForwardAuthReply ForwardAuthWorker::authorize(u32 connection,
                          "GET %s HTTP/1.1\r\nHost: %s:%u\r\n%.*s: %.*s\r\nX-Original-Method: "
                          "%.*s\r\nX-Original-URI: %.*s\r\nAccept-Encoding: identity\r\nConnection: "
                          "close\r\n\r\n",
-                         policy.endpoint.path,
-                         policy.endpoint.tls.server_name,
+                         endpoint_path.c_str(),
+                         server_name.c_str(),
                          policy.endpoint.port,
-                         header_length,
+                         header_length >= 0 ? header_length : 0,
                          header.ptr,
-                         credential_length,
+                         credential_length >= 0 ? credential_length : 0,
                          credential.ptr,
-                         method_length,
+                         method_length >= 0 ? method_length : 0,
                          method.ptr,
-                         target_length,
+                         target_length >= 0 ? target_length : 0,
                          target.ptr);
             range_int<1, sizeof(slot.request)> request_length;
             if (!request_length.try_set(kLength)) {
@@ -325,8 +338,12 @@ void ForwardAuthWorker::run() {
                 else if (fetch.status() == 403)
                     slot.reply.status = -3;
                 else if (fetch.status() == 200) {
-                    const Str kName{slot.policy.identity_header,
-                                    __builtin_strlen(slot.policy.identity_header)};
+                    size_t identity_header_len = 0;
+                    if (!::safecpp::bounded_strlen(slot.policy.identity_header,
+                                                   sizeof(slot.policy.identity_header),
+                                                   &identity_header_len))
+                        identity_header_len = 0;
+                    const Str kName{slot.policy.identity_header, identity_header_len};
                     const auto kIdentity = fetch.unique_header(kName);
                     if (kIdentity.ptr && kIdentity.len.value() &&
                         kIdentity.len.value() <=

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rut/common/range_int.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <string.h>
@@ -25,7 +26,7 @@ namespace rut::platform {
     return true;
 }
 
-inline void write_diagnostic(const char* text) {
+inline void write_diagnostic(const char* text SAFECPP_NUL_TERMINATED) {
     if (!write_all(STDERR_FILENO, text, strlen(text))) ::syslog(LOG_USER | LOG_ERR, "%s", text);
 }
 

@@ -6,6 +6,7 @@
 #include "rut/common/range_int.h"
 #include "rut/common/trap.h"
 #include "rut/runtime/json.h"
+#include "safecpp/cstring_view.h"
 #include <new>
 
 #include <errno.h>
@@ -214,16 +215,26 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
         seen |= bit;
     }
     const Str verb{method, method_len};
-    constexpr Str methods[] = {lit_str("GET"),
-                               lit_str("POST"),
-                               lit_str("PUT"),
-                               lit_str("PATCH"),
-                               lit_str("DELETE"),
-                               lit_str("OPTIONS")};
-    const char* verb_text = nullptr;
-    for (auto allowed : methods)
-        if (allowed.eq(verb)) verb_text = allowed.ptr;
-    if (!verb_text || !(seen & 1u)) return false;
+    constexpr safecpp::c_string_view methods[] = {safecpp::c_string_view::from_literal("GET"),
+                                                  safecpp::c_string_view::from_literal("POST"),
+                                                  safecpp::c_string_view::from_literal("PUT"),
+                                                  safecpp::c_string_view::from_literal("PATCH"),
+                                                  safecpp::c_string_view::from_literal("DELETE"),
+                                                  safecpp::c_string_view::from_literal("OPTIONS")};
+    safecpp::c_string_view verb_view;
+    bool verb_found = false;
+    for (const auto allowed : methods) {
+        if (Str{allowed.c_str(), allowed.size()}.eq(verb)) {
+            verb_view = allowed;
+            verb_found = true;
+        }
+    }
+    if (!verb_found || !(seen & 1u)) return false;
+    safecpp::c_string_view path_view;
+    safecpp::c_string_view server_name_view;
+    if (!safecpp::c_string_view::try_from_array(endpoint.path, &path_view) ||
+        !safecpp::c_string_view::try_from_array(endpoint.tls.server_name, &server_name_view))
+        return false;
     char port_suffix[7]{};
     if (endpoint.port != 443)
         snprintf(port_suffix, sizeof(port_suffix), ":%u", range_int{endpoint.port}.to<u32>());
@@ -233,9 +244,9 @@ bool http_call_request(const HttpsEndpoint& endpoint, Str input, char* out, u32 
                                 cap,
                                 "%s %s HTTP/1.1\r\nHost: %s%s\r\nAccept-Encoding: "
                                 "identity\r\nConnection: close\r\nContent-Length: %u\r\n",
-                                verb_text,
-                                endpoint.path,
-                                endpoint.tls.server_name,
+                                verb_view.c_str(),
+                                path_view.c_str(),
+                                server_name_view.c_str(),
                                 port_suffix,
                                 physical_body_length);
     u32 prefix_size;

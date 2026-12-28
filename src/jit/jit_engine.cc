@@ -6,6 +6,7 @@
 #include "rut/platform/write.h"
 #include "rut/runtime/crypto_c.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <llvm-c/Analysis.h>
 #include <llvm-c/BitReader.h>
@@ -266,14 +267,25 @@ struct CompileLockGuard {
                                  : rut_helper_regex_compile(pattern, pattern_len);
         if (!database) {
             const char* regex_error = rut_helper_regex_last_compile_error();
+            ::safecpp::c_string_view symbol_view =
+                ::safecpp::c_string_view::from_literal("<unknown>");
+            if (!::safecpp::c_string_view::try_from_array(slot->symbol, &symbol_view))
+                symbol_view = ::safecpp::c_string_view::from_literal("<unknown>");
+            ::safecpp::c_string_view err_view =
+                ::safecpp::c_string_view::from_literal("unknown error");
+            if (!regex_error ||
+                !::safecpp::c_string_view::try_from_buffer(regex_error, 256, &err_view))
+                err_view = ::safecpp::c_string_view::from_literal("unknown error");
+            int pattern_prec = range_int{pattern_len}.min(range_constant<0x7fffffff>()).to<int>();
+            if (pattern_prec < 0) pattern_prec = 0;
             char msg[384];
             snprintf(msg,
                      sizeof(msg),
                      "jit: regex compilation failed for %s pattern `%.*s`: %s",
-                     slot->symbol,
-                     range_int{pattern_len}.min(range_constant<0x7fffffff>()).to<int>(),
+                     symbol_view.c_str(),
+                     pattern_prec >= 0 ? pattern_prec : 0,
                      pattern,
-                     regex_error ? regex_error : "unknown error");
+                     err_view.c_str());
             log_error(msg, nullptr);
             return false;
         }

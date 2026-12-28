@@ -8,6 +8,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/jwt_es256.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 namespace rut {
 bool Es256Policy::load_jwks(
@@ -105,10 +106,13 @@ bool Es256Policy::load(Str configuration) {
         }
     }
     if (required != 15 || jwks == json::kNone || kids == json::kNone) return false;
-    if (remote_configuration.discovery_path[0] &&
-        !issuer().eq({remote_configuration.discovery_issuer,
-                      __builtin_strlen(remote_configuration.discovery_issuer)}))
-        return false;
+    if (remote_configuration.discovery_path[0]) {
+        safecpp::c_string_view discovery_issuer;
+        if (!safecpp::c_string_view::try_from_array(remote_configuration.discovery_issuer,
+                                                    &discovery_issuer) ||
+            !issuer().eq({discovery_issuer.c_str(), discovery_issuer.size()}))
+            return false;
+    }
     char ids[Es256KeySet::kMaxKeys][Es256KeySet::kMaxKidBytes];
     Str approved[Es256KeySet::kMaxKeys];
     range_int<0, __int128_t{Es256KeySet::kMaxKeys} + 1> count;

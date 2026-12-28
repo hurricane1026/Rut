@@ -10,6 +10,7 @@
 #include "rut/runtime/json.h"
 #include "rut/runtime/parse_integer.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -82,6 +83,10 @@ int failure(const char* message) {
     platform::write_diagnostic(message);
     return 2;
 }
+[[nodiscard]] bool arg_eq(const char* a SAFECPP_NUL_TERMINATED,
+                          const char* b SAFECPP_NUL_TERMINATED) {
+    return strcmp(a, b) == 0;
+}
 [[nodiscard]] bool write_all(int fd, Str value) {
     return platform::write_all(fd, value.ptr, value.len.to_u64());
 }
@@ -108,12 +113,13 @@ bool sync_fd(int fd) {
 
 // Immutable output avoids overwriting either a published snapshot or another
 // administrator's result. A private parent prevents hostile rename races.
-const char* publish(const char* path, Str value) {
+[[nodiscard]] const char* publish(const char* path SAFECPP_NUL_TERMINATED, Str value) {
     char parent[4096];
-    const size_t kLength = strlen(path);
-    if (!kLength || kLength >= sizeof(parent)) return "invalid output path\n";
+    size_t length = 0;
+    if (!safecpp::bounded_strlen(path, sizeof(parent), &length) || length == 0)
+        return "invalid output path\n";
     const char* slash = strrchr(path, '/');
-    const char* name = slash ? slash + 1 : path;
+    const char* name SAFECPP_NUL_TERMINATED = slash ? slash + 1 : path;
     if (!*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return "invalid output path\n";
     range_int<1, sizeof(parent)> prefix = range_constant<1>();
     if (slash && slash != path) {
@@ -150,14 +156,18 @@ const char* publish(const char* path, Str value) {
     return nullptr;
 }
 
-bool output_target(const char* path, OutputTarget& target, struct stat& directory_stat) {
+[[nodiscard]] bool output_target(const char* path SAFECPP_NUL_TERMINATED,
+                                 OutputTarget& target,
+                                 struct stat& directory_stat) {
     char parent[4096];
-    const size_t length = strlen(path);
-    if (!length || length >= sizeof(parent)) return false;
+    size_t length = 0;
+    if (!safecpp::bounded_strlen(path, sizeof(parent), &length) || length == 0) return false;
     const char* slash = strrchr(path, '/');
-    const char* name = slash ? slash + 1 : path;
+    const char* name SAFECPP_NUL_TERMINATED = slash ? slash + 1 : path;
+    size_t raw_name_length = 0;
     range_int<1, sizeof(target.basename)> name_length;
-    if (!name_length.try_set(strlen(name)) || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+    if (!safecpp::bounded_strlen(name, sizeof(target.basename), &raw_name_length) ||
+        !name_length.try_set(raw_name_length) || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
         return false;
     if (slash) {
         range_int<1, sizeof(parent)> prefix = range_constant<1>();
@@ -180,13 +190,18 @@ bool output_target(const char* path, OutputTarget& target, struct stat& director
     return true;
 }
 
-bool output_pair(const char* snapshot_path, const char* key_path, OutputPair& pair) {
+[[nodiscard]] bool output_pair(const char* snapshot_path SAFECPP_NUL_TERMINATED,
+                               const char* key_path SAFECPP_NUL_TERMINATED,
+                               OutputPair& pair) {
     struct stat snapshot_directory{}, key_directory{};
+    safecpp::c_string_view snapshot_name, key_name;
     if (!output_target(snapshot_path, pair.snapshot, snapshot_directory) ||
         !output_target(key_path, pair.key, key_directory) ||
         snapshot_directory.st_dev != key_directory.st_dev ||
         snapshot_directory.st_ino != key_directory.st_ino ||
-        strcmp(pair.snapshot.basename, pair.key.basename) == 0)
+        !safecpp::c_string_view::try_from_array(pair.snapshot.basename, &snapshot_name) ||
+        !safecpp::c_string_view::try_from_array(pair.key.basename, &key_name) ||
+        snapshot_name.equals(key_name))
         return false;
     struct stat existing{};
     if (fstatat(pair.snapshot.directory, pair.snapshot.basename, &existing, AT_SYMLINK_NOFOLLOW) ==
@@ -1325,11 +1340,11 @@ int provision_key_verifier_command(const char* source,
     return 0;
 }
 
-int metadata_command(const char* command,
-                     const char* source,
-                     const char* id_text,
-                     const char* value_text,
-                     const char* destination) {
+[[nodiscard]] int metadata_command(const char* command SAFECPP_NUL_TERMINATED,
+                                   const char* source,
+                                   const char* id_text,
+                                   const char* value_text SAFECPP_NUL_TERMINATED,
+                                   const char* destination SAFECPP_NUL_TERMINATED) {
     const bool kGroups = strcmp(command, "set-consumer-groups") == 0;
     const bool kCredential = strcmp(command, "set-credential-enabled") == 0;
     const Str kId{id_text, bounded_argument(id_text, 65)};
@@ -1429,11 +1444,11 @@ int credential_groups_command(const char* source,
     return kError ? failure(kError) : 0;
 }
 
-int credential_window_command(const char* source,
-                              const char* id_text,
-                              const char* start_text,
-                              const char* end_text,
-                              const char* destination) {
+[[nodiscard]] int credential_window_command(const char* source,
+                                            const char* id_text,
+                                            const char* start_text SAFECPP_NUL_TERMINATED,
+                                            const char* end_text SAFECPP_NUL_TERMINATED,
+                                            const char* destination SAFECPP_NUL_TERMINATED) {
     const Str kId{id_text, bounded_argument(id_text, 65)};
     i64 start = 0, end = 0;
     if (!provision_id_valid(kId)) return failure("invalid registry record ID\n");
@@ -1536,50 +1551,50 @@ constexpr char kUsage[] =
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc == 5 && strcmp(argv[1], "create-consumer") == 0)
+    if (argc == 5 && arg_eq(argv[1], "create-consumer"))
         return create_consumer_command(argv[2], argv[3], argv[4]);
-    if (argc == 5 && strcmp(argv[1], "remove-credential") == 0)
+    if (argc == 5 && arg_eq(argv[1], "remove-credential"))
         return remove_registry_record(argv[2], argv[3], argv[4], RegistryRemoval::Credential);
-    if (argc == 5 && strcmp(argv[1], "remove-consumer") == 0)
+    if (argc == 5 && arg_eq(argv[1], "remove-consumer"))
         return remove_registry_record(argv[2], argv[3], argv[4], RegistryRemoval::Consumer);
-    if (argc == 5 && strcmp(argv[1], "remove-consumer-with-credentials") == 0)
+    if (argc == 5 && arg_eq(argv[1], "remove-consumer-with-credentials"))
         return remove_registry_record(
             argv[2], argv[3], argv[4], RegistryRemoval::ConsumerWithCredentials);
-    if (argc == 6 && strcmp(argv[1], "set-credential-groups") == 0)
+    if (argc == 6 && arg_eq(argv[1], "set-credential-groups"))
         return credential_groups_command(argv[2], argv[3], argv[4], argv[5]);
-    if (argc == 5 && strcmp(argv[1], "inherit-credential-groups") == 0)
+    if (argc == 5 && arg_eq(argv[1], "inherit-credential-groups"))
         return credential_groups_command(argv[2], argv[3], nullptr, argv[4]);
-    if (argc == 7 && strcmp(argv[1], "set-credential-window") == 0)
+    if (argc == 7 && arg_eq(argv[1], "set-credential-window"))
         return credential_window_command(argv[2], argv[3], argv[4], argv[5], argv[6]);
-    if (argc == 5 && strcmp(argv[1], "check-policy") == 0)
+    if (argc == 5 && arg_eq(argv[1], "check-policy"))
         return check_policy_command(argv[2], argv[3], argv[4]);
-    if (argc == 2 && strcmp(argv[1], "--help") == 0)
+    if (argc == 2 && arg_eq(argv[1], "--help"))
         return write_all(STDOUT_FILENO, {kUsage, sizeof(kUsage) - 1}) ? 0 : 2;
-    if (argc == 4 && strcmp(argv[1], "inspect-consumer") == 0)
+    if (argc == 4 && arg_eq(argv[1], "inspect-consumer"))
         return inspect_record_command(argv, false);
-    if (argc == 4 && strcmp(argv[1], "inspect-credential") == 0)
+    if (argc == 4 && arg_eq(argv[1], "inspect-credential"))
         return inspect_record_command(argv, true);
-    if (argc == 5 && strcmp(argv[1], "prune-credentials") == 0)
+    if (argc == 5 && arg_eq(argv[1], "prune-credentials"))
         return prune_credentials_command(argv[2], argv[3], argv[4]);
-    if (argc == 5 && strcmp(argv[1], "create-credential") == 0)
+    if (argc == 5 && arg_eq(argv[1], "create-credential"))
         return create_credential_command(argv[2], argv[3], argv[4]);
-    if (argc == 6 && strcmp(argv[1], "provision-key-verifier") == 0)
+    if (argc == 6 && arg_eq(argv[1], "provision-key-verifier"))
         return provision_key_verifier_command(argv[2], argv[3], argv[4], argv[5]);
-    if (argc == 6 && (strcmp(argv[1], "set-consumer-enabled") == 0 ||
-                      strcmp(argv[1], "set-credential-enabled") == 0 ||
-                      strcmp(argv[1], "set-consumer-groups") == 0))
+    if (argc == 6 &&
+        (arg_eq(argv[1], "set-consumer-enabled") || arg_eq(argv[1], "set-credential-enabled") ||
+         arg_eq(argv[1], "set-consumer-groups")))
         return metadata_command(argv[1], argv[2], argv[3], argv[4], argv[5]);
-    const bool kInit = argc == 3 && strcmp(argv[1], "init") == 0;
-    const bool kValidate = argc == 3 && strcmp(argv[1], "validate") == 0;
-    const bool kInspect = argc == 3 && strcmp(argv[1], "inspect") == 0;
-    const bool kDiff = argc == 4 && strcmp(argv[1], "diff") == 0;
-    const bool kPlan = argc == 4 && strcmp(argv[1], "plan") == 0;
-    const bool kApplyChecked = argc == 7 && strcmp(argv[1], "apply-checked") == 0;
-    const bool kApply = kApplyChecked || (argc == 5 && strcmp(argv[1], "apply") == 0);
-    const bool kGenerateKey = argc == 7 && strcmp(argv[1], "generate-key") == 0;
-    const bool kGenerateKeyVerifier = argc == 8 && strcmp(argv[1], "generate-key-verifier") == 0;
-    const bool kRotateKeyVerifier = argc == 7 && strcmp(argv[1], "rotate-key-verifier") == 0;
-    const bool kHashKeys = argc == 4 && strcmp(argv[1], "hash-keys") == 0;
+    const bool kInit = argc == 3 && arg_eq(argv[1], "init");
+    const bool kValidate = argc == 3 && arg_eq(argv[1], "validate");
+    const bool kInspect = argc == 3 && arg_eq(argv[1], "inspect");
+    const bool kDiff = argc == 4 && arg_eq(argv[1], "diff");
+    const bool kPlan = argc == 4 && arg_eq(argv[1], "plan");
+    const bool kApplyChecked = argc == 7 && arg_eq(argv[1], "apply-checked");
+    const bool kApply = kApplyChecked || (argc == 5 && arg_eq(argv[1], "apply"));
+    const bool kGenerateKey = argc == 7 && arg_eq(argv[1], "generate-key");
+    const bool kGenerateKeyVerifier = argc == 8 && arg_eq(argv[1], "generate-key-verifier");
+    const bool kRotateKeyVerifier = argc == 7 && arg_eq(argv[1], "rotate-key-verifier");
+    const bool kHashKeys = argc == 4 && arg_eq(argv[1], "hash-keys");
     if (!kInit && !kValidate && !kInspect && !kDiff && !kPlan && !kApply && !kGenerateKey &&
         !kGenerateKeyVerifier && !kRotateKeyVerifier && !kHashKeys)
         return failure(kUsage);

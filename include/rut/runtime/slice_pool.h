@@ -9,6 +9,7 @@
 #include "rut/runtime/pool_handle.h"
 #include "rut/runtime/slice_lease.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -52,15 +53,28 @@ struct SlicePool {
 
     static u32 parse_study_bulk_cache_limit(const char* value) {
         if (value == nullptr) return 64u;
-        const int saved_errno = errno;
-        errno = 0;
-        char* end = nullptr;
-        const long mib = ::strtol(value, &end, 10);
-        const bool valid = errno == 0 && end != value && *end == '\0' && (mib == 32 || mib == 64);
-        errno = saved_errno;
-        if (!valid) return 64u;
-        // The parser admits only 32 and 64 MiB. Each MiB contains four slices.
-        return mib == 32 ? 128u : 256u;
+        size_t raw_len = 0;
+        range_int<0, 32> remaining;
+        if (!::safecpp::bounded_strlen(value, 32, &raw_len) || !remaining.try_set(raw_len))
+            return 64u;
+        const char* cursor = value;
+        while (remaining > 0 && (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' ||
+                                 *cursor == '\r' || *cursor == '\v' || *cursor == '\f')) {
+            ++cursor;
+            if (!remaining.try_set((remaining - range_constant<1>()).value())) return 64u;
+        }
+        if (remaining > 0 && *cursor == '+') {
+            ++cursor;
+            if (!remaining.try_set((remaining - range_constant<1>()).value())) return 64u;
+        }
+        while (remaining > 1 && *cursor == '0') {
+            ++cursor;
+            if (!remaining.try_set((remaining - range_constant<1>()).value())) return 64u;
+        }
+        if (remaining != 2) return 64u;
+        if (cursor[0] == '3' && cursor[1] == '2') return 128u;
+        if (cursor[0] == '6' && cursor[1] == '4') return 256u;
+        return 64u;
     }
     u32 study_bulk_cache_limit = parse_study_bulk_cache_limit(::getenv("RUT_STUDY_BULK_CACHE_MIB"));
     bool study_adaptive_cache = ::getenv("RUT_STUDY_ADAPTIVE_CACHE") != nullptr;

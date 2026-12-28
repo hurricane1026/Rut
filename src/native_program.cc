@@ -18,6 +18,7 @@
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -111,7 +112,7 @@ void child_setup_failure(const char* stage, int error_number) {
 
 void format_producer_failure(char* message,
                              u32 message_size,
-                             const char* stage,
+                             SAFECPP_NUL_TERMINATED const char* stage,
                              bool status_observed_before_cleanup,
                              int status_before_cleanup,
                              bool cleanup_attempted) {
@@ -221,7 +222,9 @@ int create_artifact_memfd() {
 }
 #endif
 
-bool compiler_path(char* path, u32 cap) {
+using ExecutablePathCap = u32;  // RUT_32BIT: ABI _NSGetExecutablePath buffer size.
+
+[[nodiscard]] bool compiler_path(char* path, ExecutablePathCap cap) {
     range_int<1, __int128_t{UINT32_MAX} + 1> capacity;
     if (!capacity.try_set(cap)) return false;
 #ifdef __linux__
@@ -235,14 +238,19 @@ bool compiler_path(char* path, u32 cap) {
 #else
     return false;
 #endif
-    char* slash = strrchr(path, '/');
+    safecpp::c_string_view path_view;
+    if (!safecpp::c_string_view::try_from_buffer(path, capacity.to_u64(), &path_view)) return false;
+    const char* slash = strrchr(path_view.c_str(), '/');
     if (!slash) return false;
-    const i64 prefix_len = (slash + 1) - path;
-    range_int<1, __int128_t{UINT32_MAX} + 1> checked_prefix;
-    if (!checked_prefix.try_set(prefix_len) ||
-        (checked_prefix + range_constant<sizeof("rut-compile")>()).to_u64() > cap)
+    uintptr_t slash_offset = 0;
+    if (sub_overflow(
+            reinterpret_cast<uintptr_t>(slash), reinterpret_cast<uintptr_t>(path), &slash_offset))
         return false;
-    memcpy(slash + 1, "rut-compile", sizeof("rut-compile"));
+    range_int<0, __int128_t{UINT32_MAX}> slash_pos;
+    if (!slash_pos.try_set(slash_offset)) return false;
+    const auto checked_prefix = slash_pos + range_constant<1>();
+    if ((checked_prefix + range_constant<sizeof("rut-compile")>()).to_u64() > cap) return false;
+    memcpy(path + checked_prefix.index(), "rut-compile", sizeof("rut-compile"));
     return true;
 }
 }  // namespace
@@ -674,15 +682,21 @@ void NativeProgram::destroy() {
     if (!c.refresh_timer_generation()) return fail("native timer generation exhausted");
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.upstream_count; ++i) {
         const auto& target = c.upstreams[i.index()];
-        const size_t dns_len = strnlen(target.dns_host, sizeof(target.dns_host));
+        safecpp::c_string_view dns_host_view;
+        if (!safecpp::c_string_view::try_from_array(target.dns_host, &dns_host_view))
+            return fail("invalid native upstream DNS name");
         range_int<0, sizeof(target.dns_host)> dns_size;
-        if (!dns_size.try_set(dns_len)) return fail("invalid native upstream DNS name");
-        if (dns_len != 0) {
+        if (!dns_size.try_set(dns_host_view.size()))
+            return fail("invalid native upstream DNS name");
+        if (!dns_host_view.empty()) {
             char normalized[254]{};
             static_assert(sizeof(target.dns_host) <= sizeof(normalized));
             memcpy(normalized, target.dns_host, (dns_size + range_constant<1>()).to_u64());
-            if (!dns_hostname(normalized) || strcmp(normalized, target.dns_host) != 0 ||
-                target.dns_port == 0 || target.addr_count != 0 || target.failover_mask != 0)
+            safecpp::c_string_view normalized_view;
+            if (!dns_hostname(normalized) ||
+                !safecpp::c_string_view::try_from_array(normalized, &normalized_view) ||
+                !normalized_view.equals(dns_host_view) || target.dns_port == 0 ||
+                target.addr_count != 0 || target.failover_mask != 0)
                 return fail("invalid native upstream DNS target");
         } else if (target.dns_port != 0 || target.addr_count == 0 ||
                    target.addr_count > UpstreamTarget::kMaxBackends) {
@@ -950,10 +964,13 @@ void NativeProgram::destroy() {
             query.close();
             if (status != 1 || query.result.overflow || query.result.count == 0 ||
                 query.result.count > UpstreamTarget::kMaxBackends) {
+                safecpp::c_string_view dns_host_view;
+                if (!safecpp::c_string_view::try_from_array(target.dns_host, &dns_host_view))
+                    dns_host_view = safecpp::c_string_view::from_literal("<invalid>");
                 snprintf(error,
                          checked_error_size.to_u64(),
                          "cannot resolve upstream DNS name: %s",
-                         target.dns_host);
+                         dns_host_view.c_str());
                 out.destroy();
                 return false;
             }

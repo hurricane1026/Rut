@@ -38,6 +38,7 @@
 #include "rut/runtime/upstream_reuse_permit.h"
 #include "rut/runtime/ws_handshake.h"
 #include "rut/runtime/ws_terminate.h"  // ws_inspect for terminate-mode tunnels
+#include "safecpp/cstring_view.h"
 #include <ctime>
 #include <utility>
 
@@ -1643,7 +1644,7 @@ bool pipeline_stash(Connection& conn);
 // use the same storage recovery but are not an HTTP/1 pipeline transition.
 PipelineTransitionResult pipeline_recover(Connection& conn, bool count_transition = true);
 void capture_stage_headers(Connection& conn, CaptureSlice* slice);
-const char* status_reason(u16 code);
+[[nodiscard]] SAFECPP_NUL_TERMINATED const char* status_reason(u16 code);
 // Envoy H1 profile: full `CodeUtility::toString` phrase table
 // (source/common/http/codes.cc, Envoy v1.39.1), independent of the much
 // narrower `status_reason` table above used by the legacy local-response

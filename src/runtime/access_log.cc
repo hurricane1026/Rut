@@ -5,6 +5,7 @@
 #include "rut/common/range_int.h"
 #include "rut/runtime/access_log_host.h"
 #include "rut/runtime/format_integer.h"
+#include "safecpp/cstring_view.h"
 #include <atomic>
 
 #include <errno.h>
@@ -560,20 +561,28 @@ u32 AccessLogRing::available() const {
     }
 
     if (strncmp(endpoint, "udp://", 6) != 0) return false;
+    size_t raw_endpoint_len = 0;
+    range_int<0, 1024> endpoint_len;
+    range_int<0, 1024> host_avail;
+    if (!::safecpp::bounded_strlen(endpoint, 1024, &raw_endpoint_len) ||
+        !endpoint_len.try_set(raw_endpoint_len) ||
+        !host_avail.try_set((endpoint_len - range_constant<6>()).value()))
+        return false;
     const char* host = endpoint + 6;
     const char* end = nullptr;
     const char* port = "514";
     if (*host == '[') {
+        if (!host_avail.try_set((host_avail - range_constant<1>()).value())) return false;
         ++host;
-        end = strchr(host, ']');
+        end = reinterpret_cast<const char*>(memchr(host, ']', host_avail.to_u64()));
         if (!end || (end[1] != '\0' && end[1] != ':')) return false;
         if (end[1] == ':') port = end + 2;
     } else {
-        end = strchr(host, ':');
+        end = reinterpret_cast<const char*>(memchr(host, ':', host_avail.to_u64()));
         if (end)
             port = end + 1;
         else
-            end = strchr(host, '\0');
+            end = host + host_avail.value();
     }
     char name[256];
     const auto start = reinterpret_cast<uintptr_t>(host);
@@ -622,8 +631,10 @@ core::Expected<i32, Error> open_access_log_syslog(const char* endpoint,
                                                        : AccessLogSyslogFormat::Rfc5424;
     resolved.format = format;
     if (gethostname(resolved.hostname, sizeof(resolved.hostname) - 1) != 0 ||
-        resolved.hostname[0] == '\0')
-        strcpy(resolved.hostname, "-");
+        resolved.hostname[0] == '\0') {
+        resolved.hostname[0] = '-';
+        resolved.hostname[1] = '\0';
+    }
     for (char* byte = resolved.hostname; *byte != '\0'; ++byte)
         if (*byte <= ' ' || *byte > '~') *byte = '_';
     resolved.process_id = i32{getpid()};
@@ -653,13 +664,16 @@ void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line
     }
     char header[128];
     int header_length = 0;
+    ::safecpp::c_string_view hostname_view = ::safecpp::c_string_view::from_literal("-");
+    if (!::safecpp::c_string_view::try_from_array(syslog_.hostname, &hostname_view))
+        hostname_view = ::safecpp::c_string_view::from_literal("-");
     // Facility local0, severity informational.
     if (syslog_.format == AccessLogSyslogFormat::Rfc5424) {
         header_length = snprintf(header,
                                  sizeof(header),
                                  "<134>1 %.24s %s rut-access %d - - ",
                                  line,
-                                 syslog_.hostname,
+                                 hostname_view.c_str(),
                                  syslog_.process_id);
     } else {
         time_t seconds = 0;
@@ -672,20 +686,33 @@ void AccessLogFlusher::send_syslog(const AccessLogEntry& entry, const char* line
             record_syslog_failure();
             return;
         }
-        static constexpr const char* months[] = {
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        const char* host = syslog_.address.ss_family == AF_UNIX ? "" : syslog_.hostname;
+        static constexpr ::safecpp::c_string_view months[] = {
+            ::safecpp::c_string_view::from_literal("Jan"),
+            ::safecpp::c_string_view::from_literal("Feb"),
+            ::safecpp::c_string_view::from_literal("Mar"),
+            ::safecpp::c_string_view::from_literal("Apr"),
+            ::safecpp::c_string_view::from_literal("May"),
+            ::safecpp::c_string_view::from_literal("Jun"),
+            ::safecpp::c_string_view::from_literal("Jul"),
+            ::safecpp::c_string_view::from_literal("Aug"),
+            ::safecpp::c_string_view::from_literal("Sep"),
+            ::safecpp::c_string_view::from_literal("Oct"),
+            ::safecpp::c_string_view::from_literal("Nov"),
+            ::safecpp::c_string_view::from_literal("Dec")};
+        const ::safecpp::c_string_view host = syslog_.address.ss_family == AF_UNIX
+                                                  ? ::safecpp::c_string_view::empty_view()
+                                                  : hostname_view;
         header_length = snprintf(header,
                                  sizeof(header),
                                  "<134>%s %2d %02d:%02d:%02d %s%s"
                                  "rut-access[%d]: ",
-                                 months[local.tm_mon],
+                                 months[local.tm_mon].c_str(),
                                  local.tm_mday,
                                  local.tm_hour,
                                  local.tm_min,
                                  local.tm_sec,
-                                 host,
-                                 *host ? " " : "",
+                                 host.c_str(),
+                                 host.empty() ? "" : " ",
                                  syslog_.process_id);
     }
     range_int<1, sizeof(header)> header_size;

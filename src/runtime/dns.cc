@@ -6,6 +6,7 @@
 #include "rut/common/types.h"
 #include "rut/platform/socket.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -95,6 +96,13 @@ void put(u8* p, u16 v) {
 }
 bool pending() {
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+}
+template <size_t N>
+[[nodiscard]] bool same_dns_name(const char (&lhs)[N], const char (&rhs)[N]) noexcept {
+    safecpp::c_string_view left;
+    safecpp::c_string_view right;
+    return safecpp::c_string_view::try_from_array(lhs, &left) &&
+           safecpp::c_string_view::try_from_array(rhs, &right) && left.equals(right);
 }
 // DNS names have at most 253 characters plus a terminator.
 bool copy_dns_name(char (&destination)[254], const char* source) {
@@ -191,7 +199,13 @@ bool dns_hostname(char* name) {
         return DnsAnswer::Invalid;
     i64 at = 12;
     char question[254]{};
-    if (!name_at(p, len, &at, question) || strcmp(question, name) != 0) return DnsAnswer::Invalid;
+    safecpp::c_string_view question_view;
+    safecpp::c_string_view expected_name;
+    if (!name_at(p, len, &at, question) ||
+        !safecpp::c_string_view::try_from_array(question, &question_view) ||
+        !safecpp::c_string_view::try_from_buffer(name, sizeof(question), &expected_name) ||
+        !question_view.equals(expected_name))
+        return DnsAnswer::Invalid;
     range_int<0, __int128_t{UINT32_MAX} + 1> question_at;
     if (!question_at.try_set(at) || (question_at + range_int<4, 5>{}).value() > len ||
         word(p + question_at.index()) != 1 ||
@@ -236,7 +250,7 @@ bool dns_hostname(char* name) {
         char target[254]{};
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kAnswers; ++i) {
             const auto& r = records[i.index()];
-            if (strcmp(r.owner, result.canonical) != 0) continue;
+            if (!same_dns_name(r.owner, result.canonical)) continue;
             if (r.type == 1) {
                 if (r.size != 4) return DnsAnswer::Invalid;
                 u32 address = 0;
@@ -262,7 +276,7 @@ bool dns_hostname(char* name) {
                 if (!record_data.try_set(r.data)) return DnsAnswer::Invalid;
                 const auto end = record_data + range_int{r.size};
                 if (!name_at(p, len, &pos, candidate) || pos != end.value() ||
-                    !dns_hostname(candidate) || (alias && strcmp(candidate, target) != 0))
+                    !dns_hostname(candidate) || (alias && !same_dns_name(candidate, target)))
                     return DnsAnswer::Invalid;
                 memcpy(target, candidate, sizeof(target));
                 alias = true;
@@ -271,7 +285,7 @@ bool dns_hostname(char* name) {
         }
         if (result.count) return alias ? DnsAnswer::Invalid : DnsAnswer::Addresses;
         if (!alias) return depth.to<unsigned>() ? DnsAnswer::Alias : DnsAnswer::Failure;
-        if (depth == 8 || !strcmp(target, result.canonical)) return DnsAnswer::Invalid;
+        if (depth == 8 || same_dns_name(target, result.canonical)) return DnsAnswer::Invalid;
         memcpy(result.canonical, target, sizeof(target));
     }
     return DnsAnswer::Invalid;
@@ -290,10 +304,21 @@ void DnsResolver::init() {
     const auto kN = read(kFd, contents, sizeof(contents) - 1);
     ::close(kFd);
     if (kN <= 0) return;
-    char* line = contents;
-    while (*line && count < 3) {
-        char* end = strchr(line, '\n');
-        if (end) *end = 0;
+    range_int<1, sizeof(contents)> read_bytes;
+    if (!read_bytes.try_set(kN)) return;
+    contents[read_bytes.index()] = '\0';
+    range_int<0, sizeof(contents)> pos;
+    while (pos.value() < read_bytes.value() && count < 3) {
+        if (contents[pos.index()] == '\0') break;
+        auto line_end = pos;
+        while (line_end.value() < read_bytes.value() && contents[line_end.index()] != '\0' &&
+               contents[line_end.index()] != '\n') {
+            if (!line_end.try_set((line_end + range_constant<1>()).value())) break;
+        }
+        const bool has_newline =
+            line_end.value() < read_bytes.value() && contents[line_end.index()] == '\n';
+        if (has_newline) contents[line_end.index()] = '\0';
+        char* line = contents + pos.index();
         while (*line == ' ' || *line == '\t') ++line;
         if (!strncmp(line, "nameserver", 10) && (line[10] == ' ' || line[10] == '\t')) {
             line += 10;
@@ -309,8 +334,8 @@ void DnsResolver::init() {
                 count = (slot + range_constant<1>()).to<decltype(count)>();
             }
         }
-        if (!end) break;
-        line = end + 1;
+        if (!has_newline) break;
+        if (!pos.try_set((line_end + range_constant<1>()).value())) break;
     }
 }
 [[nodiscard]] int DnsResolver::resolve(DnsQuery& q,
@@ -322,10 +347,14 @@ void DnsResolver::init() {
                                        u64* expires) {
     if (!host) return -1;
     if (!q.phase) {
+        safecpp::c_string_view host_view;
+        if (!safecpp::c_string_view::try_from_buffer(host, sizeof(q.name), &host_view)) return -1;
         constexpr auto kAddressSlots = sizeof(DnsResult::addresses) / sizeof(q.result.addresses[0]);
         for (auto& e : cache) {
+            safecpp::c_string_view cached_name;
             if (e.epoch != epoch || e.server != server || e.port != port || e.expires <= now ||
-                strcmp(e.name, host) != 0)
+                !safecpp::c_string_view::try_from_array(e.name, &cached_name) ||
+                !cached_name.equals(host_view))
                 continue;
             range_int<1, __int128_t{kAddressSlots} + 1> cached_count;
             if (!cached_count.try_set(e.result.count)) continue;

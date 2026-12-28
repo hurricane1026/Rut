@@ -5,6 +5,7 @@
 #include "rut/native_program.h"
 #include "rut/runtime/format_integer.h"
 #include "safecpp/checked_index_range.h"
+#include "safecpp/cstring_view.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -35,7 +36,7 @@ struct Writer {
             remaining = (remaining - written).max(range_constant<0>());
         }
     }
-    void text(const char* data) { bytes(data, strlen(data)); }
+    void text(SAFECPP_NUL_TERMINATED const char* data) { bytes(data, strlen(data)); }
     void number(u64 value) {
         char data[kFormatIntegerBufferSize];
         const Str formatted = format_unsigned_integer(value, data);
@@ -119,7 +120,7 @@ bool write_ebpf_plan_json(const NativeProgram& program, int fd) {
         writer.text(route.decision == ebpf::Decision::BodyCandidate ? "\"body-candidate\""
                                                                     : "\"userspace\"");
         writer.text(",\"reason\":");
-        const char* reason = ebpf::reason_name(route.reason);
+        SAFECPP_NUL_TERMINATED const char* reason = ebpf::reason_name(route.reason);
         StrLength reason_len;
         if (!reason_len.try_set(strlen(reason))) reason_len = {};
         writer.string(reason, reason_len.value());
@@ -160,8 +161,17 @@ bool export_ebpf_bytecode(const NativeProgram& program,
                     if (created[i.index()]) unlink(paths[i.index()]);
         }
     } outputs;
-    const char* const kSuffixes[] = {
-        "parser.bpf", "verdict.bpf", "packet-verdict.bpf", "handoff-commit.bpf", "json"};
+    static constexpr safecpp::c_string_view kSuffixes[] = {
+        safecpp::c_string_view::from_literal("parser.bpf"),
+        safecpp::c_string_view::from_literal("verdict.bpf"),
+        safecpp::c_string_view::from_literal("packet-verdict.bpf"),
+        safecpp::c_string_view::from_literal("handoff-commit.bpf"),
+        safecpp::c_string_view::from_literal("json")};
+    safecpp::c_string_view prefix_view;
+    if (!safecpp::c_string_view::try_from_buffer(prefix, sizeof(outputs.paths[0]), &prefix_view)) {
+        snprintf(error, error_size, "eBPF output path too long");
+        return false;
+    }
     const auto& code = program.ebpf_plan.bytecode;
     const auto& handoff = program.ebpf_plan.handoff;
     constexpr i64 kInstructionBytes = sizeof(ebpf::Instruction);
@@ -181,8 +191,8 @@ bool export_ebpf_bytecode(const NativeProgram& program,
         const int kLength = snprintf(outputs.paths[i.index()],
                                      sizeof(outputs.paths[i.index()]),
                                      "%s.%s",
-                                     prefix,
-                                     kSuffixes[i.index()]);
+                                     prefix_view.c_str(),
+                                     kSuffixes[i.index()].c_str());
         range_int<0, sizeof(outputs.paths[0])> path_length;
         if (!path_length.try_set(kLength)) {
             snprintf(error, error_size, "eBPF output path too long");
@@ -191,7 +201,8 @@ bool export_ebpf_bytecode(const NativeProgram& program,
         const int kFd =
             open(outputs.paths[i.index()], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (kFd < 0) {
-            snprintf(error, error_size, "cannot create eBPF output: %s", strerror(errno));
+            SAFECPP_NUL_TERMINATED const char* const kErr = strerror(errno);
+            snprintf(error, error_size, "cannot create eBPF output: %s", kErr);
             return false;
         }
         outputs.created[i.index()] = true;
