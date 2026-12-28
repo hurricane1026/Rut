@@ -46,6 +46,7 @@ def in_scope(path):
     return not (
         path.is_relative_to(ROOT / 'third_party')
         or path.is_relative_to(ROOT / 'libs/safecpp/clang/fixtures')
+        or path.is_relative_to(ROOT / 'libs/safecpp/tests')
         or path.is_relative_to(ROOT / 'clang/fixtures')
     )
 

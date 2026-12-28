@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 SAFECPP_ROOT = Path(__file__).resolve().parents[1]
-ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs' else SAFECPP_ROOT)
+ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs'
+        else SAFECPP_ROOT / 'tests' / 'compat')
 RAW_SLICE_MESSAGE = (
     'runtime calls raw SlicePool allocator/deallocator; use SliceLease or SliceSlot'
 )

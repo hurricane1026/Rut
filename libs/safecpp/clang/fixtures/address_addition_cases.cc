@@ -39,3 +39,20 @@ bool bounded_span(const void* buffer, u32 used, const void* data, u32 len) {
 bool raw_span(const void* data, u32 len, uintptr_t* end) {
     return raw_byte_span_address_end(data, len, end);
 }
+
+bool c_style_and_template_absolute(const void* buffer, u32 len, uintptr_t* end) {
+    const auto raw = (uintptr_t)buffer;
+    // expected-warning@+1 {{use bounded offsets for address arithmetic}}
+    return !add_overflow(raw, len, end);
+}
+
+template <typename Size>
+bool template_checked_offset(const void* base, const void* cur, Size len, uintptr_t* end) {
+    const auto b = reinterpret_cast<uintptr_t>(base);
+    const auto c = reinterpret_cast<uintptr_t>(cur);
+    return !add_overflow(c - b, len, end);
+}
+
+bool call_template_offset(const void* base, const void* cur, u32 len, uintptr_t* end) {
+    return template_checked_offset(base, cur, len, end);
+}

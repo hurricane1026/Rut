@@ -13,7 +13,8 @@ import sys
 from safecpp_results import Result, SuccessCache, write_sarif
 
 INCLUDE = Path(__file__).resolve().parents[1] / 'include'
-GATES = ('cfg', 'pointer', 'heap', 'allocator')
+GATES = ('cfg', 'pointer', 'heap', 'allocator', 'init', 'reset', 'lifetime', 'shard', 'sensitive',
+         'cstring')
 COMPLETION = 'safecpp-uaf-complete: '
 
 
@@ -23,7 +24,9 @@ def selected_gates(value):
         return GATES
     for name in names:
         if name not in (*GATES, 'borrow'):
-            raise argparse.ArgumentTypeError(f'unknown check {name!r}, use cfg, borrow, pointer, heap or allocator')
+            raise argparse.ArgumentTypeError(
+                f'unknown check {name!r}, use cfg, borrow, pointer, heap, allocator, init, reset, '
+                'lifetime, shard, sensitive or cstring')
     if 'borrow' in names:
         names.append('cfg')
     return tuple(gate for gate in GATES if gate in names)
@@ -42,7 +45,7 @@ def gate_flags(gates, checkout):
 
 
 def filter_check_flags(flags):
-    """Drop warning suppression flags that would hide built-in CFG checks."""
+    """Drop warning suppression flags that would hide built-in checks."""
     filtered = []
     index = 0
     while index < len(flags):
@@ -72,9 +75,6 @@ def compile_flags(entry):
         next(args, None)
     flags = []
     for flag in args:
-        if flag == '--config' or flag.startswith('--config='):
-            raise ValueError(
-                f'{flag}: compilation database config files are unsupported; expand arguments')
         if flag == '-Xclang':
             operand = next(args, None)
             if operand is None:
@@ -85,13 +85,14 @@ def compile_flags(entry):
                     raise ValueError(f'malformed {flag} {operand} output sequence')
                 continue
             flags.extend((flag, operand))
-        elif flag in ('-o', '-MF', '-MT', '-MQ', '-MJ', '-serialize-diagnostics',
-                    '--serialize-diagnostics'):
+        elif flag in ('-o', '-MF', '-MT', '-MQ', '-MJ', '--serialize-diagnostics',
+                      '-serialize-diagnostics'):
             if next(args, None) is None:
                 raise ValueError(f'missing argument for {flag}')
-        elif flag in ('-c', '-w', '-MD', '-MMD', '-MP', '-MG', '-save-temps', '--save-temps',
-                      '-save-temps=obj', '--save-temps=obj', '-save-temps=cwd',
-                      '--save-temps=cwd'):
+        elif flag in ('-c', '-w', '-MD', '-MMD', '-MP', '-MG'):
+            continue
+        elif (flag in ('-save-temps', '--save-temps') or
+              flag.startswith(('-save-temps=', '--save-temps='))):
             continue
         elif flag.startswith('-Wp,'):
             parts = flag.split(',')[1:]
@@ -115,11 +116,46 @@ def compile_flags(entry):
     return flags
 
 
-def commands(database, files):
+def has_std_flag(flags):
+    for flag in flags:
+        if flag == '--std' or flag == '-std' or flag.startswith(('-std=', '--std=')):
+            return True
+    return False
+
+
+def strip_std_flags(flags):
+    stripped = []
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag in ('-std', '--std'):
+            index += 2
+            continue
+        if flag.startswith(('-std=', '--std=')):
+            index += 1
+            continue
+        stripped.append(flag)
+        index += 1
+    return stripped
+
+
+def valid_std(value):
+    if not value or value.startswith('-') or any(ch.isspace() for ch in value):
+        raise argparse.ArgumentTypeError(
+            f'invalid C++ standard {value!r}, e.g. c++14, c++17, c++20, c++23, c++26')
+    return value
+
+
+def commands(database, files, std=None, extra_has_std=False):
     requested = {Path(f).resolve() for f in files}
     if not database:
         for path in sorted(requested):
-            yield Path.cwd(), path, ['-std=c++23', str(path)]
+            flags = [str(path)]
+            if std:
+                flags.insert(0, f'-std={std}')
+            elif not extra_has_std:
+                flags.insert(0, '-std=c++23')
+            yield Path.cwd(), path, flags
         return
     if database.is_dir():
         database = database / 'compile_commands.json'
@@ -136,13 +172,21 @@ def commands(database, files):
                 '.cc', '.cpp', '.cxx', '.c++', '.cppm'):
             continue
         seen.add(path)
-        yield cwd, path, compile_flags(entry)
+        flags = compile_flags(entry)
+        if std:
+            flags = [f'-std={std}', *strip_std_flags(flags)]
+        yield cwd, path, flags
     if requested - seen:
         raise ValueError('missing compile commands for ' + ', '.join(map(str, sorted(requested - seen))))
 
 
 def check(compiler, plugin, gates, checkout, cwd, source, flags, cache):
     flags = [*flags, '-I', str(INCLUDE)]
+    if 'cfg' in gates:
+        # Keep cache preprocessing and the actual syntax check identical.
+        flags.append('-DSAFECPP_ANALYZE_INIT')
+    if 'reset' in gates:
+        flags.append('-DSAFECPP_ANALYZE_RESET')
     command = [compiler, *flags, '-fsyntax-only', '-fno-color-diagnostics',
                '-Xclang', '-load', '-Xclang', plugin, *gate_flags(gates, checkout)]
     receipt = None
@@ -184,15 +228,19 @@ def main(argv, *, cfg_only=False):
         parser.set_defaults(checks=('cfg',))
     else:
         commands_parser = parser.add_subparsers(required=True)
-        parser = commands_parser.add_parser('check', help='check C++ lifetimes',
-                                            description='Check C++ lifetimes with Clang.')
+        parser = commands_parser.add_parser('check', help='check C++ lifetimes and initialization',
+                                            description='Check C++ lifetimes and initialization with Clang.')
         parser.add_argument('--checks', type=selected_gates, default=GATES, metavar='LIST',
-                            help='comma-separated cfg, borrow, pointer, heap, allocator '
-                                 '(default: all). CFG and borrow always run together.')
+                            help='comma-separated cfg, borrow, pointer, heap, allocator, init, '
+                                 'reset, lifetime, shard, sensitive, cstring (default: all). '
+                                 'CFG and borrow always run together.')
     parser.usage = '%(prog)s [options] [FILE ...] [-- CLANG_FLAGS ...]'
     parser.add_argument('files', nargs='*', metavar='FILE', help='C++ source files')
     parser.add_argument('-p', '--build-path', type=Path,
                         help='compile_commands.json or its directory (default to all C++ entries)')
+    parser.add_argument('--std', type=valid_std, metavar='STD',
+                        help='C++ language standard (e.g. c++14, c++17, c++20, c++23, c++26; '
+                             'default: c++23 for standalone files, database flag for -p)')
     parser.add_argument('-j', '--jobs', type=int, default=1, help='concurrent Clang jobs (default: 1)')
     parser.add_argument('--incremental', action='store_true',
                         help='reuse clean results after checking compiler inputs')
@@ -218,7 +266,8 @@ def main(argv, *, cfg_only=False):
     compiler = str(Path(args.clang).absolute()) if '/' in args.clang else args.clang
     failed = 0
     try:
-        jobs = list(commands(args.build_path, args.files))
+        jobs = list(commands(args.build_path, args.files,
+                             std=args.std, extra_has_std=has_std_flag(extra)))
         if not jobs:
             parser.error('no C++ compile commands selected')
         checkout = ''
@@ -249,7 +298,8 @@ def main(argv, *, cfg_only=False):
                 flags = filter_check_flags([*flags, *extra])
             else:
                 flags = [*flags, *extra]
-            return check(compiler, plugin, args.checks, checkout, cwd, source, flags, cache)
+            return check(compiler, plugin, args.checks, checkout, cwd, source,
+                         flags, cache)
 
         results = []
         report_root = Path(checkout or '.').resolve()

@@ -21,7 +21,7 @@ class TlcCase:
     name: str
     module: str
     constants: str
-    expected: str = "success"  # "success", "safety", or "liveness"
+    expected: str = "success"  # "success", "safety", "liveness", or "deadlock"
     invariant: str = "Safety"
     property_name: str | None = "Settles"
     spec_name: str = "Spec"
@@ -34,7 +34,7 @@ def classify_tlc_output(
     *,
     invariant: str = "Safety",
 ) -> str:
-    """Classify TLC exit status and output into success / safety / liveness / error."""
+    """Classify TLC exit status and output into success / safety / liveness / deadlock / error."""
     if (
         returncode == 0
         and "Model checking completed" in output
@@ -47,6 +47,8 @@ def classify_tlc_output(
     ):
         return "safety"
     if "State 1:" in output:
+        if returncode == 11 and "Error: Deadlock reached." in output:
+            return "deadlock"
         if returncode == 12 and f"Invariant {invariant} is violated" in output:
             return "safety"
         if returncode == 13 and "Temporal properties were violated" in output:
@@ -146,7 +148,11 @@ def main() -> int:
     parser.add_argument("--invariant", default="Safety")
     parser.add_argument("--property", dest="property_name", default=None)
     parser.add_argument("--constants", default="")
-    parser.add_argument("--expected", default="success", choices=("success", "safety", "liveness"))
+    parser.add_argument(
+        "--expected",
+        default="success",
+        choices=("success", "safety", "liveness", "deadlock"),
+    )
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
 

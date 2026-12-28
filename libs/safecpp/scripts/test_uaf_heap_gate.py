@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 
 SAFECPP_ROOT = Path(__file__).resolve().parents[1]
-ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs' else SAFECPP_ROOT)
+ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs'
+        else SAFECPP_ROOT / 'tests' / 'compat')
 HEAP_ALLOC_MESSAGE = (
     'runtime calls raw heap allocator/deallocator; use Arena, SlicePool, or SlabPool'
 )

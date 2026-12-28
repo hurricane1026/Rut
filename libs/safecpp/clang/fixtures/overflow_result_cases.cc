@@ -44,3 +44,21 @@ bool missing_annotation(int a, int b, int* out) {
     }
     return true;
 }
+
+[[nodiscard]] bool ternary_status(int a, int b, int* out) {
+    // expected-warning@+1 {{checked arithmetic requires an explicit return}}
+    return add_overflow(a, b, out) ? false : true;
+}
+
+[[nodiscard]] bool lambda_checked(int a, int b, int* out) {
+    auto fn = [&] [[nodiscard]] (int x, int y) -> bool {
+        if (sub_overflow(x, y, out)) return false;
+        return true;
+    };
+    return fn(a, b);
+}
+
+void void_wrapper_rejects(int a, int b, int* out) {
+    // expected-warning@+1 {{checked arithmetic requires an explicit return}}
+    if (add_overflow(a, b, out)) return;
+}

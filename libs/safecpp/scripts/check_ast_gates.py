@@ -229,6 +229,8 @@ def tracked_gate_inputs():
     names = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT)
     return {ROOT / name for name in names.decode().split('\0')
             if not name.startswith('third_party/') and
+            not (name.startswith('libs/safecpp/tests/') and
+                 name != 'libs/safecpp/tests/test_safecpp_headers.cc') and
             (Path(name).suffix in GATE_EXTENSIONS or
              (name.endswith('.in') and Path(name[:-3]).suffix in GATE_EXTENSIONS))}
 
@@ -1165,7 +1167,7 @@ def main():
                     *ISYSTEM_FLAGS, '-std=c++23',
                     FIXTURES_DIR / 'uaf_cfg_gate_cases.cc'], check=True)
     verify_fixture([args.clang, *load_plugin, '-Xclang', '-add-plugin', '-Xclang',
-                    'safecpp-uaf-cfg-gate', '-Xclang', '-verify', '-std=c++23',
+                    'safecpp-uaf-cfg-gate', '-Xclang', '-verify', '-ferror-limit=0', '-std=c++23',
                     '-I', SAFECPP_INCLUDE, FIXTURES_DIR / 'uaf_resource_cases.cc'], check=True)
     cast_check = ['-Xclang', '-add-plugin', '-Xclang', 'rut-explicit-cast-style']
     verify_fixture([args.clang, '-fsyntax-only', '-Xclang', '-load', '-Xclang',
@@ -1307,6 +1309,13 @@ def main():
                     flags += ('-ferror-limit=0', '-Xclang', '-verify=expected,escape')
                 elif path.name == 'uaf_contract_cases.cc':
                     flags += ('-Xclang', '-verify')
+                elif path.name in (
+                    'uaf_resource_cases.cc', 'uaf_view_cases.cc', 'uaf_init_contract_cases.cc',
+                    'uaf_span_cases.cc', 'uaf_loop_cases.cc', 'uaf_interval_cases.cc',
+                    'uaf_input_cases.cc', 'uaf_callback_cases.cc',
+                    'uaf_storage_invalidation_cases.cc', 'uaf_reentrant_cases.cc',
+                ):
+                    flags += ('-ferror-limit=0', '-DSAFECPP_ANALYZE_INIT')
                 elif path.name == 'uaf_cfg_gate_cases.cc':
                     flags += ('-Xclang', '-verify=typestate')
             elif path.parent == ROOT / 'scripts/musl_derisk':
@@ -1364,9 +1373,17 @@ def main():
                                              (args.require_checked_operands and
                                               in_cast_scope(input_file))):
                 compiler += arithmetic_check
-        if production or args.uaf_coverage:
+        is_upstream_uaf_fixture = (
+            input_file.parent == FIXTURES_DIR and input_file.name in (
+                'uaf_resource_cases.cc', 'uaf_view_cases.cc', 'uaf_init_contract_cases.cc',
+                'uaf_span_cases.cc', 'uaf_loop_cases.cc', 'uaf_interval_cases.cc',
+                'uaf_input_cases.cc', 'uaf_callback_cases.cc',
+                'uaf_storage_invalidation_cases.cc', 'uaf_reentrant_cases.cc',
+            )
+        )
+        if (production or args.uaf_coverage) and not is_upstream_uaf_fixture:
             compiler += uaf_checks
-        if args.uaf_coverage and input_file.suffix != '.c':
+        if args.uaf_coverage and input_file.suffix != '.c' and not is_upstream_uaf_fixture:
             compiler += BORROW_FLAGS
         if (production and parameter_files) or args.uaf_coverage:
             compiler.append('-H')
@@ -1429,7 +1446,8 @@ def main():
                 cwd, input_file, run.stderr, parameter_files, parameter_file_names)
         gate_seen = set()
         if args.uaf_coverage:
-            verify_uaf_completion(cwd, input_file, run.stderr, accepted_uaf)
+            if not is_upstream_uaf_fixture:
+                verify_uaf_completion(cwd, input_file, run.stderr, accepted_uaf)
             gate_seen = included_parameter_files(cwd, input_file, run.stderr, gate_headers, gate_names)
             gate_seen.add(input_file)
         return sites, covered, parameter_keys, strict_observed, gate_seen

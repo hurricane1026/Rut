@@ -65,4 +65,27 @@ bool instantiate_template(i64 a, WireLength b) {
     return template_mixed(a, b);
 }
 
+bool rejected_relational_and_lambda(i64 s, u64 u, u16 s16) {
+    // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
+    bool r1 = (s > u);
+    // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
+    bool r2 = (u <= s);
+    // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
+    bool r3 = (s >= s16);
+    auto cmp = [s, u]() {
+        // expected-warning@+1 {{mixed signed and unsigned integer comparison}}
+        return s != u;
+    };
+    return r1 || r2 || r3 || cmp();
+}
+
+bool accepted_same_signedness_and_constexpr(i64 s, u64 u, u16 a16, u16 b16) {
+    if (a16 < b16 || a16 == 0) return true;
+    if (u >= 0u && u < 100u) return true;
+    if constexpr (sizeof(i64) == 8) {
+        return s >= -10 && s <= 10;
+    }
+    return false;
+}
+
 }  // namespace rut

@@ -125,4 +125,30 @@ const char* ordinary_pointer(const Borrow& value) {
     return value.operator->();
 }
 
+// Multi-region invalidation & view-region redeclaration contract checks.
+struct SAFECPP_SLOT RegionCell {
+    SAFECPP_VIEW_REGION(head) const char* head() const;
+    SAFECPP_INVALIDATES_REGION(head) SAFECPP_INVALIDATES_REGION(tail) void reorder_ok();
+    // expected-note@+1 {{first declaration is here}}
+    SAFECPP_INVALIDATES_REGION(head) void widen_bad();
+    SAFECPP_INVALIDATES void narrow_ok();
+};
+
+SAFECPP_INVALIDATES_REGION(tail) SAFECPP_INVALIDATES_REGION(head) void RegionCell::reorder_ok() {}
+// expected-error@+1 {{resource contract must be declared on the first declaration}}
+SAFECPP_INVALIDATES_REGION(head) SAFECPP_INVALIDATES_REGION(tail) void RegionCell::widen_bad() {}
+SAFECPP_INVALIDATES_REGION(head) void RegionCell::narrow_ok() {}
+
+// Lambda escaping a noescape pointer parameter (both returned and stored closures).
+auto bad_lambda_capture_noescape(const char* data SAFECPP_NOESCAPE) {
+    // expected-error@+1 2 {{borrowed view escapes}}
+    return [data] { return data[0]; };
+}
+
+void bad_lambda_stored_noescape(const char* data SAFECPP_NOESCAPE) {
+    // expected-error@+1 {{borrowed view escapes}}
+    auto fn = [data] { return data[0]; };
+    (void)fn();
+}
+
 }  // namespace contract_tests

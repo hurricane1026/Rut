@@ -278,6 +278,13 @@ void range_value_bound(range_int<0, 256> end) {
     }
 }
 
+void compact_range_u32_bound(range_u32<0, (i64{1} << 31)> size, range_u32<0, (i64{1} << 31)> cap) {
+    for (i64 i = 0; i < size.value(); ++i) {
+    }
+    const auto sum = size + cap;
+    (void)sum;
+}
+
 void range_converted_bound(range_int<0, 256> end) {
     for (u16 i = 0; i <= end.to<u16>(); ++i) {
     }

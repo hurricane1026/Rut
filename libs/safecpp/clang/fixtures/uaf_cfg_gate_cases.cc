@@ -1067,6 +1067,27 @@ inline void nested_owner_ref_invalidated_by_enclosing_slab(SlabPool<SlabHolder>&
     cached2[0] = 2;
 }
 
+struct SiblingSlots {
+    SliceSlot first;
+    SliceSlot second;
+};
+
+inline void sibling_slot_lifetimes(SlabPool<SiblingSlots>& pool, SlicePool& slices,
+                                   SlabSlot<SiblingSlots>& outer) {
+    SiblingSlots* holder = outer.resolve(pool);
+    SliceSlot& first = holder->first;
+    u8* old = first.data();
+    u8* keep = holder->second.data();
+    first.release(slices);
+    (void)holder->second.empty();
+    keep[0] = 1;
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    old[0] = 2;
+    outer.release(pool);
+    // expected-warning@+1 {{use of pointer or reference alias after owning lease/slot}}
+    keep[0] = 3;
+}
+
 // Aggregate pointer and reference aliases normalize embedded owner identity across accesses.
 inline void aggregate_aliases_normalize_embedded_owners(SlabPool<SlabHolder>& slab_pool,
                                                         SlicePool& slice_pool,

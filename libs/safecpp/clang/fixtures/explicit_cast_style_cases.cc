@@ -87,3 +87,23 @@ struct Box {
 Box class_constructor(i64 value) {
     return Box(value);
 }
+
+enum class SmallMode : unsigned char { Off = 0, On = 1 };
+
+Count lambda_named_cast(int value) {
+    auto fn = [value]() {
+        // expected-warning@+1 {{static_cast is prohibited}}
+        return static_cast<Count>(value);
+    };
+    return fn();
+}
+
+unsigned char c_style_in_conditional(bool flag, int a, int b) {
+    // expected-warning@+1 {{C-style casts are prohibited}}
+    return flag ? (unsigned char)a : 0;
+}
+
+unsigned same_type_constexpr() {
+    constexpr unsigned kVal = unsigned{7};
+    return kVal;
+}

@@ -212,6 +212,13 @@ add_library(rut_runtime STATIC
     runtime/route_table.cc
     runtime/route_trie.cc
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set_source_files_properties(
+        runtime/hpack.cc
+        runtime/idle_trim_window.cc
+        PROPERTIES COMPILE_OPTIONS "-fconstexpr-steps=4194304"
+    )
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_sources(rut_runtime PRIVATE runtime/l4_proxy.cc runtime/l4_udp_proxy.cc)

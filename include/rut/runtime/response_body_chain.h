@@ -162,31 +162,56 @@ struct ResponseBodyChain {
                 first = next.transfer();
             }
         };
+        auto alloc_and_init = [&](SlicePool::BulkDirtyLength* previous_dirty) -> SliceLease {
+            if (missing > range_int{kPayload}.value() || size >= bulk_after) {
+                SliceLease bulk = pool.alloc_response_body_bulk_lease(previous_dirty);
+                if (bulk) return bulk.transfer();
+            }
+            return pool.alloc_lease();
+        };
+        auto init_node = [](Node* node, SlicePool::BulkDirtyLength previous_dirty) {
+            node->len = node->offset = 0;
+            node->dirty_end = (previous_dirty - range_constant<kHeader>())
+                                  .max(range_constant<0>())
+                                  .to<decltype(node->dirty_end)>();
+        };
+        if (missing != 0) {
+            SlicePool::BulkDirtyLength previous_dirty;
+            SliceLease node_lease = alloc_and_init(&previous_dirty);
+            if (!node_lease) {
+                rollback();
+                return false;
+            }
+            ::new (node_lease.data()) Node;
+            first.store_into_empty(node_lease.transfer());
+            Node* node = first.get();
+            init_node(node, previous_dirty);
+            last = node;
+            BodySize capacity;
+            if (!capacity.try_set(payload_capacity(pool, node)) || capacity.value() == 0) {
+                rollback();
+                return false;
+            }
+            missing = (missing - capacity).max(range_constant<0>());
+        }
+        auto attach_next = [](Node* current,
+                              SliceLease lease RUT_PARAM_TYPESTATE(unconsumed)) -> Node* {
+            current->next.store_into_empty(lease.transfer());
+            return current->next.get();
+        };
         while (missing != 0) {
             // Appends arrive one receive at a time, so judge by what the body
             // has proven: once it outgrew `bulk_after` (or this append alone
             // needs more than one slice), prefer one bulk node over slices.
             SlicePool::BulkDirtyLength previous_dirty;
-            auto alloc_node = [&]() -> SliceLease {
-                if (missing > range_int{kPayload}.value() || size >= bulk_after) {
-                    SliceLease bulk = pool.alloc_response_body_bulk_lease(&previous_dirty);
-                    if (bulk) return bulk.transfer();
-                }
-                return pool.alloc_lease();
-            };
-            SliceLease node_lease = alloc_node();
+            SliceLease node_lease = alloc_and_init(&previous_dirty);
             if (!node_lease) {
                 rollback();
                 return false;
             }
-            auto& link = last ? last->next : first;
             ::new (node_lease.data()) Node;
-            link.store_into_empty(node_lease.transfer());
-            auto* node = link.get();
-            node->len = node->offset = 0;
-            node->dirty_end = (previous_dirty - range_constant<kHeader>())
-                                  .max(range_constant<0>())
-                                  .to<decltype(node->dirty_end)>();
+            Node* node = attach_next(last, node_lease.transfer());
+            init_node(node, previous_dirty);
             last = node;
             BodySize capacity;
             if (!capacity.try_set(payload_capacity(pool, node)) || capacity.value() == 0) {

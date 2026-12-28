@@ -65,4 +65,32 @@ inline void bad_raw_heap() {
     delete nt;
 }
 
+template <typename T>
+inline T* bad_template_new() {
+    // expected-warning@+1 {{runtime uses raw heap new/delete}}
+    return new T{};
+}
+
+template <typename T>
+inline void bad_template_delete(T* p) {
+    // expected-warning@+1 {{runtime uses raw heap new/delete}}
+    delete p;
+}
+
+inline void bad_lambda_and_template_heap() {
+    auto alloc = []() -> Widget* {
+        // expected-warning@+1 {{runtime uses raw heap new/delete}}
+        return new Widget{3};
+    };
+    Widget* p = alloc();
+    bad_template_delete(p);
+    Widget* q = bad_template_new<Widget>();
+    // expected-warning@+1 {{runtime uses raw heap new/delete}}
+    delete q;
+}
+
+inline Widget* legal_array_placement(void* storage) {
+    return new (storage) Widget[2]{Widget{1}, Widget{2}};
+}
+
 }  // namespace rut

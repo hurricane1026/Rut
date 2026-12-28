@@ -10,7 +10,8 @@ import sys
 import tempfile
 
 SAFECPP_ROOT = Path(__file__).resolve().parents[1]
-ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs' else SAFECPP_ROOT)
+ROOT = (SAFECPP_ROOT.parents[1] if SAFECPP_ROOT.name == 'safecpp' and SAFECPP_ROOT.parent.name == 'libs'
+        else SAFECPP_ROOT / 'tests' / 'compat')
 MESSAGE = 'mixed signed and unsigned integer comparison; align operand types or widen via range_int'
 
 
