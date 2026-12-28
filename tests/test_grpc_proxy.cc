@@ -3068,10 +3068,11 @@ TEST(grpc_proxy, idle_downstream_pump_does_not_synthesize_upstream_receive) {
     u8 output[512]{};
     CHECK_EQ(grpc_pump_downstream(&loop, downstream[0], output, sizeof(output)), 0);
     CHECK_FALSE(loop.receive_submitted);
-    CHECK_EQ(loop.downstream_sends, 0);
-    CHECK_EQ(upstream_h2.grpc.active, 2);
+    CHECK_EQ(loop.downstream_sends, 0u);
+    CHECK_EQ(upstream_h2.grpc.active, 2u);
 
     auto* active = exchanges[1];
+    REQUIRE(active);
     active->response_headers_sent = true;
     active->download_len = 17;
     memset(active->download, 'a', 17);
