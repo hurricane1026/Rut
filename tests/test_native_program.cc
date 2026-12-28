@@ -185,7 +185,7 @@ route GET "/plain" { return 204 }
         "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..DA0ODxAREhMUFRYX..NrSete004ormCLko4Mh23Q";
     char key[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        key[i.index()] = static_cast<char>(i.value());
+        key[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweThreadBinding binding;
@@ -205,7 +205,7 @@ route GET "/plain" { return 204 }
         conn.json_arena.backend.pool = &pool;
         struct Case {
             const char* input;
-            int status;
+            u16 status;
         };
         const Case cases[] = {{compact, 204}, {empty, 403}, {"bad", 401}};
         for (const auto& item : cases) {
@@ -221,7 +221,7 @@ route GET "/plain" { return 204 }
             const auto result = jit::HandlerResult::unpack(config.routes[0].fn(
                 &conn, &ctx, reinterpret_cast<const u8*>(request), length.to<unsigned>(), nullptr));
             CHECK_EQ(result.status_code, item.status);
-            if (item.status == 204) CHECK_EQ(conn.json_arena.space_used(), 24);
+            if (item.status == 204) CHECK_EQ(conn.json_arena.space_used(), u64{24});
             conn.json_arena.reset();
         }
         conn.json_arena.destroy();

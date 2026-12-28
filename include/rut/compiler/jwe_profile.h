@@ -4,7 +4,7 @@
 #include "rut/compiler/password_profile.h"
 
 namespace rut::rir {
-inline bool function_uses_jwe(const Function& fn) {
+[[nodiscard]] inline bool function_uses_jwe(const Function& fn) {
     if (!fn.blocks) return false;
     range_int<0, Function::kMaxVerifiedBlocks + 1> count;
     if (!count.try_set(fn.block_count)) return true;
@@ -22,7 +22,7 @@ inline bool function_uses_jwe(const Function& fn) {
     return false;
 }
 
-inline bool jwe_profile_valid(const Function& fn) {
+[[nodiscard]] inline bool jwe_profile_valid(const Function& fn) {
     if (!function_uses_jwe(fn)) return true;
     if (!fn.blocks || fn.is_timer || !fn.route_pattern.len.value() || fn.yield_count ||
         function_uses_password(fn) || function_uses_http_call(fn) || function_uses_http_race(fn))
@@ -52,8 +52,8 @@ inline bool jwe_profile_valid(const Function& fn) {
     for (range_int<0, Function::kMaxVerifiedBlocks + 1> b; b.value() < count.value();) {
         const auto* term = fn.blocks[b.index()].terminator();
         if (!term) return false;
-        const auto edges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
-        for (range_int<0, 3> e; e.value() < edges;) {
+        const auto kEdges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
+        for (range_int<0, 3> e; e.value() < kEdges;) {
             Index target;
             if (!target.try_set(term->imm.block_targets[e.index()].id) ||
                 target.value() >= count.value())
@@ -80,8 +80,8 @@ inline bool jwe_profile_valid(const Function& fn) {
         if (!slot.try_set(head.value())) return false;
         const auto* term = fn.blocks[queue[slot.index()].index()].terminator();
         if (!term) return false;
-        const auto edges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
-        for (range_int<0, 3> e; e.value() < edges;) {
+        const auto kEdges = term->op == Opcode::Br ? 2 : term->op == Opcode::Jmp ? 1 : 0;
+        for (range_int<0, 3> e; e.value() < kEdges;) {
             Index target;
             if (!target.try_set(term->imm.block_targets[e.index()].id) ||
                 target.value() >= count.value() || indegree[target.index()].value() == 0)
@@ -99,7 +99,6 @@ inline bool jwe_profile_valid(const Function& fn) {
         }
         if (!head.try_set((head + range_constant<1>()).value())) return false;
     }
-    if (tail.value() != count.value()) return false;
-    return true;
+    return tail.value() == count.value();
 }
 }  // namespace rut::rir

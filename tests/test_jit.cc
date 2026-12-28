@@ -719,7 +719,7 @@ route GET "/plain" { return 204 }
         "eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..DA0ODxAREhMUFRYX..NrSete004ormCLko4Mh23Q";
     char key[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        key[i.index()] = static_cast<char>(i.value());
+        key[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweThreadBinding binding;
@@ -740,9 +740,10 @@ route GET "/plain" { return 204 }
         rir::Instruction* decrypt = nullptr;
         for (auto b : checked_index_range<rir::Function::kMaxVerifiedBlocks>::constant<
                  rir::Function::kMaxVerifiedBlocks>()) {
-            if (b.value() >= f.block_count) break;
+            if (b.value() >= range_int{f.block_count}.value()) break;
             const auto& block = f.blocks[b.index()];
-            for (range_int<0, __int128_t{UINT32_MAX} + 1> n; n.value() < block.inst_count;) {
+            for (range_int<0, __int128_t{UINT32_MAX} + 1> n;
+                 n.value() < range_int{block.inst_count}.value();) {
                 if (block.insts[n.index()].op == rir::Opcode::JweDecryptDirA256Gcm) {
                     decrypt = &block.insts[n.index()];
                     REQUIRE(found.try_set((found + range_constant<1>()).value()));
@@ -781,7 +782,7 @@ route GET "/plain" { return 204 }
         connection.json_arena.backend.pool = &pool;
         struct Case {
             const char* input;
-            int status;
+            u16 status;
         };
         const Case cases[] = {{compact, 204}, {empty, 403}, {"bad", 401}};
         for (const auto& item : cases) {
@@ -799,7 +800,7 @@ route GET "/plain" { return 204 }
                                                               length.to<unsigned>(),
                                                               nullptr));
             CHECK_EQ(result.status_code, item.status);
-            if (item.status == 204) CHECK_EQ(connection.json_arena.space_used(), 24);
+            if (item.status == 204) CHECK_EQ(connection.json_arena.space_used(), u64{24});
             connection.reset();
             connection.json_arena.backend.pool = &pool;
         }
