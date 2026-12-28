@@ -68,7 +68,7 @@ inline void grpc_json_skip_space(Str source, i64* cursor) {
     const auto total = payload + range_constant<5>();
     if (capacity < total.value() || !out) return GrpcJsonError::ShortOutput;
     range_int<0, 256> high;
-    if (!high.try_set(payload.value() / 256)) return GrpcJsonError::Invalid;
+    if (!high.try_set(payload.divided_by<256>().value())) return GrpcJsonError::Invalid;
     out[0] = 0;
     out[1] = 0;
     out[2] = 0;
@@ -83,7 +83,7 @@ inline void grpc_json_skip_space(Str source, i64* cursor) {
         } else {
             const auto low = bounded_remainder<128>(n.to_u64()) + range_constant<128>();
             range_int<0, 9> upper;
-            if (!upper.try_set(n.value() / 128)) return GrpcJsonError::Invalid;
+            if (!upper.try_set(n.divided_by<128>().value())) return GrpcJsonError::Invalid;
             out[6] = low.to<u8>();
             out[7] = upper.to<u8>();
         }

@@ -17,7 +17,7 @@ TEST(grpc_json, request) {
     CHECK(grpc_json_encode_request(
               reinterpret_cast<const u8*>(input), sizeof(input) - 1, out, sizeof(out), &n) ==
           GrpcJsonError::None);
-    CHECK_EQ(n, sizeof(expected));
+    CHECK_EQ(n, range_constant<sizeof(expected)>().value());
     CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
     const char* invalid[] = {"{}",
                              "{\"text\":null}",
@@ -25,16 +25,19 @@ TEST(grpc_json, request) {
                              "{\"other\":\"x\"}",
                              "{\"text\":\"\\ud800\"}",
                              "{\"text\":\"x\"}x"};
-    for (auto s : invalid)
+    for (auto s : invalid) {
+        range_int<0, kGrpcJsonMaxInput> len;
+        CHECK(len.try_set(strlen(s)));
         CHECK(grpc_json_encode_request(
-                  reinterpret_cast<const u8*>(s), strlen(s), out, sizeof(out), &n) ==
+                  reinterpret_cast<const u8*>(s), len.value(), out, sizeof(out), &n) ==
               GrpcJsonError::Invalid);
+    }
     const char escaped[] = "{\"text\":\"\\u0000\\\"\\n\\ud83d\\ude00\"}";
     CHECK(grpc_json_encode_request(
               reinterpret_cast<const u8*>(escaped), sizeof(escaped) - 1, out, sizeof(out), &n) ==
           GrpcJsonError::None);
     const u8 bytes[] = {0, 0, 0, 0, 9, 10, 7, 0, '"', '\n', 0xf0, 0x9f, 0x98, 0x80};
-    CHECK_EQ(n, sizeof(bytes));
+    CHECK_EQ(n, range_constant<sizeof(bytes)>().value());
     CHECK_EQ(memcmp(out, bytes, sizeof(bytes)), 0);
 }
 
