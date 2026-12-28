@@ -96,7 +96,7 @@ K047 的 HTTP/1 chunked 请求可通过 CLI 选项显式启用有界完整缓冲
 | K050 | OpenAPI 响应校验 | 部分支持 | [离线生成的有界请求和响应校验](openapi-response.md)通过固定 HTTPS `httpCall` 验证单一路径的 JSON 200 响应 | 仅固定端点与闭合 JSON 子集；缺通用透明代理响应、其他状态及流式校验 | S2.3 |
 | K051 | JSON/XML 结构、深度与大小防护 | 部分支持 | JSON 解析有可配置的字节/节点/深度边界与失败语义 | XML 有界解析（`P3`）及各协议独立 envelope/body 边界 | S3.3 |
 | K052 | 注入攻击与 Bot 防护 | 部分支持 | Vectorscan 正则、`StrRegexMatch`、`StrTransform` 与已合并有界循环 | 缺规则集/策略模块与生产容量审计（`P3`） | S3.1 |
-| K053 | WAF/WAAP/API 安全集成 | 缺失 | 无 | `P1`（`httpCall`）+ `P2`（体读取）+ `.rut` 连接器 | S2.3 |
+| K053 | WAF/WAAP/API 安全集成 | 部分支持 | 固定 HTTPS 策略服务的有界订单正文决策示例 [waf-auth.md](waf-auth.md) | 缺内置 WAF 规则、厂商原生协议及通用路由和头部检查 | S2.3 |
 | K054 | Webhook 签名规范验证 | 部分支持 | GitHub Webhook、`StandardWebhookValid`、`SignedRequestValid`、`webhook-durable-replay-auth.rut` 持久 claim profiles | 缺自动 failover、stale-replica fencing 等强一致保证 | S3.1 |
 | K055 | TLS 证书、自动签发/轮换、OCSP、握手与证书元数据 | 部分支持 | 已有下游客户端证书指纹与上游主动探活 SNI/TLS | 缺下游 SNI 多证书、OCSP、ACME 与热重载（`P5`） | S3.2 / S4.2 |
 | K056 | 敏感数据脱敏（请求/响应/日志/AI） | 部分支持 | `ReqSetBody`/`ReqSetOwnedHeader`、`StrRegexReplace` | 缺响应体改写（`P2`）与日志脱敏（`P5`） | S2.3 / S3.3 |
