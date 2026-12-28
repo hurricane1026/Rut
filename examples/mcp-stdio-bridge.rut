@@ -1,0 +1,32 @@
+// Private loopback deployment only. Provision a high-entropy MCP_BRIDGE_KEY.
+listen 127.0.0.1:8080
+upstream bridge at "127.0.0.1:9000"
+
+func trustedRequest() -> bool {
+    let key = env("MCP_BRIDGE_KEY")
+    !key.isEmpty && req.headerCount("X-Bridge-Key") == 1 &&
+        constantTimeEqual(key, req.uniqueHeader("X-Bridge-Key").or("")) &&
+        req.uniqueHeader("Host").or("") == "127.0.0.1:8080" &&
+        req.headerCount("Origin") == 0 && req.headerCount("Cookie") == 0
+}
+
+route GET "/sse" {
+    req.remove("X-Bridge-Key")
+    req.remove("Authorization")
+    guard req.method == GET && req.path == "/sse" && trustedRequest() else { return 403 }
+    guard req.uniqueHeader("Accept").or("") == "text/event-stream" &&
+        req.bodyBytes.count == 0 && req.headerCount("Transfer-Encoding") == 0 else { return 400 }
+    return forward(bridge, load_balance: .roundRobin)
+}
+
+@requestBodyLimit(max: 4kb)
+route POST "/messages" {
+    req.remove("X-Bridge-Key")
+    req.remove("Authorization")
+    guard req.method == POST && req.path.matches(re"^/messages[?]session_id=[a-f0-9]{32}$") && trustedRequest() else { return 403 }
+    guard req.uniqueHeader("Content-Type").or("") == "application/json" &&
+        req.headerCount("Content-Encoding") == 0 && req.headerCount("Transfer-Encoding") == 0 &&
+        req.headerCount("Content-Length") == 1 else { return 400 }
+    return forward(bridge, load_balance: .roundRobin)
+}
+route "/" { return 404 }
