@@ -15,7 +15,7 @@ constexpr char kEmpty[] =
 constexpr char kPlain[] = "{\"sub\":\"fixture\"}";
 void make_key(char (&key)[32]) {
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        key[i.index()] = static_cast<char>(i.value());
+        key[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
 }
@@ -24,7 +24,7 @@ struct ThreadResult {
     bool ok;
 };
 void* thread_main(void* arg) {
-    auto& result = *static_cast<ThreadResult*>(arg);
+    auto& result = *reinterpret_cast<ThreadResult*>(arg);
     char key[32];
     make_key(key);
     if (!result.correct_key) key[0] = 99;

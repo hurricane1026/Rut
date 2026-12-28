@@ -172,7 +172,7 @@ bool JweDirKey::open_in_arena(Str compact, SliceArena& arena, Str* result) {
     if (!destination) return false;
     arena.mark_sensitive();
     memcpy(destination, scratch_, bytes.to_u64());
-    *result = {static_cast<const char*>(destination), bytes.value()};
+    *result = {reinterpret_cast<const char*>(destination), bytes.value()};
     return true;
 }
 }  // namespace rut

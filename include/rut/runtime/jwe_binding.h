@@ -11,7 +11,7 @@ class JweThreadBinding {
 public:
     JweThreadBinding() = default;
     JweThreadBinding(const JweThreadBinding&) = delete;
-    JweThreadBinding& operator=(const JweThreadBinding&) = delete;
+    [[nodiscard]] JweThreadBinding& operator=(const JweThreadBinding&) = delete;
     ~JweThreadBinding();
     [[nodiscard]] bool bind(Str raw_key);
 };

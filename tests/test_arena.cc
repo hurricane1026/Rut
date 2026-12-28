@@ -1088,7 +1088,7 @@ struct SliceArenaF {
 
 TEST_F(SliceArenaF, sensitive_reset_clears_used_and_unmarks) {
     REQUIRE(self.ok);
-    auto* root = static_cast<u8*>(self.a.alloc(64));
+    auto* root = reinterpret_cast<u8*>(self.a.alloc(64));
     REQUIRE(root != nullptr);
     memset(root, 0x5a, 64);
     self.a.mark_sensitive();
@@ -1099,7 +1099,7 @@ TEST_F(SliceArenaF, sensitive_reset_clears_used_and_unmarks) {
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     CHECK_FALSE(self.a.backend.sensitive);
-    auto* ordinary = static_cast<u8*>(self.a.alloc(64));
+    auto* ordinary = reinterpret_cast<u8*>(self.a.alloc(64));
     REQUIRE(ordinary != nullptr);
     memset(ordinary, 0x37, 64);
     self.a.reset();
@@ -1109,13 +1109,13 @@ TEST_F(SliceArenaF, sensitive_reset_clears_used_and_unmarks) {
 TEST_F(SliceArenaF, sensitive_reset_clears_released_block) {
     REQUIRE(self.ok);
     REQUIRE(self.a.alloc(self.a.current->capacity()) != nullptr);
-    auto* extra = static_cast<u8*>(self.a.alloc(64));
+    auto* extra = reinterpret_cast<u8*>(self.a.alloc(64));
     REQUIRE(extra != nullptr);
     memset(extra, 0x5a, 64);
     self.a.mark_sensitive();
     self.a.reset();
     REQUIRE(self.a.alloc(self.a.current->capacity()) != nullptr);
-    auto* reacquired = static_cast<u8*>(self.a.alloc(64));
+    auto* reacquired = reinterpret_cast<u8*>(self.a.alloc(64));
     REQUIRE_EQ(reacquired, extra);
     for (auto i = range_int<0, 64>::constant<0>();;) {
         CHECK_EQ(reacquired[i.index()], 0);
@@ -1128,13 +1128,13 @@ TEST(slice_arena, sensitive_bulk_is_cleared_before_reuse) {
     REQUIRE(pool.init(4, 0, SlicePool::kMaxCachedSlices, 1).has_value());
     SliceArena arena;
     REQUIRE(arena.init(&pool).has_value());
-    auto* data = static_cast<u8*>(arena.alloc_bulk(20000));
+    auto* data = reinterpret_cast<u8*>(arena.alloc_bulk(20000));
     REQUIRE(data != nullptr);
     memset(data, 0x5a, 64);
     arena.mark_sensitive();
     arena.mark_sensitive();
     arena.reset();
-    auto* reused = static_cast<u8*>(arena.alloc_bulk(20000));
+    auto* reused = reinterpret_cast<u8*>(arena.alloc_bulk(20000));
     REQUIRE_EQ(reused, data);
     for (auto i = range_int<0, 64>::constant<0>();;) {
         CHECK_EQ(reused[i.index()], 0);

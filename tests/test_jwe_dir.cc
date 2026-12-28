@@ -187,7 +187,7 @@ TEST(jwe_dir, arena_publication_and_failure) {
     REQUIRE(arena.init(&pool).has_value());
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;
@@ -215,7 +215,7 @@ TEST(jwe_dir, arena_budget_and_sensitive_failure) {
     REQUIRE(arena.init(&pool).has_value());
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;
@@ -252,7 +252,7 @@ TEST(jwe_dir, exhausted_pool_does_not_publish) {
     REQUIRE(arena.alloc(arena.current->capacity()) != nullptr);
     char raw[32];
     for (auto i = range_int<0, 32>::constant<0>();;) {
-        raw[i.index()] = static_cast<char>(i.value());
+        raw[i.index()] = i.to<char>();
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
     JweDirKey key;
