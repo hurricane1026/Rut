@@ -2308,8 +2308,12 @@ int main(int argc, char** argv) {
 #endif
     }
     if (ebpf_plan_requested) {
-        if (jwt_signing_key_file || jwt_signing_key_id || jwe_key_path) {
-            write_str("eBPF plan diagnostics do not accept signing or JWE key options\n");
+        if (jwt_signing_key_file || jwt_signing_key_id) {
+            write_str("eBPF plan diagnostics do not accept JWT signing key options\n");
+            return 1;
+        }
+        if (jwe_key_path) {
+            write_str("eBPF plan diagnostics do not accept JWE key options\n");
             return 1;
         }
 #if !RUT_ENABLE_EBPF
