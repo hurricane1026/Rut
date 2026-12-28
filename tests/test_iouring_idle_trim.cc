@@ -814,8 +814,8 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
         // alloc_conn hands out ids in ascending order, so the slots past the
         // initialised prefix stay untouched.
         Connection* watch = &r.loop->conns[r.loop->slots_initialized];
-        u8 snapshot[kWatch * sizeof(Connection)];
-        memcpy(snapshot, static_cast<void*>(watch), sizeof(snapshot));
+        const u8 zeros[kWatch * sizeof(Connection)]{};
+        REQUIRE_EQ(memcmp(zeros, watch, sizeof(zeros)), 0);
         for (::safecpp::range_int<1, 32> t; t <= 30; ++t) {
             r.tick();
             if (trim_tick[v.index()] == 0 && r.loop->idle_trim_conns == kLive)
@@ -824,7 +824,7 @@ TEST(iouring_idle_trim, capacity_does_not_change_when_or_what_the_sweep_touches)
         CHECK_EQ(r.loop->idle_trim_conns, static_cast<u64>(kLive));
         // Only the live aged connections were ever examined.
         CHECK_EQ(r.loop->idle_trim_examined, static_cast<u64>(kLive));
-        CHECK_EQ(memcmp(snapshot, static_cast<void*>(watch), sizeof(snapshot)), 0);
+        CHECK_EQ(memcmp(zeros, watch, sizeof(zeros)), 0);
     }
     CHECK_EQ(trim_tick[0], kMinIdleTicks);
     CHECK_EQ(trim_tick[1], trim_tick[0]);

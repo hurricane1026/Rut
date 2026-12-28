@@ -446,7 +446,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 //
 // Phase 2: simple linear scan (adequate for <100 routes).
 // Phase 3: radix trie from Rutlang compiler (O(path_length) lookup).
-struct RouteConfig {
+struct RouteConfigMetadata {
     static constexpr u32 kMaxRoutes = 128;
     static constexpr u32 kMaxUpstreams = 64;
     // Response-body table. Populated at compile/config time; referenced
@@ -488,26 +488,7 @@ struct RouteConfig {
     // branch-predictable and allocation-free on the hot path.
     static constexpr u32 kMaxFirewallRules = 64;
 
-    // Non-copyable: the embedded `trie` stores non-owning Str views
-    // pointing into routes[].path. A by-value copy would leave the
-    // copy's trie referencing the original's path buffers — a use-
-    // after-free as soon as the original is modified or destroyed.
-    // RouteConfig is published via `const RouteConfig*` for RCU swap;
-    // there's no production codepath that needs to copy one.
-    RouteConfig() = default;
-    RouteConfig(const RouteConfig&) = delete;
-    RouteConfig& operator=(const RouteConfig&) = delete;
-
     static constexpr u32 kMaxHostScopes = 16;
-    struct HostScope {
-        char name[254]{};
-        u16 length = 0;
-        struct Art : ArtTrie {
-            Art() : ArtTrie(ArtMatchMode::SegmentPrefix) {}
-        };
-        MappedArray<Art> art;
-        MappedArray<RouteTrie> segments;
-    };
     RouteEntry routes[kMaxRoutes];
     u32 host_scope_count = 0;
     u32 route_count = 0;
@@ -621,14 +602,6 @@ struct RouteConfig {
         return -1;
     }
 
-    [[nodiscard]] bool add_timer(const char* name,
-                                 i64 name_len,
-                                 NativeTimerInterval interval_ms,
-                                 jit::HandlerFn fn,
-                                 NativeTimerShard shard = -1,
-                                 bool one_shot = false);
-    bool refresh_timer_generation();
-
     // Cache<K, i64> instance descriptors from top-level `let x = Cache<IP,
     // i64>(capacity: N)` declarations (docs/language-card.md, Cache section). Declarative
     // only — the per-shard slot tables live in thread_local storage inside
@@ -644,8 +617,6 @@ struct RouteConfig {
     CacheInstanceEntry cache_instances[kMaxCacheInstances];
     NativeMetadataSize cache_instance_count = 0;
 
-    [[nodiscard]] bool add_cache_instance(const char* name, i64 name_len, i64 capacity);
-
     // Hash<K, i64> strict non-evicting per-shard table descriptors.
     static constexpr i64 kMaxHashInstances = 8;
     static constexpr u64 kMaxHashCapacity = 0x200000ull;  // 2M entries
@@ -660,9 +631,6 @@ struct RouteConfig {
     HashInstanceEntry hash_instances[kMaxHashInstances];
     NativeMetadataSize hash_instance_count = 0;
 
-    [[nodiscard]] bool add_hash_instance(
-        const char* name, i64 name_len, u8 key_kind, i64 capacity, i64 max_key_bytes);
-
     // Gauge exact indexed per-shard concurrency counter descriptors.
     static constexpr i64 kMaxGaugeInstances = 8;
     static constexpr u64 kMaxGaugeCapacity = 65536ull;
@@ -673,8 +641,6 @@ struct RouteConfig {
     };
     GaugeInstanceEntry gauge_instances[kMaxGaugeInstances];
     NativeMetadataSize gauge_instance_count = 0;
-
-    [[nodiscard]] bool add_gauge_instance(const char* name, i64 name_len, i64 capacity);
 
     // Set<IP> / Set<CIDR> exact IPv4 LPM trie descriptors.
     static constexpr i64 kMaxSetInstances = 8;
@@ -687,8 +653,6 @@ struct RouteConfig {
     };
     SetInstanceEntry set_instances[kMaxSetInstances];
     NativeMetadataSize set_instance_count = 0;
-
-    [[nodiscard]] bool add_set_instance(const char* name, i64 name_len, u8 kind, i64 capacity);
 
     // Firewall rules support source IPv4 exact, CIDR, inclusive range, and
     // source-port checks. IP values are packed host-order u32:
@@ -797,8 +761,6 @@ struct RouteConfig {
     //     URI and routing doesn't match on them. RouteTrie::match()
     //     strips them from incoming requests.
     //   - Must terminate within kMaxPathLen.
-    static bool is_routable_path(const char* path);
-
     // Body entries point into body_pool; pool is a bump-allocated char
     // buffer so body bytes live alongside the config and get reclaimed
     // with it during RCU swap.
@@ -942,13 +904,66 @@ struct RouteConfig {
     char rs256_configuration_bytes[Rs256Policy::kMaxText * Rs256Policies::kMaxPolicies]{};
     NativeMetadataSize rs256_configuration_bytes_used = 0;
 
-    bool add_rs256_configuration(Str value);
     Str es256_configurations[Es256Policies::kMaxPolicies]{};
     NativeMetadataSize es256_configuration_count = 0;
     char es256_configuration_bytes[Es256Policy::kMaxText * Es256Policies::kMaxPolicies]{};
     NativeMetadataSize es256_configuration_bytes_used = 0;
 
-    bool add_es256_configuration(Str value);
+protected:
+    // Tagged-union discriminator. Default is ArtJit since most
+    // configs land there post-#41 picker reduction; tests and
+    // tooling that call use_segment_trie() before add_* swap
+    // explicitly. ArtJit before install_art_jit_fn falls back to
+    // scalar ArtTrie::match — slower but always correct.
+    DispatchKind dispatch_kind_ = DispatchKind::ArtJit;
+
+    // JIT'd match function pointer (used when dispatch_kind_ ==
+    // ArtJit and install_art_jit_fn has been called). nullptr means
+    // use scalar fallback.
+    jit::ArtJitMatchFn art_jit_fn_ = nullptr;
+};
+static_assert(__is_trivially_copyable(RouteConfigMetadata),
+              "RouteConfigMetadata must stay trivially copyable for transactional snapshots");
+
+struct RouteConfig : RouteConfigMetadata {
+    // Non-copyable: the embedded `trie` stores non-owning Str views
+    // pointing into routes[].path. A by-value copy would leave the
+    // copy's trie referencing the original's path buffers — a use-
+    // after-free as soon as the original is modified or destroyed.
+    // RouteConfig is published via `const RouteConfig*` for RCU swap;
+    // there's no production codepath that needs to copy one.
+    RouteConfig() = default;
+    RouteConfig(const RouteConfig&) = delete;
+    [[nodiscard]] RouteConfig& operator=(const RouteConfig&) = delete;
+
+    struct HostScope {
+        char name[254]{};
+        u16 length = 0;
+        struct Art : ArtTrie {
+            Art() : ArtTrie(ArtMatchMode::SegmentPrefix) {}
+        };
+        MappedArray<Art> art;
+        MappedArray<RouteTrie> segments;
+    };
+
+    [[nodiscard]] RouteConfigMetadata& metadata() noexcept { return *this; }
+    [[nodiscard]] const RouteConfigMetadata& metadata() const noexcept { return *this; }
+
+    [[nodiscard]] static bool is_routable_path(const char* path);
+    [[nodiscard]] bool add_timer(const char* name,
+                                 i64 name_len,
+                                 NativeTimerInterval interval_ms,
+                                 jit::HandlerFn fn,
+                                 NativeTimerShard shard = -1,
+                                 bool one_shot = false);
+    [[nodiscard]] bool refresh_timer_generation();
+    [[nodiscard]] bool add_cache_instance(const char* name, i64 name_len, i64 capacity);
+    [[nodiscard]] bool add_hash_instance(
+        const char* name, i64 name_len, u8 key_kind, i64 capacity, i64 max_key_bytes);
+    [[nodiscard]] bool add_gauge_instance(const char* name, i64 name_len, i64 capacity);
+    [[nodiscard]] bool add_set_instance(const char* name, i64 name_len, u8 kind, i64 capacity);
+    [[nodiscard]] bool add_rs256_configuration(Str value);
+    [[nodiscard]] bool add_es256_configuration(Str value);
     bool activate_rs256(u32 shard) const {
         return rs256_configuration_count == 0 || (rs256 && rs256->activate(shard));
     }
@@ -2710,18 +2725,6 @@ private:
 
     bool param_count_fits(const char* path) const;
 
-    // Tagged-union discriminator. Default is ArtJit since most
-    // configs land there post-#41 picker reduction; tests and
-    // tooling that call use_segment_trie() before add_* swap
-    // explicitly. ArtJit before install_art_jit_fn falls back to
-    // scalar ArtTrie::match — slower but always correct.
-    DispatchKind dispatch_kind_ = DispatchKind::ArtJit;
-
-    // JIT'd match function pointer (used when dispatch_kind_ ==
-    // ArtJit and install_art_jit_fn has been called). nullptr means
-    // use scalar fallback.
-    jit::ArtJitMatchFn art_jit_fn_ = nullptr;
-
 public:
     // Owning cold indexes are deliberately last and excluded from compiler
     // metadata rollback snapshots and native serialization. Metadata population
@@ -2729,12 +2732,7 @@ public:
     HostScope host_scopes[kMaxHostScopes];
     [[nodiscard]]
     u32 metadata_snapshot_size() const {
-        using Size = decltype(route_count);
-        constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<Size>();
-        constexpr auto extent = range_constant<sizeof(host_scopes)>().to<Size>();
-        Size offset;
-        if (!byte_span_offset_within(this, limit, &host_scopes, extent, &offset)) return 0;
-        return offset;
+        return range_constant<sizeof(RouteConfigMetadata)>().to<decltype(route_count)>();
     }
 };
 

@@ -367,6 +367,10 @@ class ObjectLifetimeVisitor : public RecursiveASTVisitor<ObjectLifetimeVisitor> 
         if (const auto* arr = context.getAsArrayType(type)) {
             return arr->isConstantArrayType() && is_implicit_lifetime_type(arr->getElementType());
         }
+        if (!context.getLangOpts().CPlusPlus) {
+            const auto* record = type->getAsRecordDecl();
+            return record && record->getDefinition() != nullptr;
+        }
         const auto* rd = type->getAsCXXRecordDecl();
         if (!rd || !rd->hasDefinition()) return false;
 

@@ -1183,13 +1183,13 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
     }
     // Public compiler/config publication is one transaction: a later failure
     // in any unrelated table cannot leave strict-local selectors half-active.
-    // The POD configuration prefix is snapshotted; the final owning host
-    // indexes are untouched by this metadata-only transaction.
-    static_assert(__is_trivially_copyable(decltype(RouteConfig::routes)));
-    const u32 snapshot_bytes = cfg.metadata_snapshot_size();
+    // The trivially-copyable metadata base is snapshotted; the final owning
+    // host indexes are untouched by this metadata-only transaction.
+    static_assert(__is_trivially_copyable(RouteConfigMetadata));
+    constexpr size_t snapshot_bytes = sizeof(RouteConfigMetadata);
     MappedArray<u8> before;
     if (!before.init_lazy(snapshot_bytes)) return false;
-    __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
+    __builtin_memcpy(before.data(), &cfg.metadata(), snapshot_bytes);
     const bool populated = detail::populate_verified_route_config(
         cfg, mod, retain_response_body_views, allow_unresolved_dns);
     const bool strict_copied =
@@ -1198,7 +1198,7 @@ inline bool populate_route_config_impl(RouteConfig& cfg,
          cfg.copy_strict_local_response_table_from_owned(*strict_local_response_probe));
     const bool auth_copied = strict_copied && detail::populate_rs256_configurations(cfg, mod) &&
                              detail::populate_es256_configurations(cfg, mod);
-    if (!auth_copied) __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
+    if (!auth_copied) __builtin_memcpy(&cfg.metadata(), before.data(), snapshot_bytes);
     return auth_copied;
 }
 
@@ -1244,14 +1244,13 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
 
     // The internal compiler chain promises whole-operation atomicity. RouteConfig is
     // intentionally non-copyable and large, so keep an object-representation snapshot
-    // on the heap and restore it on every later failure.
-    // The POD configuration prefix is snapshotted; the final owning host
-    // indexes are untouched by this metadata-only transaction.
-    static_assert(__is_trivially_copyable(decltype(RouteConfig::routes)));
-    const u32 snapshot_bytes = cfg.metadata_snapshot_size();
+    // of the trivially-copyable metadata base on the heap and restore it on every
+    // later failure. The final owning host indexes are untouched by this transaction.
+    static_assert(__is_trivially_copyable(RouteConfigMetadata));
+    constexpr size_t snapshot_bytes = sizeof(RouteConfigMetadata);
     MappedArray<u8> before;
     if (!before.init_lazy(snapshot_bytes)) return false;
-    __builtin_memcpy(before.data(), &cfg, snapshot_bytes);
+    __builtin_memcpy(before.data(), &cfg.metadata(), snapshot_bytes);
     const bool populated = detail::populate_verified_route_config(cfg, mod);
     const bool strict_copied =
         populated && (!strict_local_response_probe ||
@@ -1259,7 +1258,7 @@ inline bool populate_route_config_for_internal_propagation(RouteConfig& cfg,
                           *strict_local_response_probe));
     if (!strict_copied || !detail::populate_rs256_configurations(cfg, mod) ||
         !detail::populate_es256_configurations(cfg, mod)) {
-        __builtin_memcpy(&cfg, before.data(), snapshot_bytes);
+        __builtin_memcpy(&cfg.metadata(), before.data(), snapshot_bytes);
         return false;
     }
     return true;

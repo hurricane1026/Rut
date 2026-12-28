@@ -485,19 +485,24 @@ unmatched POST { return local_response({
     REQUIRE(rir::verify_module_for_internal_propagation(mismatched).ok);
     auto mismatch_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config_for_internal_propagation(*mismatch_cfg, mod));
-    std::vector<u8> mismatch_before(sizeof(RouteConfig));
-    __builtin_memcpy(mismatch_before.data(), mismatch_cfg.get(), sizeof(RouteConfig));
+    std::vector<u8> mismatch_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(
+        mismatch_before.data(), &mismatch_cfg->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(register_jit_routes_for_internal_propagation(*mismatch_cfg, mismatched, engine));
-    CHECK_EQ(__builtin_memcmp(mismatch_before.data(), mismatch_cfg.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 mismatch_before.data(), &mismatch_cfg->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     auto forged = mod;
     forged.strict_local_response_policies[0].body = {nullptr, 1};
     auto rejected = rut::make_mapped<RouteConfig>();
     REQUIRE(rejected->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> rejected_before(sizeof(RouteConfig));
-    __builtin_memcpy(rejected_before.data(), rejected.get(), sizeof(RouteConfig));
+    std::vector<u8> rejected_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(populate_route_config_for_internal_propagation(*rejected, forged));
-    CHECK_EQ(__builtin_memcmp(rejected_before.data(), rejected.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 rejected_before.data(), &rejected->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 }
 
 TEST(serve_loader, public_no_content_source_rejections_leave_runtime_config_unmodified) {
@@ -582,13 +587,15 @@ TEST(serve_loader, public_and_internal_no_content_population_roll_back_late_pool
             ->strict_local_response_bytes[RouteConfig::kStrictLocalResponseBytesPoolBytes - 1] =
             'q';
 
-        std::vector<u8> before(sizeof(RouteConfig));
-        __builtin_memcpy(before.data(), destination.get(), sizeof(RouteConfig));
+        std::vector<u8> before(sizeof(RouteConfigMetadata));
+        __builtin_memcpy(before.data(), &destination->metadata(), sizeof(RouteConfigMetadata));
         const bool populated =
             internal_propagation ? populate_route_config_for_internal_propagation(*destination, mod)
                                  : populate_route_config(*destination, mod);
         CHECK_FALSE(populated);
-        CHECK_EQ(__builtin_memcmp(before.data(), destination.get(), sizeof(RouteConfig)), 0);
+        CHECK_EQ(
+            __builtin_memcmp(before.data(), &destination->metadata(), sizeof(RouteConfigMetadata)),
+            0);
         CHECK_EQ(destination->upstream_count, 1u);
         CHECK_EQ(destination->route_count, 0u);
         CHECK_EQ(destination->timer_count, 1u);
@@ -649,15 +656,17 @@ route GET "/plain" { return 204 }
     REQUIRE_EQ(unpublished->route_count, 0u);
     const u32 upstream_count = unpublished->upstream_count;
     const u32 policy_bundle_count = unpublished->policy_bundle_count;
-    std::vector<u8> unpublished_before(sizeof(RouteConfig));
-    __builtin_memcpy(unpublished_before.data(), unpublished.get(), sizeof(RouteConfig));
+    std::vector<u8> unpublished_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(
+        unpublished_before.data(), &unpublished->metadata(), sizeof(RouteConfigMetadata));
     program.rir.module.functions[0].forward_preflight_mode =
         ForwardPreflightMode::AfterCanonicalSelection;
     CHECK_FALSE(register_jit_routes(*unpublished, program.rir.module, program.engine));
     CHECK_EQ(unpublished->route_count, 0u);
     CHECK_EQ(unpublished->upstream_count, upstream_count);
     CHECK_EQ(unpublished->policy_bundle_count, policy_bundle_count);
-    CHECK_EQ(__builtin_memcmp(unpublished_before.data(), unpublished.get(), sizeof(RouteConfig)),
+    CHECK_EQ(__builtin_memcmp(
+                 unpublished_before.data(), &unpublished->metadata(), sizeof(RouteConfigMetadata)),
              0);
 
     program.rir.module.functions[0].forward_preflight_mode = ForwardPreflightMode::EagerDirect;
@@ -8881,21 +8890,26 @@ route GET "/sentinel" { return 204 }
     // strict inventory. Both failures precede lookup/replay and leave every
     // destination byte unchanged.
     auto omitted_cfg = rut::make_mapped<RouteConfig>();
-    std::vector<u8> omitted_before(sizeof(RouteConfig));
-    __builtin_memcpy(omitted_before.data(), omitted_cfg.get(), sizeof(RouteConfig));
+    std::vector<u8> omitted_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(omitted_before.data(), &omitted_cfg->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(register_jit_routes(*omitted_cfg, program.rir.module, program.engine));
-    CHECK_EQ(__builtin_memcmp(omitted_before.data(), omitted_cfg.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(
+                 omitted_before.data(), &omitted_cfg->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     auto mismatched_module = program.rir.module;
     mismatched_module.strict_local_response_policies[0].body = {"different", 9};
     REQUIRE(rir::verify_module(mismatched_module).ok);
     auto mismatched_cfg = rut::make_mapped<RouteConfig>();
     REQUIRE(populate_route_config(*mismatched_cfg, mismatched_module));
-    std::vector<u8> mismatched_before(sizeof(RouteConfig));
-    __builtin_memcpy(mismatched_before.data(), mismatched_cfg.get(), sizeof(RouteConfig));
+    std::vector<u8> mismatched_before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(
+        mismatched_before.data(), &mismatched_cfg->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(register_jit_routes(*mismatched_cfg, program.rir.module, program.engine));
-    CHECK_EQ(__builtin_memcmp(mismatched_before.data(), mismatched_cfg.get(), sizeof(RouteConfig)),
-             0);
+    CHECK_EQ(
+        __builtin_memcmp(
+            mismatched_before.data(), &mismatched_cfg->metadata(), sizeof(RouteConfigMetadata)),
+        0);
 
     // A separately populated destination activates the normalized selector and
     // ordinary route in the same transactional registration step.
@@ -9015,10 +9029,11 @@ unmatched TRACE { return local_response({
     forged.pre_route_policy_ids[kRouteMethodAny] = 1;
     auto destination = rut::make_mapped<RouteConfig>();
     REQUIRE(destination->add_static("/kept", kRouteMethodGet, 207));
-    std::vector<u8> before(sizeof(RouteConfig));
-    __builtin_memcpy(before.data(), destination.get(), sizeof(RouteConfig));
+    std::vector<u8> before(sizeof(RouteConfigMetadata));
+    __builtin_memcpy(before.data(), &destination->metadata(), sizeof(RouteConfigMetadata));
     CHECK_FALSE(populate_route_config(*destination, forged));
-    CHECK_EQ(__builtin_memcmp(before.data(), destination.get(), sizeof(RouteConfig)), 0);
+    CHECK_EQ(__builtin_memcmp(before.data(), &destination->metadata(), sizeof(RouteConfigMetadata)),
+             0);
 
     // Compiler arena storage can disappear while the installed RouteConfig
     // remains valid and independently owned.

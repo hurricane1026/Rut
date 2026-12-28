@@ -14,7 +14,8 @@ namespace rut::simd {
     const __m128i vcr = _mm_set1_epi8('\r');
 
     while (pos + range_constant<16>() <= len) {
-        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos.index()));
+        __m128i chunk{};
+        __builtin_memcpy(&chunk, buf + pos.index(), sizeof(chunk));
         auto mask = scan_mask<16>(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr)));
         while (mask) {
             const auto bit = first_scan_lane<16>(mask);
@@ -51,7 +52,8 @@ namespace rut::simd {
     const __m128i v20_biased = _mm_set1_epi8('\xa0');
 
     while (pos + range_constant<16>() <= end) {
-        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos.index()));
+        __m128i chunk{};
+        __builtin_memcpy(&chunk, buf + pos.index(), sizeof(chunk));
         auto cr_mask = scan_mask<16>(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcr)));
         __m128i biased = _mm_xor_si128(chunk, v80);
         __m128i bad = _mm_or_si128(
@@ -93,7 +95,8 @@ namespace rut::simd {
     ScanMarker canon_end{end};  // sentinel: '?'/'#' not yet found
 
     while (pos + range_constant<16>() <= end) {
-        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos.index()));
+        __m128i chunk{};
+        __builtin_memcpy(&chunk, buf + pos.index(), sizeof(chunk));
         const __m128i bad = _mm_or_si128(_mm_cmplt_epi8(chunk, v21), _mm_cmpeq_epi8(chunk, v7f));
         const __m128i delimiters =
             _mm_or_si128(_mm_cmpeq_epi8(chunk, vq), _mm_cmpeq_epi8(chunk, vh));
@@ -146,7 +149,8 @@ namespace rut::simd {
     const __m128i vcolon = _mm_set1_epi8(':');
 
     while (pos + range_constant<16>() <= end) {
-        __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(buf + pos.index()));
+        __m128i chunk{};
+        __builtin_memcpy(&chunk, buf + pos.index(), sizeof(chunk));
         auto mask = scan_mask<16>(_mm_movemask_epi8(_mm_cmpeq_epi8(chunk, vcolon)));
         if (mask) {
             const auto colon_pos = first_scan_lane<16>(mask);

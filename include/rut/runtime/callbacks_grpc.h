@@ -155,6 +155,7 @@ void h1ws_h2_received(void*, Connection&, IoEvent);
     const auto handle = pool.alloc_published_bulk();
     GrpcExchange* x = grpc_resolve_exchange(pool, handle);
     if (!x) return nullptr;
+    ::new (__builtin_addressof(x->ws_storage)) SliceSlot::Link<WsH2Session>{};
     x->init();
     x->handle = handle;
     return x;

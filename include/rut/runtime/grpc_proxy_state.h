@@ -44,8 +44,8 @@ struct GrpcExchange {
     bool websocket;  // opaque Extended CONNECT exchange, with HTTP (not gRPC) errors
     bool ws_accepted;
     SlicePool::BulkHandle handle;
-    SliceSlot ws_storage;
-    [[nodiscard]] WsH2Session* ws() const RUT_LIFETIMEBOUND { return ws_storage.as<WsH2Session>(); }
+    SliceSlot::Link<WsH2Session> ws_storage;
+    [[nodiscard]] WsH2Session* ws() const RUT_LIFETIMEBOUND { return ws_storage.get(); }
     u32 ws_offers_len;
     u64 deadline_us;
     u64 request_bytes;
