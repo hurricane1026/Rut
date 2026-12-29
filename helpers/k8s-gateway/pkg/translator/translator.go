@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/model"
 )
@@ -76,17 +77,18 @@ type ResolvedBackend struct {
 // ResolvedRoute is the unified sorted IR produced from both Gateway API HTTPRoutes
 // and legacy networking.k8s.io/v1 Ingress resources.
 type ResolvedRoute struct {
-	SourceKind       string                  `json:"sourceKind"` // "HTTPRoute" or "Ingress"
-	SourceNamespace  string                  `json:"sourceNamespace"`
-	SourceName       string                  `json:"sourceName"`
-	IsDefaultBackend bool                    `json:"isDefaultBackend,omitempty"`
-	Hostnames        []string                `json:"hostnames,omitempty"`
-	Method           string                  `json:"method,omitempty"`
-	PathType         string                  `json:"pathType"` // "Exact" or "PathPrefix"
-	PathValue        string                  `json:"pathValue"`
-	Headers          []model.HTTPHeaderMatch `json:"headers,omitempty"`
-	Filters          []model.HTTPRouteFilter `json:"filters,omitempty"`
-	Backends         []ResolvedBackend       `json:"backends,omitempty"`
+	SourceKind              string                  `json:"sourceKind"` // "HTTPRoute" or "Ingress"
+	SourceNamespace         string                  `json:"sourceNamespace"`
+	SourceName              string                  `json:"sourceName"`
+	SourceCreationTimestamp string                  `json:"sourceCreationTimestamp,omitempty"`
+	IsDefaultBackend        bool                    `json:"isDefaultBackend,omitempty"`
+	Hostnames               []string                `json:"hostnames,omitempty"`
+	Method                  string                  `json:"method,omitempty"`
+	PathType                string                  `json:"pathType"` // "Exact" or "PathPrefix"
+	PathValue               string                  `json:"pathValue"`
+	Headers                 []model.HTTPHeaderMatch `json:"headers,omitempty"`
+	Filters                 []model.HTTPRouteFilter `json:"filters,omitempty"`
+	Backends                []ResolvedBackend       `json:"backends,omitempty"`
 }
 
 // BackendBinding binds a Kubernetes Service backend to a deterministic Rut upstream_id
@@ -225,6 +227,11 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 	// 1. Translate Gateway API HTTPRoutes.
 	for _, hr := range snap.HTTPRoutes {
 		routeNS := defaultNamespace(hr.Metadata.Namespace)
+		if hr.Metadata.CreationTimestamp != "" {
+			if _, err := time.Parse(time.RFC3339Nano, hr.Metadata.CreationTimestamp); err != nil {
+				return nil, fmt.Errorf("httpRoute %s/%s: invalid creationTimestamp %q: %w", routeNS, hr.Metadata.Name, hr.Metadata.CreationTimestamp, err)
+			}
+		}
 		accepted := true
 		acceptedReason := ReasonAccepted
 		acceptedMsg := ""
@@ -425,12 +432,12 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 					}
 				}
 
-				// Verify backend exists in EndpointSlices (using Service port mapping if present).
+				// Verify backend exists in Services (authoritative when supplied) or EndpointSlices.
 				if !backendExists(slicesBySvc, servicesByKey, key) {
 					resolvedRefs = false
 					if refReason == ReasonResolvedRefs {
 						refReason = ReasonBackendNotFound
-						refMsg = fmt.Sprintf("backend service %s not found in EndpointSlices", key.String())
+						refMsg = fmt.Sprintf("backend service %s not found in Services or EndpointSlices", key.String())
 					}
 					resolvedBackends = append(resolvedBackends, ResolvedBackend{
 						Key:      key,
@@ -489,16 +496,17 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				})
 
 				routes = append(routes, ResolvedRoute{
-					SourceKind:      "HTTPRoute",
-					SourceNamespace: routeNS,
-					SourceName:      hr.Metadata.Name,
-					Hostnames:       hostnames,
-					Method:          method,
-					PathType:        pathType,
-					PathValue:       pathValue,
-					Headers:         headers,
-					Filters:         append([]model.HTTPRouteFilter(nil), rule.Filters...),
-					Backends:        append([]ResolvedBackend(nil), resolvedBackends...),
+					SourceKind:              "HTTPRoute",
+					SourceNamespace:         routeNS,
+					SourceName:              hr.Metadata.Name,
+					SourceCreationTimestamp: hr.Metadata.CreationTimestamp,
+					Hostnames:               hostnames,
+					Method:                  method,
+					PathType:                pathType,
+					PathValue:               pathValue,
+					Headers:                 headers,
+					Filters:                 append([]model.HTTPRouteFilter(nil), rule.Filters...),
+					Backends:                append([]ResolvedBackend(nil), resolvedBackends...),
 				})
 			}
 		}
@@ -532,6 +540,11 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 	// 2. Translate networking.k8s.io/v1 Ingress resources into the same IR.
 	for _, ing := range snap.Ingresses {
 		ingNS := defaultNamespace(ing.Metadata.Namespace)
+		if ing.Metadata.CreationTimestamp != "" {
+			if _, err := time.Parse(time.RFC3339Nano, ing.Metadata.CreationTimestamp); err != nil {
+				return nil, fmt.Errorf("ingress %s/%s: invalid creationTimestamp %q: %w", ingNS, ing.Metadata.Name, ing.Metadata.CreationTimestamp, err)
+			}
+		}
 		for _, rule := range ing.Spec.Rules {
 			if rule.HTTP == nil {
 				continue
@@ -567,19 +580,20 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				rb := ResolvedBackend{Key: key, Weight: 1}
 				if !backendExists(slicesBySvc, servicesByKey, key) {
 					rb.RefError = ReasonBackendNotFound
-					warnings = append(warnings, fmt.Sprintf("ingress %s/%s: backend %s not found in EndpointSlices", ingNS, ing.Metadata.Name, key.String()))
+					warnings = append(warnings, fmt.Sprintf("ingress %s/%s: backend %s not found in Services or EndpointSlices", ingNS, ing.Metadata.Name, key.String()))
 				} else {
 					backendSet[key] = struct{}{}
 				}
 
 				routes = append(routes, ResolvedRoute{
-					SourceKind:      "Ingress",
-					SourceNamespace: ingNS,
-					SourceName:      ing.Metadata.Name,
-					Hostnames:       hostnames,
-					PathType:        pathType,
-					PathValue:       pathVal,
-					Backends:        []ResolvedBackend{rb},
+					SourceKind:              "Ingress",
+					SourceNamespace:         ingNS,
+					SourceName:              ing.Metadata.Name,
+					SourceCreationTimestamp: ing.Metadata.CreationTimestamp,
+					Hostnames:               hostnames,
+					PathType:                pathType,
+					PathValue:               pathVal,
+					Backends:                []ResolvedBackend{rb},
 				})
 			}
 		}
@@ -613,13 +627,14 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				backendSet[key] = struct{}{}
 			}
 			routes = append(routes, ResolvedRoute{
-				SourceKind:       "Ingress",
-				SourceNamespace:  ingNS,
-				SourceName:       ing.Metadata.Name,
-				IsDefaultBackend: true,
-				PathType:         "PathPrefix",
-				PathValue:        "/",
-				Backends:         []ResolvedBackend{rb},
+				SourceKind:              "Ingress",
+				SourceNamespace:         ingNS,
+				SourceName:              ing.Metadata.Name,
+				SourceCreationTimestamp: ing.Metadata.CreationTimestamp,
+				IsDefaultBackend:        true,
+				PathType:                "PathPrefix",
+				PathValue:               "/",
+				Backends:                []ResolvedBackend{rb},
 			})
 		}
 	}
@@ -831,13 +846,23 @@ func backendExists(
 	key model.BackendKey,
 ) bool {
 	sk := svcKey{ns: defaultNamespace(key.Namespace), svc: key.Service}
+	if svcObj, ok := svcMap[sk]; ok {
+		if key.Port == 0 {
+			return false
+		}
+		for _, sp := range svcObj.Spec.Ports {
+			if sp.Port == key.Port {
+				return true
+			}
+		}
+		return false
+	}
 	slices := bySvc[sk]
 	if len(slices) == 0 {
 		return false
 	}
-	svcObj := svcMap[sk]
 	for _, es := range slices {
-		if port, ok := model.ResolveEndpointSlicePort(es, svcObj, key.Port); ok && port > 0 {
+		if port, ok := model.ResolveEndpointSlicePort(es, nil, key.Port); ok && port > 0 {
 			return true
 		}
 	}
@@ -991,6 +1016,32 @@ func validateMethod(m string) (string, error) {
 	}
 }
 
+func compareCreationTimestamp(a, b string) int {
+	if a == b {
+		return 0
+	}
+	ta, errA := time.Parse(time.RFC3339Nano, a)
+	tb, errB := time.Parse(time.RFC3339Nano, b)
+	hasA := a != "" && errA == nil
+	hasB := b != "" && errB == nil
+	if hasA != hasB {
+		if hasA {
+			return -1
+		}
+		return 1
+	}
+	if !hasA {
+		return 0
+	}
+	if ta.Before(tb) {
+		return -1
+	}
+	if tb.Before(ta) {
+		return 1
+	}
+	return 0
+}
+
 func routeLess(a, b ResolvedRoute) bool {
 	// 0. Explicit routes before Ingress defaultBackend fallbacks.
 	if a.IsDefaultBackend != b.IsDefaultBackend {
@@ -1029,20 +1080,24 @@ func routeLess(a, b ResolvedRoute) bool {
 	if len(a.Headers) != len(b.Headers) {
 		return len(a.Headers) > len(b.Headers)
 	}
-	// 6. Stable deterministic lexicographic tie-breaks.
+	// 6. Stable deterministic tie-breaks: path, method, kind, oldest
+	// creationTimestamp first, hostnames, namespace, and name.
 	if a.PathValue != b.PathValue {
 		return a.PathValue < b.PathValue
 	}
 	if a.Method != b.Method {
 		return a.Method < b.Method
 	}
+	if a.SourceKind != b.SourceKind {
+		return a.SourceKind < b.SourceKind
+	}
+	if cmp := compareCreationTimestamp(a.SourceCreationTimestamp, b.SourceCreationTimestamp); cmp != 0 {
+		return cmp < 0
+	}
 	aHosts := strings.Join(a.Hostnames, ",")
 	bHosts := strings.Join(b.Hostnames, ",")
 	if aHosts != bHosts {
 		return aHosts < bHosts
-	}
-	if a.SourceKind != b.SourceKind {
-		return a.SourceKind < b.SourceKind
 	}
 	if a.SourceNamespace != b.SourceNamespace {
 		return a.SourceNamespace < b.SourceNamespace
@@ -1085,6 +1140,14 @@ func scopedRouteLess(a, b scopedRoute) bool {
 	}
 	if len(a.route.Headers) != len(b.route.Headers) {
 		return len(a.route.Headers) > len(b.route.Headers)
+	}
+	// Compare creationTimestamp before falling through to routeLess so a route
+	// listing multiple hostnames (e.g. ["*.example.com", "api.example.com"])
+	// is not penalized against a newer exact-only route within the same scope.
+	if a.route.PathValue == b.route.PathValue && a.route.Method == b.route.Method && a.route.SourceKind == b.route.SourceKind {
+		if cmp := compareCreationTimestamp(a.route.SourceCreationTimestamp, b.route.SourceCreationTimestamp); cmp != 0 {
+			return cmp < 0
+		}
 	}
 	return routeLess(a.route, b.route)
 }
@@ -1453,12 +1516,12 @@ func emitRutSource(
 		for _, sr := range combined {
 			conds := buildRouteConditions(sr, gk.hostScope, gk.method)
 			if len(conds) == 0 {
-				emitRouteAction(&routesBuf, "    ", sr.route, backendByID, &state)
+				emitRouteAction(&routesBuf, "    ", listenPort, sr.route, backendByID, &state)
 				unconditionalEmitted = true
 				break
 			}
 			fmt.Fprintf(&routesBuf, "    if %s {\n", strings.Join(conds, " && "))
-			emitRouteAction(&routesBuf, "        ", sr.route, backendByID, &state)
+			emitRouteAction(&routesBuf, "        ", listenPort, sr.route, backendByID, &state)
 			routesBuf.WriteString("    }\n")
 		}
 		if !unconditionalEmitted {
@@ -1516,6 +1579,7 @@ func buildRouteConditions(sr scopedRoute, groupHostScope, groupMethod string) []
 func emitRouteAction(
 	b *strings.Builder,
 	indent string,
+	listenPort uint16,
 	r ResolvedRoute,
 	backendByID map[uint32]BackendBinding,
 	state *rutEmitState,
@@ -1549,7 +1613,7 @@ func emitRouteAction(
 	}
 
 	if redirectFilter != nil {
-		emitRedirectAction(b, indent, r, redirectFilter, state)
+		emitRedirectAction(b, indent, listenPort, r, redirectFilter, state)
 		return
 	}
 
@@ -1612,9 +1676,25 @@ func emitRouteAction(
 	fmt.Fprintf(b, "%sreturn forward(%s, load_balance: .roundRobin)\n", indent, be.UpstreamName)
 }
 
+func resolveRedirectPort(rawScheme, scheme string, explicitPort, listenPort uint16) uint16 {
+	if explicitPort != 0 {
+		return explicitPort
+	}
+	if rawScheme != "" {
+		switch scheme {
+		case "http":
+			return 80
+		case "https":
+			return 443
+		}
+	}
+	return listenPort
+}
+
 func emitRedirectAction(
 	b *strings.Builder,
 	indent string,
+	listenPort uint16,
 	r ResolvedRoute,
 	rf *model.HTTPRequestRedirect,
 	state *rutEmitState,
@@ -1659,29 +1739,33 @@ func emitRedirectAction(
 	}
 
 	var locExpr string
-	if rf.Scheme != "" || rf.Hostname != "" || rf.Port != 0 {
-		scheme := strings.ToLower(rf.Scheme)
+	rawScheme := strings.ToLower(strings.TrimSpace(rf.Scheme))
+	if rawScheme != "" || rf.Hostname != "" || rf.Port != 0 {
+		scheme := rawScheme
 		if scheme == "" {
 			scheme = "http"
 		}
+		port := resolveRedirectPort(rawScheme, scheme, rf.Port, listenPort)
+		portSuffix := ""
+		if port != 0 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
+			portSuffix = fmt.Sprintf(":%d", port)
+		}
 		if rf.Hostname != "" {
-			hostPart := rf.Hostname
-			if rf.Port != 0 {
-				hostPart = fmt.Sprintf("%s:%d", rf.Hostname, rf.Port)
-			}
+			hostPart := rf.Hostname + portSuffix
 			if isStaticPath {
 				locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))
 			} else {
 				locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
 			}
-		} else if rf.Port != 0 {
+		} else {
 			state.needsRedirectAuthorityHelper = true
 			fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
 			fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
-			locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
-		} else {
-			fmt.Fprintf(b, "%sguard let redirectHost = req.host else { return 400 }\n", indent)
-			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
+			if portSuffix != "" {
+				locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(portSuffix), pathExpr)
+			} else {
+				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
+			}
 		}
 	} else {
 		locExpr = pathExpr

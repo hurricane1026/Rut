@@ -1339,7 +1339,8 @@ func TestRequestRedirectPortOnlyReplacesExistingAuthorityPort(t *testing.T) {
 		}
 	}
 
-	// Ensure the scheme-only redirect still preserves req.host verbatim without stripping its port.
+	// Ensure the scheme-only redirect also strips any incoming Host port so the
+	// well-known port for https (443) is used instead of the cleartext listener port.
 	plainIdx := strings.Index(res.RutSource, `route "/plain" {`)
 	if plainIdx < 0 {
 		t.Fatalf("missing /plain route:\n%s", res.RutSource)
@@ -1349,8 +1350,11 @@ func TestRequestRedirectPortOnlyReplacesExistingAuthorityPort(t *testing.T) {
 		t.Fatalf("unterminated /plain route:\n%s", res.RutSource[plainIdx:])
 	}
 	plainBlock := res.RutSource[plainIdx : plainIdx+plainRelEnd+2]
-	if strings.Contains(plainBlock, "redirectAuthorityHost") {
-		t.Fatalf("scheme-only redirect without port must not strip incoming Host port:\n%s", plainBlock)
+	if !strings.Contains(plainBlock, "redirectAuthorityHost") {
+		t.Fatalf("scheme-only redirect must strip incoming Host port:\n%s", plainBlock)
+	}
+	if !strings.Contains(plainBlock, `resp.set("Location", "https://" + redirectHost + req.path)`) {
+		t.Fatalf("scheme-only https redirect should use default https port (omitted):\n%s", plainBlock)
 	}
 
 	// Validate the exact authority-parsing semantics represented by redirectAuthorityHost.
@@ -2147,5 +2151,437 @@ func TestIngressWildcardSingleLabelGuardAndFallback(t *testing.T) {
 		if got := re.MatchString(tc.host); got != tc.want {
 			t.Errorf("regex %q match %q = %v, want %v", pattern, tc.host, got, tc.want)
 		}
+	}
+}
+
+func TestRequestRedirectOmittedPortDerivation(t *testing.T) {
+	snap8080 := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{{
+			Metadata: model.ObjectMeta{Name: "gw", Namespace: "default"},
+			Spec: model.GatewaySpec{
+				Listeners: []model.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+			},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "redirects", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				ParentRefs: []model.ParentReference{{Name: "gw"}},
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/https-scheme"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/http-scheme"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "http"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/host-only"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Hostname: "other.example.com"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/host-only-static"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Hostname: "other.example.com",
+								Path:     &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/v2"},
+							},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/scheme-and-host"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "other.example.com"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/custom-scheme"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "ws"},
+						}},
+					},
+				},
+			},
+		}},
+	}
+
+	res8080, err := Translate(snap8080)
+	if err != nil {
+		t.Fatalf("Translate(snap8080) failed: %v", err)
+	}
+	for _, tc := range []struct {
+		routePrefix string
+		wantLoc     string
+		wantStrip   bool
+	}{
+		{`route "/https-scheme" {`, `resp.set("Location", "https://" + redirectHost + req.path)`, true},
+		{`route "/http-scheme" {`, `resp.set("Location", "http://" + redirectHost + req.path)`, true},
+		{`route "/host-only" {`, `resp.set("Location", "http://other.example.com:8080" + req.path)`, false},
+		{`route "/host-only-static" {`, `resp.set("Location", appendQuery("http://other.example.com:8080/v2", req.queryString.or("")))`, false},
+		{`route "/scheme-and-host" {`, `resp.set("Location", "https://other.example.com" + req.path)`, false},
+		{`route "/custom-scheme" {`, `resp.set("Location", "ws://" + redirectHost + ":8080" + req.path)`, true},
+	} {
+		start := strings.Index(res8080.RutSource, tc.routePrefix)
+		if start < 0 {
+			t.Fatalf("missing route %s:\n%s", tc.routePrefix, res8080.RutSource)
+		}
+		end := strings.Index(res8080.RutSource[start:], "\n}\n")
+		if end < 0 {
+			t.Fatalf("unterminated route %s:\n%s", tc.routePrefix, res8080.RutSource[start:])
+		}
+		block := res8080.RutSource[start : start+end+2]
+		if !strings.Contains(block, tc.wantLoc) {
+			t.Errorf("route %s missing %q:\n%s", tc.routePrefix, tc.wantLoc, block)
+		}
+		if tc.wantStrip && !strings.Contains(block, "redirectAuthorityHost") {
+			t.Errorf("route %s must strip incoming authority port via redirectAuthorityHost:\n%s", tc.routePrefix, block)
+		}
+	}
+
+	// On standard listener port 80, hostname-only redirect omits :80.
+	snap80 := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{{
+			Metadata: model.ObjectMeta{Name: "gw", Namespace: "default"},
+			Spec: model.GatewaySpec{
+				Listeners: []model.Listener{{Name: "http", Port: 80, Protocol: "HTTP"}},
+			},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "host-redirect", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				ParentRefs: []model.ParentReference{{Name: "gw"}},
+				Rules: []model.HTTPRouteRule{{
+					Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/host-only"}}},
+					Filters: []model.HTTPRouteFilter{{
+						Type:            "RequestRedirect",
+						RequestRedirect: &model.HTTPRequestRedirect{Hostname: "other.example.com"},
+					}},
+				}},
+			},
+		}},
+	}
+	res80, err := Translate(snap80)
+	if err != nil {
+		t.Fatalf("Translate(snap80) failed: %v", err)
+	}
+	if !strings.Contains(res80.RutSource, `resp.set("Location", "http://other.example.com" + req.path)`) {
+		t.Fatalf("hostname-only redirect on port 80 should omit :80:\n%s", res80.RutSource)
+	}
+}
+
+func TestHTTPRouteCreationTimestampPrecedence(t *testing.T) {
+	rawJSON := `{
+		"services": [
+			{"metadata": {"name": "old-svc", "namespace": "z-ns"}, "spec": {"ports": [{"port": 8080}]}},
+			{"metadata": {"name": "new-svc", "namespace": "a-ns"}, "spec": {"ports": [{"port": 8080}]}}
+		],
+		"endpointSlices": [
+			{"metadata": {"name": "old-es", "namespace": "z-ns", "labels": {"kubernetes.io/service-name": "old-svc"}}, "addressType": "IPv4", "ports": [{"port": 8080}], "endpoints": [{"addresses": ["10.9.1.1"], "conditions": {"ready": true}}]},
+			{"metadata": {"name": "new-es", "namespace": "a-ns", "labels": {"kubernetes.io/service-name": "new-svc"}}, "addressType": "IPv4", "ports": [{"port": 8080}], "endpoints": [{"addresses": ["10.9.1.2"], "conditions": {"ready": true}}]}
+		],
+		"httpRoutes": [
+			{
+				"metadata": {"name": "a-route", "namespace": "a-ns", "creationTimestamp": "2025-01-02T00:00:00Z"},
+				"spec": {
+					"hostnames": ["api.example.com"],
+					"rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/api"}}], "backendRefs": [{"name": "new-svc", "port": 8080}]}]
+				}
+			},
+			{
+				"metadata": {"name": "z-route", "namespace": "z-ns", "creationTimestamp": "2025-01-01T02:00:00+02:00"},
+				"spec": {
+					"hostnames": ["api.example.com"],
+					"rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/api"}}], "backendRefs": [{"name": "old-svc", "port": 8080}]}]
+				}
+			},
+			{
+				"metadata": {"name": "null-ts", "namespace": "a-ns", "creationTimestamp": null},
+				"spec": {
+					"hostnames": ["other.example.com"],
+					"rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/x"}}], "backendRefs": [{"name": "new-svc", "port": 8080}]}]
+				}
+			}
+		]
+	}`
+
+	snap, err := model.DecodeClusterSnapshot(strings.NewReader(rawJSON))
+	if err != nil {
+		t.Fatalf("DecodeClusterSnapshot failed: %v", err)
+	}
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.Routes) != 3 {
+		t.Fatalf("expected 3 routes, got %d", len(res.Routes))
+	}
+	if res.Routes[0].SourceNamespace != "z-ns" || res.Routes[0].SourceName != "z-route" ||
+		res.Routes[0].SourceCreationTimestamp != "2025-01-01T02:00:00+02:00" {
+		t.Fatalf("expected older z-ns/z-route to beat newer a-ns/a-route, got %+v", res.Routes[0])
+	}
+	if res.Routes[1].SourceNamespace != "a-ns" || res.Routes[1].SourceName != "a-route" {
+		t.Fatalf("expected newer a-ns/a-route second, got %+v", res.Routes[1])
+	}
+	oldID := res.UpstreamIDs[model.BackendKey{Namespace: "z-ns", Service: "old-svc", Port: 8080}]
+	newID := res.UpstreamIDs[model.BackendKey{Namespace: "a-ns", Service: "new-svc", Port: 8080}]
+	oldFwd := "return forward(svc_" + itoaUint32(oldID) + ", load_balance: .roundRobin)"
+	newFwd := "return forward(svc_" + itoaUint32(newID) + ", load_balance: .roundRobin)"
+	apiStart := strings.Index(res.RutSource, `@host("api.example.com") route "/api" {`)
+	if apiStart < 0 {
+		t.Fatalf("missing /api route block:\n%s", res.RutSource)
+	}
+	apiEnd := strings.Index(res.RutSource[apiStart:], "\n}\n")
+	apiBlock := res.RutSource[apiStart : apiStart+apiEnd+2]
+	if !strings.Contains(apiBlock, oldFwd) || strings.Contains(apiBlock, newFwd) {
+		t.Fatalf("expected older route backend (%s) to win in emitted .rut:\n%s", oldFwd, apiBlock)
+	}
+
+	// Equal instants expressed in different RFC3339 formats fall back to namespace/name.
+	tieSnap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{Metadata: model.ObjectMeta{Name: "svc-a", Namespace: "a-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 80}}}},
+			{Metadata: model.ObjectMeta{Name: "svc-z", Namespace: "z-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 80}}}},
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "z-route", Namespace: "z-ns", CreationTimestamp: "2025-01-01T01:00:00+01:00"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"tie.example.com"},
+					Rules:     []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "svc-z", Port: 80}}}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "a-route", Namespace: "a-ns", CreationTimestamp: "2025-01-01T00:00:00.000Z"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"tie.example.com"},
+					Rules:     []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "svc-a", Port: 80}}}},
+				},
+			},
+		},
+	}
+	tieRes, err := Translate(tieSnap)
+	if err != nil {
+		t.Fatalf("Translate(tieSnap) failed: %v", err)
+	}
+	if tieRes.Routes[0].SourceNamespace != "a-ns" || tieRes.Routes[0].SourceName != "a-route" {
+		t.Fatalf("expected namespace/name tie-break on equal instants, got %+v", tieRes.Routes)
+	}
+
+	// Multi-hostname older route (including wildcard sorted before exact host) must
+	// still beat a newer exact-only route within the shared exact @host scope.
+	multiHostSnap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{Metadata: model.ObjectMeta{Name: "old-multi", Namespace: "z-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 8080}}}},
+			{Metadata: model.ObjectMeta{Name: "new-single", Namespace: "a-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 8080}}}},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("z-ns", "old-multi", 8080, "10.9.2.1"),
+			makeEndpointSlice("a-ns", "new-single", 8080, "10.9.2.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "old-multi-route", Namespace: "z-ns", CreationTimestamp: "2025-01-01T00:00:00Z"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com", "*.example.com"},
+					Rules:     []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "old-multi", Port: 8080}}}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "new-single-route", Namespace: "a-ns", CreationTimestamp: "2025-01-02T00:00:00Z"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules:     []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "new-single", Port: 8080}}}},
+				},
+			},
+		},
+	}
+	multiRes, err := Translate(multiHostSnap)
+	if err != nil {
+		t.Fatalf("Translate(multiHostSnap) failed: %v", err)
+	}
+	oldMultiID := multiRes.UpstreamIDs[model.BackendKey{Namespace: "z-ns", Service: "old-multi", Port: 8080}]
+	newSingleID := multiRes.UpstreamIDs[model.BackendKey{Namespace: "a-ns", Service: "new-single", Port: 8080}]
+	oldMultiFwd := "return forward(svc_" + itoaUint32(oldMultiID) + ", load_balance: .roundRobin)"
+	newSingleFwd := "return forward(svc_" + itoaUint32(newSingleID) + ", load_balance: .roundRobin)"
+	mStart := strings.Index(multiRes.RutSource, `@host("api.example.com") route "/" {`)
+	if mStart < 0 {
+		t.Fatalf("missing multi-host api.example.com route block:\n%s", multiRes.RutSource)
+	}
+	mEnd := strings.Index(multiRes.RutSource[mStart:], "\n}\n")
+	mBlock := multiRes.RutSource[mStart : mStart+mEnd+2]
+	if !strings.Contains(mBlock, oldMultiFwd) || strings.Contains(mBlock, newSingleFwd) {
+		t.Fatalf("expected older multi-hostname route (%s) to win in @host(\"api.example.com\"):\n%s", oldMultiFwd, mBlock)
+	}
+
+	// Timestamped route beats route with omitted creationTimestamp.
+	missingSnap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{Metadata: model.ObjectMeta{Name: "stamped", Namespace: "z-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 80}}}},
+			{Metadata: model.ObjectMeta{Name: "unstamped", Namespace: "a-ns"}, Spec: model.ServiceSpec{Ports: []model.ServicePort{{Port: 80}}}},
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "a-unstamped", Namespace: "a-ns"},
+				Spec:     model.HTTPRouteSpec{Rules: []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "unstamped", Port: 80}}}}},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "z-stamped", Namespace: "z-ns", CreationTimestamp: "2025-01-01T00:00:00Z"},
+				Spec:     model.HTTPRouteSpec{Rules: []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "stamped", Port: 80}}}}},
+			},
+		},
+	}
+	missingRes, err := Translate(missingSnap)
+	if err != nil {
+		t.Fatalf("Translate(missingSnap) failed: %v", err)
+	}
+	if missingRes.Routes[0].SourceName != "z-stamped" {
+		t.Fatalf("expected timestamped route to precede unstamped route, got %+v", missingRes.Routes)
+	}
+
+	// Invalid creationTimestamp must fail closed.
+	badSnap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "bad-ts", Namespace: "default", CreationTimestamp: "not-a-timestamp"},
+		}},
+	}
+	if _, err := Translate(badSnap); err == nil {
+		t.Fatal("expected error for invalid creationTimestamp, got nil")
+	}
+}
+
+func TestServiceExistsWithoutEndpointSlices(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{
+				Metadata: model.ObjectMeta{Name: "api", Namespace: "prod"},
+				Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Name: "http", Port: 80}}},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "healthy", Namespace: "prod"},
+				Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Name: "http", Port: 8080}}},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "healthy", 8080, "10.10.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "api-no-slices", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "api", Port: 80}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "healthy-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/ok"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "healthy", Port: 8080}},
+					}},
+				},
+			},
+		},
+		Ingresses: []model.Ingress{
+			{
+				Metadata: model.ObjectMeta{Name: "api-ing", Namespace: "prod"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/ing-api",
+								PathType: "Prefix",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "api",
+										Port: model.ServiceBackendPort{Number: 80},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if res.HasRefErrors() {
+		t.Fatalf("Service with matching port and no EndpointSlices must pass --strict (HasRefErrors=false), got statuses: %+v", res.HTTPRouteStatuses)
+	}
+	if len(res.Warnings) != 0 {
+		t.Fatalf("Ingress referencing existing Service with no EndpointSlices must not emit warning, got: %v", res.Warnings)
+	}
+	apiKey := model.BackendKey{Namespace: "prod", Service: "api", Port: 80}
+	apiID, ok := res.UpstreamIDs[apiKey]
+	if !ok || apiID == 0 {
+		t.Fatalf("expected endpointless Service %s to receive an upstream_id, got %+v", apiKey, res.UpstreamIDs)
+	}
+	for _, routePrefix := range []string{`route "/api" {`, `route "/ing-api" {`} {
+		start := strings.Index(res.RutSource, routePrefix)
+		if start < 0 {
+			t.Fatalf("missing %s:\n%s", routePrefix, res.RutSource)
+		}
+		end := strings.Index(res.RutSource[start:], "\n}\n")
+		block := res.RutSource[start : start+end+2]
+		if !strings.Contains(block, "return 503") || strings.Contains(block, "return 500") {
+			t.Fatalf("expected endpointless Service route %s to emit 503 (not 500):\n%s", routePrefix, block)
+		}
+	}
+	healthyID := res.UpstreamIDs[model.BackendKey{Namespace: "prod", Service: "healthy", Port: 8080}]
+	if !strings.Contains(res.RutSource, "return forward(svc_"+itoaUint32(healthyID)+", load_balance: .roundRobin)") {
+		t.Fatalf("unrelated healthy route missing forward:\n%s", res.RutSource)
+	}
+
+	// Service exists, but referenced port does not -> BackendNotFound (HasRefErrors=true, 500),
+	// even if a stale EndpointSlice advertises that port.
+	badPortSnap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{
+				Metadata: model.ObjectMeta{Name: "api", Namespace: "prod"},
+				Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Name: "http", Port: 80}}},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "api", 8080, "10.10.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "wrong-port", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/bad"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "api", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+	badRes, err := Translate(badPortSnap)
+	if err != nil {
+		t.Fatalf("Translate(badPortSnap) failed: %v", err)
+	}
+	if !badRes.HasRefErrors() || badRes.HTTPRouteStatuses[0].Reason != ReasonBackendNotFound {
+		t.Fatalf("expected BackendNotFound for port absent from Service, got %+v", badRes.HTTPRouteStatuses)
+	}
+	if !strings.Contains(badRes.RutSource, "return 500") {
+		t.Fatalf("expected return 500 for missing Service port:\n%s", badRes.RutSource)
 	}
 }
