@@ -457,8 +457,9 @@ int alpn_select_cb(
 }
 
 [[nodiscard]] char ascii_lower(char c) noexcept {
-    if (c >= 'A' && c <= 'Z') {
-        return static_cast<char>(c + ('a' - 'A'));
+    range_int<'A', 'Z' + 1> upper;
+    if (upper.try_set(byte_value(c))) {
+        return (upper + range_constant<'a' - 'A'>()).to<char>();
     }
     return c;
 }
@@ -475,8 +476,9 @@ int alpn_select_cb(
 [[nodiscard]] bool normalize_dns_hostname(const char* raw,
                                           bool allow_trailing_dot,
                                           char out[kSniMaxHostnameLen + 1],
-                                          u16& out_len) noexcept {
-    out_len = 0;
+                                          u16* out_len) noexcept {
+    if (!out_len) return false;
+    *out_len = 0;
     out[0] = '\0';
     if (!raw || raw[0] == '\0') return false;
 
@@ -522,7 +524,7 @@ int alpn_select_cb(
     if (label_len.value() == 0 || prev_char == '-') return false;
 
     out[effective_len.index()] = '\0';
-    out_len = effective_len.to<u16>();
+    *out_len = effective_len.to<u16>();
     return true;
 }
 
@@ -530,19 +532,20 @@ int alpn_select_cb(
 // ("api.example.com") or a single-label wildcard ("*.example.com").
 // For wildcards, `out` receives the normalized lowercase suffix ("example.com").
 [[nodiscard]] bool parse_sni_pattern(const char* pattern,
-                                     bool& is_wildcard,
+                                     bool* is_wildcard,
                                      char out[kSniMaxHostnameLen + 1],
-                                     u16& out_len) noexcept {
-    is_wildcard = false;
-    out_len = 0;
+                                     u16* out_len) noexcept {
+    if (!is_wildcard || !out_len) return false;
+    *is_wildcard = false;
+    *out_len = 0;
     out[0] = '\0';
     if (!pattern || pattern[0] == '\0') return false;
     if (pattern[0] == '*') {
         if (pattern[1] != '.' || pattern[2] == '\0') return false;
         if (!normalize_dns_hostname(pattern + 2, false, out, out_len)) return false;
         // Total pattern "*." + suffix must not exceed kSniMaxHostnameLen.
-        if (out_len > kSniMaxHostnameLen - 2) return false;
-        is_wildcard = true;
+        if (range_int{*out_len} > kSniMaxHostnameLen - 2) return false;
+        *is_wildcard = true;
         return true;
     }
     return normalize_dns_hostname(pattern, false, out, out_len);
@@ -551,8 +554,8 @@ int alpn_select_cb(
 // SNI servername callback. arg points at the owning TlsServerContext.
 // Atomically loads active_sni_table and switches the SSL session to the
 // matching SSL_CTX (exact > single-label wildcard > table default).
-int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
-    const auto* ctx = static_cast<const TlsServerContext*>(arg);
+[[nodiscard]] int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
+    const auto* ctx = reinterpret_cast<const TlsServerContext*>(arg);
     if (!ctx || !ssl) return SSL_TLSEXT_ERR_NOACK;
     const SniCertTable* table = ctx->active_sni_table.load(std::memory_order_acquire);
     if (!table) return SSL_TLSEXT_ERR_NOACK;
@@ -664,7 +667,7 @@ int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
             bool is_wildcard = false;
             char norm[kSniMaxHostnameLen + 1]{};
             u16 norm_len = 0;
-            if (!parse_sni_pattern(spec.hostname, is_wildcard, norm, norm_len)) {
+            if (!parse_sni_pattern(spec.hostname, &is_wildcard, norm, &norm_len)) {
                 return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
             }
 
@@ -815,27 +818,28 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     bool is_wildcard = false;
     char norm_pat[kSniMaxHostnameLen + 1]{};
     u16 pat_len = 0;
-    if (!parse_sni_pattern(pattern, is_wildcard, norm_pat, pat_len)) return false;
+    if (!parse_sni_pattern(pattern, &is_wildcard, norm_pat, &pat_len)) return false;
 
     char norm_sni[kSniMaxHostnameLen + 1]{};
     u16 sni_len = 0;
-    if (!normalize_dns_hostname(sni, true, norm_sni, sni_len)) return false;
+    if (!normalize_dns_hostname(sni, true, norm_sni, &sni_len)) return false;
 
     if (!is_wildcard) {
         return sni_len == pat_len && __builtin_memcmp(norm_sni, norm_pat, pat_len) == 0;
     }
 
     constexpr auto kOne = range_constant<1>();
+    const range_int sni_limit{sni_len};
     range_int<0, kSniMaxHostnameLen> dot;
-    while (dot < sni_len) {
+    while (dot < sni_limit.value()) {
         if (norm_sni[dot.index()] == '.') {
             range_int<1, kSniMaxHostnameLen + 1> suffix_start;
             if (!suffix_start.try_set((dot + kOne).value())) return false;
-            const auto suffix_len = range_int{sni_len} - suffix_start;
+            const auto suffix_len = sni_limit - suffix_start;
             return suffix_len == pat_len &&
                    __builtin_memcmp(norm_sni + suffix_start.index(), norm_pat, pat_len) == 0;
         }
-        if ((dot + kOne).value() == sni_len) break;
+        if (dot + kOne == sni_limit) break;
         if (!dot.try_set((dot + kOne).value())) return false;
     }
     return false;
@@ -847,7 +851,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
 
     char norm[kSniMaxHostnameLen + 1]{};
     u16 norm_len = 0;
-    if (!normalize_dns_hostname(sni, true, norm, norm_len)) return table.default_ctx.get();
+    if (!normalize_dns_hostname(sni, true, norm, &norm_len)) return table.default_ctx.get();
 
     constexpr auto kOne = range_constant<1>();
 
@@ -867,12 +871,13 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
     // 2. Single-label wildcard match (*.suffix matches <single-label>.suffix only).
     range_int<0, kSniMaxWildcardEntries + 1> wildcard_limit;
     if (wildcard_limit.try_set(table.wildcard_count) && wildcard_limit.value() > 0) {
+        const range_int norm_limit{norm_len};
         range_int<0, kSniMaxHostnameLen> dot;
-        while (dot < norm_len) {
+        while (dot < norm_limit.value()) {
             if (norm[dot.index()] == '.') {
                 range_int<1, kSniMaxHostnameLen + 1> suffix_start;
                 if (suffix_start.try_set((dot + kOne).value())) {
-                    const auto suffix_len = range_int{norm_len} - suffix_start;
+                    const auto suffix_len = norm_limit - suffix_start;
                     range_int<0, kSniMaxWildcardEntries> i;
                     while (i < wildcard_limit.value()) {
                         const SniCertEntry& entry = table.wildcard_entries[i.index()];
@@ -886,7 +891,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
                 }
                 break;
             }
-            if ((dot + kOne).value() == norm_len) break;
+            if (dot + kOne == norm_limit) break;
             if (!dot.try_set((dot + kOne).value())) break;
         }
     }

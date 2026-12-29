@@ -28,7 +28,7 @@ using namespace rut;
 
 namespace {
 
-EVP_PKEY* make_key() {
+[[nodiscard]] EVP_PKEY* make_key() {
     EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
     if (!ec || EC_KEY_generate_key(ec) != 1) {
         EC_KEY_free(ec);
@@ -43,7 +43,7 @@ EVP_PKEY* make_key() {
     return pkey;
 }
 
-bool add_ext(X509* cert, X509* issuer, int nid, const char* value) {
+[[nodiscard]] bool add_ext(X509* cert, X509* issuer, int nid, const char* value) {
     X509V3_CTX ctx;
     X509V3_set_ctx(&ctx, issuer ? issuer : cert, cert, nullptr, nullptr, 0);
     X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, const_cast<char*>(value));
@@ -52,20 +52,20 @@ bool add_ext(X509* cert, X509* issuer, int nid, const char* value) {
     return ok;
 }
 
-X509* make_cert(EVP_PKEY* pubkey,
-                X509* issuer,
-                EVP_PKEY* signing_key,
-                long serial,
-                long not_before_offset,
-                long not_after_offset,
-                const char* cn,
-                const char* san_dns,
-                bool is_ca) {
+[[nodiscard]] X509* make_cert(EVP_PKEY* pubkey,
+                              X509* issuer,
+                              EVP_PKEY* signing_key,
+                              long serial,
+                              long not_before_offset,
+                              long not_after_offset,
+                              const char* cn,
+                              const char* san_dns,
+                              bool is_ca) {
     X509* cert = X509_new();
     char san_buf[300]{};
     if (san_dns) {
         range_int<1, sizeof(san_buf)> n;
-        REQUIRE(n.try_set(snprintf(san_buf, sizeof(san_buf), "DNS:%s", san_dns)));
+        REQUIRE(n.try_set(snprintf(san_buf, sizeof(san_buf), "DNS:%.*s", 253, san_dns)));
     }
     const bool ok =
         cert && X509_set_version(cert, 2) == 1 &&
@@ -279,19 +279,25 @@ struct TestCertPaths {
 };
 
 struct HandshakePair {
-    int fds[2]{-1, -1};
+    i64 server_fd = -1;
+    i64 client_fd = -1;
     SSL_CTX* client_ctx = nullptr;
     SSL* client_ssl = nullptr;
     SSL* server_ssl = nullptr;
 };
 
-HandshakePair start_pair(TlsServerContext& server_ctx, const char* sni, int tls_version) {
+[[nodiscard]] HandshakePair start_pair(TlsServerContext& server_ctx,
+                                       const char* sni,
+                                       int tls_version) {
     HandshakePair pair{};
-    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.fds) == 0);
-    REQUIRE(fcntl(pair.fds[0], F_SETFL, O_NONBLOCK) == 0);
-    REQUIRE(fcntl(pair.fds[1], F_SETFL, O_NONBLOCK) == 0);
+    int fds[2]{-1, -1};
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    REQUIRE(fcntl(fds[0], F_SETFL, O_NONBLOCK) == 0);
+    REQUIRE(fcntl(fds[1], F_SETFL, O_NONBLOCK) == 0);
+    pair.server_fd = fds[0];
+    pair.client_fd = fds[1];
 
-    auto server_ssl = create_tls_server_ssl(&server_ctx, pair.fds[0]);
+    auto server_ssl = create_tls_server_ssl(&server_ctx, fds[0]);
     REQUIRE(server_ssl.has_value());
     pair.server_ssl = server_ssl.value();
 
@@ -308,7 +314,7 @@ HandshakePair start_pair(TlsServerContext& server_ctx, const char* sni, int tls_
     if (sni) {
         REQUIRE(SSL_set_tlsext_host_name(pair.client_ssl, sni) == 1);
     }
-    REQUIRE(SSL_set_fd(pair.client_ssl, pair.fds[1]) == 1);
+    REQUIRE(SSL_set_fd(pair.client_ssl, fds[1]) == 1);
     SSL_set_connect_state(pair.client_ssl);
     return pair;
 }
@@ -349,8 +355,12 @@ void exchange_and_close(HandshakePair& pair) {
     SSL_free(pair.client_ssl);
     SSL_CTX_free(pair.client_ctx);
     destroy_tls_session(pair.server_ssl);
-    close(pair.fds[0]);
-    close(pair.fds[1]);
+    int sfd = -1;
+    int cfd = -1;
+    REQUIRE(range_int{pair.server_fd}.to(&sfd));
+    REQUIRE(range_int{pair.client_fd}.to(&cfd));
+    close(sfd);
+    close(cfd);
 }
 
 void handshake_expect_cert(TlsServerContext& server_ctx,
@@ -705,8 +715,12 @@ void test_mtls_rejects_sni_table(const TestCertPaths& paths) {
     SSL_free(pair.client_ssl);
     SSL_CTX_free(pair.client_ctx);
     destroy_tls_session(pair.server_ssl);
-    close(pair.fds[0]);
-    close(pair.fds[1]);
+    int sfd = -1;
+    int cfd = -1;
+    REQUIRE(range_int{pair.server_fd}.to(&sfd));
+    REQUIRE(range_int{pair.client_fd}.to(&cfd));
+    close(sfd);
+    close(cfd);
 }
 
 }  // namespace
