@@ -2,9 +2,12 @@
 
 #include "core/expected.h"
 #include "rut/common/mapped_unique.h"
+#include "rut/common/modular_int.h"
+#include "rut/common/range_int.h"
 #include "rut/common/types.h"
 #include "rut/runtime/mapped_array.h"
 #include <atomic>
+#include <utility>
 
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -37,8 +40,10 @@ enum class EndpointFlags : u8 {
     Terminating = 1u << 1u,
 };
 
-inline constexpr u8 kValidEndpointFlagsMask = static_cast<u8>(
-    static_cast<u8>(EndpointFlags::Draining) | static_cast<u8>(EndpointFlags::Terminating));
+inline constexpr u8 kValidEndpointFlagsMask =
+    (ModularBits<u8>{std::to_underlying(EndpointFlags::Draining)} |
+     ModularBits<u8>{std::to_underlying(EndpointFlags::Terminating)})
+        .bits();
 
 enum class EndpointLoadError : u8 {
     InvalidHeader,
@@ -95,11 +100,11 @@ struct EndpointAddr {
     }
 
     [[nodiscard]] constexpr bool is_draining() const noexcept {
-        return (flags & static_cast<u8>(EndpointFlags::Draining)) != 0u;
+        return (flags & std::to_underlying(EndpointFlags::Draining)) != 0;
     }
 
     [[nodiscard]] constexpr bool is_terminating() const noexcept {
-        return (flags & static_cast<u8>(EndpointFlags::Terminating)) != 0u;
+        return (flags & std::to_underlying(EndpointFlags::Terminating)) != 0;
     }
 
     [[nodiscard]] constexpr bool is_eligible() const noexcept {
@@ -121,9 +126,9 @@ struct EndpointAddr {
         return !same_identity(other);
     }
 
-    [[nodiscard]] bool to_sockaddr_in(sockaddr_in& out) const noexcept;
-    [[nodiscard]] bool to_sockaddr_in6(sockaddr_in6& out) const noexcept;
-    [[nodiscard]] bool to_sockaddr(sockaddr_storage& out, socklen_t& out_len) const noexcept;
+    [[nodiscard]] bool to_sockaddr_in(sockaddr_in* out) const noexcept;
+    [[nodiscard]] bool to_sockaddr_in6(sockaddr_in6* out) const noexcept;
+    [[nodiscard]] bool to_sockaddr(sockaddr_storage* out, i64* out_len) const noexcept;
 };
 
 static_assert(sizeof(EndpointAddr) == 24u, "EndpointAddr must remain compact (24 bytes)");
@@ -147,15 +152,15 @@ struct EndpointTableSnapshot {
 
     EndpointTableSnapshot() = default;
     EndpointTableSnapshot(const EndpointTableSnapshot&) = delete;
-    EndpointTableSnapshot& operator=(const EndpointTableSnapshot&) = delete;
+    [[nodiscard]] EndpointTableSnapshot& operator=(const EndpointTableSnapshot&) = delete;
     EndpointTableSnapshot(EndpointTableSnapshot&&) = delete;
-    EndpointTableSnapshot& operator=(EndpointTableSnapshot&&) = delete;
+    [[nodiscard]] EndpointTableSnapshot& operator=(EndpointTableSnapshot&&) = delete;
     ~EndpointTableSnapshot() = default;
 
     // Zero-allocation, lock-free O(log group_count) binary search by upstream_id.
     [[nodiscard]] bool find_group(i64 upstream_id,
-                                  const EndpointAddr*& out_endpoints,
-                                  i64& out_count) const noexcept;
+                                  const EndpointAddr** out_endpoints,
+                                  i64* out_count) const noexcept;
 
     // Counts non-draining, non-terminating endpoints matching preferred_zone.
     // Returns 0 when preferred_zone == 0 (unspecified) or eps == nullptr.
@@ -164,11 +169,16 @@ struct EndpointTableSnapshot {
                                                  u16 preferred_zone) noexcept;
 };
 
-// Returns exact encoded byte size for a snapshot with the given counts.
+// Returns exact encoded byte size for a snapshot with the given counts, or -1 if out of bounds.
 [[nodiscard]] constexpr i64 endpoint_snapshot_encoded_size(i64 group_count,
                                                            i64 endpoint_count) noexcept {
-    return kEndpointSnapshotHeaderBytes + group_count * kEndpointSnapshotGroupRecordBytes +
-           endpoint_count * kEndpointSnapshotEndpointRecordBytes;
+    range_int<0, __int128_t{kMaxEndpointGroups} + 1> groups{};
+    range_int<0, __int128_t{kMaxEndpoints} + 1> endpoints{};
+    if (!groups.try_set(group_count) || !endpoints.try_set(endpoint_count)) return -1;
+    const auto kTotal = range_constant<kEndpointSnapshotHeaderBytes>() +
+                        groups * range_constant<kEndpointSnapshotGroupRecordBytes>() +
+                        endpoints * range_constant<kEndpointSnapshotEndpointRecordBytes>();
+    return kTotal.value();
 }
 
 // Encodes groups and endpoints into the compact binary snapshot format with SHA-256.
@@ -187,7 +197,7 @@ struct EndpointTableSnapshot {
 [[nodiscard]] core::Expected<MappedUnique<EndpointTableSnapshot>, EndpointLoadError>
 load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept;
 
-// Fail-closed loader from a regular file (O_NOFOLLOW | O_CLOEXEC, size-capped).
+// Fail-closed loader from a regular file (O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, size-capped).
 [[nodiscard]] core::Expected<MappedUnique<EndpointTableSnapshot>, EndpointLoadError>
 load_endpoint_snapshot_from_file(const char* path) noexcept;
 
@@ -199,9 +209,9 @@ class EndpointTableStore {
 public:
     EndpointTableStore() = default;
     EndpointTableStore(const EndpointTableStore&) = delete;
-    EndpointTableStore& operator=(const EndpointTableStore&) = delete;
+    [[nodiscard]] EndpointTableStore& operator=(const EndpointTableStore&) = delete;
     EndpointTableStore(EndpointTableStore&&) = delete;
-    EndpointTableStore& operator=(EndpointTableStore&&) = delete;
+    [[nodiscard]] EndpointTableStore& operator=(EndpointTableStore&&) = delete;
 
     ~EndpointTableStore() {
         active_.store(nullptr, std::memory_order_release);
@@ -219,7 +229,7 @@ public:
         return current_ ? current_->generation : 0u;
     }
 
-    [[nodiscard]] bool has_retired() const noexcept { return static_cast<bool>(retired_); }
+    [[nodiscard]] bool has_retired() const noexcept { return retired_ != nullptr; }
 
     // Publishes a new snapshot atomically.
     // Fails closed (returns false without modifying active state) if:

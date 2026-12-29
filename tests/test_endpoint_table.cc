@@ -1,9 +1,11 @@
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/mapped_array.h"
 #include "test.h"
 #include <atomic>
+#include <utility>
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -19,7 +21,19 @@ using namespace rut;
 
 namespace {
 
-bool write_all_file(const char* path, const u8* data, u64 len) {
+[[nodiscard]] u64 to_u64_len(i64 value) noexcept {
+    range_int<0, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> checked{};
+    if (!checked.try_set(value)) return 0u;
+    return checked.to_u64();
+}
+
+[[nodiscard]] u16 port_offset(u16 base, u64 delta) noexcept {
+    range_int<0, 65536> total{};
+    if (!total.try_set((range_int{base} + bounded_remainder<1000>(delta)).value())) return base;
+    return total.to<u16>();
+}
+
+[[nodiscard]] bool write_all_file(const char* path, const u8* data, u64 len) {
     range_int<0, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> total{};
     if (!total.try_set(len)) return false;
     const int kFd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -28,29 +42,30 @@ bool write_all_file(const char* path, const u8* data, u64 len) {
     while (written.value() < total.value()) {
         range_int<1, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> remaining{};
         if (!remaining.try_set((total - written).value())) {
-            (void)close(kFd);
+            [[maybe_unused]] const int kClosed = close(kFd);
             return false;
         }
         const ssize_t kN = write(kFd, data + written.index(), remaining.to_u64());
         if (kN <= 0) {
-            (void)close(kFd);
+            [[maybe_unused]] const int kClosed = close(kFd);
             return false;
         }
         range_int<1, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> chunk{};
         if (!chunk.try_set(kN) || !written.try_set((written + chunk).value())) {
-            (void)close(kFd);
+            [[maybe_unused]] const int kClosed = close(kFd);
             return false;
         }
     }
     return close(kFd) == 0;
 }
 
-MappedUnique<EndpointTableSnapshot> make_valid_snapshot(u64 generation, u16 port_base) {
+[[nodiscard]] MappedUnique<EndpointTableSnapshot> make_valid_snapshot(u64 generation,
+                                                                      u16 port_base) {
     const u8 kV4[4] = {10, 0, 1, 7};
     const u8 kV6[16] = {0xfd, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0x42};
     EndpointAddr eps[2]{
-        EndpointAddr::make_ipv4(kV4, port_base, 100, 1, 0),
-        EndpointAddr::make_ipv6(kV6, static_cast<u16>(port_base + 1u), 200, 2, 0),
+        EndpointAddr::make_ipv4(kV4, port_base, 100u, 1u, 0u),
+        EndpointAddr::make_ipv6(kV6, port_offset(port_base, 1u), 200u, 2u, 0u),
     };
     EndpointGroupSlice groups[1]{
         {.upstream_id = 42, .offset = 0, .count = 2},
@@ -58,7 +73,7 @@ MappedUnique<EndpointTableSnapshot> make_valid_snapshot(u64 generation, u16 port
     u8 buf[512]{};
     auto encoded = encode_endpoint_snapshot(generation, groups, 1, eps, 2, buf, sizeof(buf));
     if (!encoded) return {};
-    auto loaded = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(encoded.value()));
+    auto loaded = load_endpoint_snapshot_from_bytes(buf, to_u64_len(encoded.value()));
     if (!loaded) return {};
     return loaded.value().take();
 }
@@ -71,8 +86,8 @@ struct ReaderContext {
     std::atomic<bool> failed{false};
 };
 
-void* reader_thread_main(void* arg) {
-    auto* ctx = static_cast<ReaderContext*>(arg);
+[[nodiscard]] void* reader_thread_main(void* arg) {
+    auto* ctx = reinterpret_cast<ReaderContext*>(arg);
     u64 last_gen = 0;
     while (!ctx->stop->load(std::memory_order_acquire)) {
         const EndpointTableSnapshot* snap = ctx->store->acquire();
@@ -85,13 +100,12 @@ void* reader_thread_main(void* arg) {
             last_gen = kGen;
             const EndpointAddr* eps = nullptr;
             i64 count = 0;
-            if (!snap->find_group(42, eps, count) || count != 2 || eps == nullptr) {
+            if (!snap->find_group(42, &eps, &count) || count != 2 || eps == nullptr) {
                 ctx->failed.store(true, std::memory_order_release);
                 break;
             }
-            const u16 kExpectedPort = static_cast<u16>(10000u + (kGen % 1000u));
-            if (eps[0].port != kExpectedPort ||
-                eps[1].port != static_cast<u16>(kExpectedPort + 1u)) {
+            const u16 kExpectedPort = port_offset(10000u, kGen);
+            if (eps[0].port != kExpectedPort || eps[1].port != port_offset(kExpectedPort, 1u)) {
                 ctx->failed.store(true, std::memory_order_release);
                 break;
             }
@@ -126,8 +140,9 @@ TEST(endpoint_table, dual_stack_encode_decode_lookup_and_sockaddr) {
 
     EndpointAddr endpoints[3]{
         EndpointAddr::make_ipv4(kIp4, 8080u, 100u, 1u, 0u),
-        EndpointAddr::make_ipv6(kIp6, 8443u, 250u, 2u, static_cast<u8>(EndpointFlags::Draining)),
-        EndpointAddr::make_ipv4(kIp4, 9090u, 50u, 1u, static_cast<u8>(EndpointFlags::Terminating)),
+        EndpointAddr::make_ipv6(kIp6, 8443u, 250u, 2u, std::to_underlying(EndpointFlags::Draining)),
+        EndpointAddr::make_ipv4(
+            kIp4, 9090u, 50u, 1u, std::to_underlying(EndpointFlags::Terminating)),
     };
     EndpointGroupSlice groups[2]{
         {.upstream_id = 10, .offset = 0, .count = 2},
@@ -139,7 +154,7 @@ TEST(endpoint_table, dual_stack_encode_decode_lookup_and_sockaddr) {
     CHECK(enc.has_value());
     CHECK_EQ(enc.value(), endpoint_snapshot_encoded_size(2, 3));
 
-    auto loaded = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(enc.value()));
+    auto loaded = load_endpoint_snapshot_from_bytes(buf, to_u64_len(enc.value()));
     CHECK(loaded.has_value());
     const EndpointTableSnapshot* snap = loaded.value().get();
     CHECK_EQ(snap->generation, 7u);
@@ -148,16 +163,16 @@ TEST(endpoint_table, dual_stack_encode_decode_lookup_and_sockaddr) {
 
     const EndpointAddr* found = nullptr;
     i64 count = 0;
-    CHECK(snap->find_group(10, found, count));
+    CHECK(snap->find_group(10, &found, &count));
     CHECK_EQ(count, 2);
     CHECK(found != nullptr);
-    CHECK_EQ(static_cast<u8>(found[0].family), static_cast<u8>(EndpointFamily::IPv4));
+    CHECK_EQ(std::to_underlying(found[0].family), std::to_underlying(EndpointFamily::IPv4));
     CHECK_EQ(found[0].port, 8080u);
     CHECK_EQ(found[0].weight, 100u);
     CHECK_EQ(found[0].zone_id, 1u);
     CHECK(found[0].is_eligible());
 
-    CHECK_EQ(static_cast<u8>(found[1].family), static_cast<u8>(EndpointFamily::IPv6));
+    CHECK_EQ(std::to_underlying(found[1].family), std::to_underlying(EndpointFamily::IPv6));
     CHECK_EQ(found[1].port, 8443u);
     CHECK_EQ(found[1].weight, 250u);
     CHECK_EQ(found[1].zone_id, 2u);
@@ -166,32 +181,32 @@ TEST(endpoint_table, dual_stack_encode_decode_lookup_and_sockaddr) {
 
     // sockaddr conversions for IPv4 and IPv6
     sockaddr_storage ss4{};
-    socklen_t len4 = 0;
-    CHECK(found[0].to_sockaddr(ss4, len4));
-    CHECK_EQ(len4, static_cast<socklen_t>(sizeof(sockaddr_in)));
+    i64 len4 = 0;
+    CHECK(found[0].to_sockaddr(&ss4, &len4));
+    CHECK_EQ(len4, range_constant<sizeof(sockaddr_in)>().value());
     sockaddr_in sin4{};
-    CHECK(found[0].to_sockaddr_in(sin4));
+    CHECK(found[0].to_sockaddr_in(&sin4));
     CHECK_EQ(sin4.sin_family, AF_INET);
     CHECK_EQ(ntohs(sin4.sin_port), 8080u);
     CHECK_EQ(memcmp(&sin4.sin_addr, kIp4, 4u), 0);
     sockaddr_in6 wrong6{};
-    CHECK(!found[0].to_sockaddr_in6(wrong6));
+    CHECK(!found[0].to_sockaddr_in6(&wrong6));
 
     sockaddr_storage ss6{};
-    socklen_t len6 = 0;
-    CHECK(found[1].to_sockaddr(ss6, len6));
-    CHECK_EQ(len6, static_cast<socklen_t>(sizeof(sockaddr_in6)));
+    i64 len6 = 0;
+    CHECK(found[1].to_sockaddr(&ss6, &len6));
+    CHECK_EQ(len6, range_constant<sizeof(sockaddr_in6)>().value());
     sockaddr_in6 sin6{};
-    CHECK(found[1].to_sockaddr_in6(sin6));
+    CHECK(found[1].to_sockaddr_in6(&sin6));
     CHECK_EQ(sin6.sin6_family, AF_INET6);
     CHECK_EQ(ntohs(sin6.sin6_port), 8443u);
     CHECK_EQ(memcmp(&sin6.sin6_addr, kIp6, 16u), 0);
     sockaddr_in wrong4{};
-    CHECK(!found[1].to_sockaddr_in(wrong4));
+    CHECK(!found[1].to_sockaddr_in(&wrong4));
 
     // Identity equality compares (family, addr, port) only, ignoring weight/zone/flags.
-    EndpointAddr same_id =
-        EndpointAddr::make_ipv4(kIp4, 8080u, 999u, 9u, static_cast<u8>(EndpointFlags::Terminating));
+    EndpointAddr same_id = EndpointAddr::make_ipv4(
+        kIp4, 8080u, 999u, 9u, std::to_underlying(EndpointFlags::Terminating));
     CHECK(found[0] == same_id);
     CHECK(found[0].same_identity(same_id));
     EndpointAddr diff_port = EndpointAddr::make_ipv4(kIp4, 8081u, 100u, 1u, 0u);
@@ -199,7 +214,7 @@ TEST(endpoint_table, dual_stack_encode_decode_lookup_and_sockaddr) {
     CHECK(found[0] != found[1]);
 
     // Missing group lookup
-    CHECK(!snap->find_group(999, found, count));
+    CHECK(!snap->find_group(999, &found, &count));
     CHECK(found == nullptr);
     CHECK_EQ(count, 0);
 }
@@ -212,8 +227,8 @@ TEST(endpoint_table, scale_256_plus_endpoints_and_256_plus_upstreams) {
     MappedArray<EndpointGroupSlice> groups{};
     MappedArray<EndpointAddr> endpoints{};
     using MappedSize = decltype(groups.size());
-    CHECK(groups.init(static_cast<MappedSize>(kGroups)).has_value());
-    CHECK(endpoints.init(static_cast<MappedSize>(kTotalEps)).has_value());
+    CHECK(groups.init(range_constant<kGroups>().to<MappedSize>()).has_value());
+    CHECK(endpoints.init(range_constant<kTotalEps>().to<MappedSize>()).has_value());
 
     // Group 0 (upstream_id = 1000) has 300 endpoints (dual-stack).
     groups.data()[0] = {.upstream_id = 1000, .offset = 0, .count = kLargeGroupEps};
@@ -221,22 +236,19 @@ TEST(endpoint_table, scale_256_plus_endpoints_and_256_plus_upstreams) {
         checked_index_range<kLargeGroupEps>::constant<kLargeGroupEps>();
     for (const auto i : kLargeGroupIndices) {
         const u64 kU = i.to_u64();
+        const u8 kHi = bounded_remainder<256>(shift_right_bits<8u>(kU)).to<u8>();
+        const u8 kLo = bounded_remainder<256>(kU).to<u8>();
+        const u16 kZone = (bounded_remainder<3>(kU) + range_constant<1>()).to<u16>();
         if ((kU & 1u) == 0u) {
-            const u8 kIp[4] = {10, 1, static_cast<u8>(kU >> 8u), static_cast<u8>(kU & 0xffu)};
+            const u8 kIp[4] = {10, 1, kHi, kLo};
             endpoints.data()[i.index()] =
-                EndpointAddr::make_ipv4(kIp,
-                                        static_cast<u16>(8000u + (kU % 1000u)),
-                                        100u,
-                                        static_cast<u16>((kU % 3u) + 1u));
+                EndpointAddr::make_ipv4(kIp, port_offset(8000u, kU), 100u, kZone);
         } else {
             u8 ip6[16]{0xfd, 0x10};
-            ip6[14] = static_cast<u8>(kU >> 8u);
-            ip6[15] = static_cast<u8>(kU & 0xffu);
+            ip6[14] = kHi;
+            ip6[15] = kLo;
             endpoints.data()[i.index()] =
-                EndpointAddr::make_ipv6(ip6,
-                                        static_cast<u16>(9000u + (kU % 1000u)),
-                                        100u,
-                                        static_cast<u16>((kU % 3u) + 1u));
+                EndpointAddr::make_ipv6(ip6, port_offset(9000u, kU), 100u, kZone);
         }
     }
 
@@ -247,46 +259,48 @@ TEST(endpoint_table, scale_256_plus_endpoints_and_256_plus_upstreams) {
         range_int<0, kTotalEps> ep_idx{};
         CHECK(ep_idx.try_set((range_constant<kLargeGroupEps>() + g - range_constant<1>()).value()));
         const u64 kGu = g.to_u64();
+        const i64 kUpstreamId = (range_constant<1000>() + g * range_constant<2>()).value();
         groups.data()[g.index()] = {
-            .upstream_id = 1000 + g.value() * 2, .offset = ep_idx.value(), .count = 1};
-        const u8 kIp[4] = {10, 2, static_cast<u8>(kGu >> 8u), static_cast<u8>(kGu & 0xffu)};
+            .upstream_id = kUpstreamId, .offset = ep_idx.value(), .count = 1};
+        const u8 kIp[4] = {10,
+                           2,
+                           bounded_remainder<256>(shift_right_bits<8u>(kGu)).to<u8>(),
+                           bounded_remainder<256>(kGu).to<u8>()};
         endpoints.data()[ep_idx.index()] =
-            EndpointAddr::make_ipv4(kIp, static_cast<u16>(20000u + kGu), 1u, 1u);
+            EndpointAddr::make_ipv4(kIp, port_offset(20000u, kGu), 1u, 1u);
     }
 
     const i64 kBufSize = endpoint_snapshot_encoded_size(kGroups, kTotalEps);
+    range_int<0, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> buf_size{};
+    CHECK(buf_size.try_set(kBufSize));
     MappedArray<u8> buf{};
-    CHECK(buf.init(static_cast<MappedSize>(kBufSize)).has_value());
+    CHECK(buf.init(buf_size.to<MappedSize>()).has_value());
 
-    auto enc = encode_endpoint_snapshot(99u,
-                                        groups.data(),
-                                        kGroups,
-                                        endpoints.data(),
-                                        kTotalEps,
-                                        buf.data(),
-                                        static_cast<u64>(kBufSize));
+    auto enc = encode_endpoint_snapshot(
+        99u, groups.data(), kGroups, endpoints.data(), kTotalEps, buf.data(), buf_size.to_u64());
     CHECK(enc.has_value());
     CHECK_EQ(enc.value(), kBufSize);
 
-    auto loaded = load_endpoint_snapshot_from_bytes(buf.data(), static_cast<u64>(enc.value()));
+    auto loaded = load_endpoint_snapshot_from_bytes(buf.data(), to_u64_len(enc.value()));
     CHECK(loaded.has_value());
     const EndpointTableSnapshot* snap = loaded.value().get();
 
     const EndpointAddr* eps = nullptr;
     i64 count = 0;
-    CHECK(snap->find_group(1000, eps, count));
+    CHECK(snap->find_group(1000, &eps, &count));
     CHECK_EQ(count, kLargeGroupEps);
     CHECK_EQ(eps[0].port, 8000u);
     CHECK_EQ(eps[299].port, 9299u);
-    CHECK_EQ(static_cast<u8>(eps[299].family), static_cast<u8>(EndpointFamily::IPv6));
+    CHECK_EQ(std::to_underlying(eps[299].family), std::to_underlying(EndpointFamily::IPv6));
 
     for (const auto g : kGroupIndices) {
         if (g.value() == 0) continue;
-        CHECK(snap->find_group(1000 + g.value() * 2, eps, count));
+        const auto kId = range_constant<1000>() + g * range_constant<2>();
+        CHECK(snap->find_group(kId.value(), &eps, &count));
         CHECK_EQ(count, 1);
-        CHECK_EQ(eps[0].port, static_cast<u16>(20000u + g.to_u64()));
+        CHECK_EQ(eps[0].port, port_offset(20000u, g.to_u64()));
         // Odd IDs in between must miss.
-        CHECK(!snap->find_group(1000 + g.value() * 2 - 1, eps, count));
+        CHECK(!snap->find_group((kId - range_constant<1>()).value(), &eps, &count));
     }
 }
 
@@ -294,8 +308,8 @@ TEST(endpoint_table, zone_aware_filtering_and_flags) {
     const u8 kIp[4] = {10, 0, 0, 1};
     EndpointAddr eps[6]{
         EndpointAddr::make_ipv4(kIp, 8001u, 1u, 1u, 0u),
-        EndpointAddr::make_ipv4(kIp, 8002u, 1u, 1u, static_cast<u8>(EndpointFlags::Draining)),
-        EndpointAddr::make_ipv4(kIp, 8003u, 1u, 1u, static_cast<u8>(EndpointFlags::Terminating)),
+        EndpointAddr::make_ipv4(kIp, 8002u, 1u, 1u, std::to_underlying(EndpointFlags::Draining)),
+        EndpointAddr::make_ipv4(kIp, 8003u, 1u, 1u, std::to_underlying(EndpointFlags::Terminating)),
         EndpointAddr::make_ipv4(kIp, 8004u, 1u, 1u, kValidEndpointFlagsMask),
         EndpointAddr::make_ipv4(kIp, 8005u, 1u, 1u, 0u),
         EndpointAddr::make_ipv4(kIp, 8006u, 1u, 2u, 0u),
@@ -321,7 +335,7 @@ TEST(endpoint_table, store_monotonic_publish_retire_reclaim) {
 
     // Publish generation 5
     auto s5 = make_valid_snapshot(5u, 8005u);
-    CHECK(static_cast<bool>(s5));
+    CHECK(s5 != nullptr);
     CHECK(store.publish(s5.take()));
     CHECK_EQ(store.current_generation(), 5u);
     CHECK(store.acquire() != nullptr);
@@ -381,8 +395,8 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
         checked_index_range<kChurnRounds - 1>::constant<kChurnRounds - 1>();
     for (const auto step : kChurnSteps) {
         const u64 kGen = (step + range_constant<2>()).to_u64();
-        auto next = make_valid_snapshot(kGen, static_cast<u16>(10000u + (kGen % 1000u)));
-        CHECK(static_cast<bool>(next));
+        auto next = make_valid_snapshot(kGen, port_offset(10000u, kGen));
+        CHECK(next != nullptr);
         CHECK(store.publish(next.take()));
 
         // Wait for an RCU grace period: every reader completes at least 2 quiescent
@@ -390,7 +404,10 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
         // holds a pointer to the retired snapshot.
         u64 targets[kNumReaders]{};
         for (const auto i : kReaderIndices) {
-            i.at(targets) = i.at(contexts).quiescent_count.load(std::memory_order_acquire) + 2u;
+            const u64 kSeen = i.at(contexts).quiescent_count.load(std::memory_order_acquire);
+            range_int<0, INT64_MAX - 2> seen{};
+            CHECK(seen.try_set(kSeen));
+            i.at(targets) = (seen + range_constant<2>()).to_u64();
         }
         for (const auto i : kReaderIndices) {
             while (i.at(contexts).quiescent_count.load(std::memory_order_acquire) < i.at(targets)) {
@@ -406,7 +423,7 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
         CHECK(!i.at(contexts).failed.load(std::memory_order_acquire));
         CHECK(i.at(contexts).reads_completed.load(std::memory_order_acquire) > 0u);
     }
-    CHECK_EQ(store.current_generation(), static_cast<u64>(kChurnRounds));
+    CHECK_EQ(store.current_generation(), range_constant<kChurnRounds>().to_u64());
 }
 
 TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
@@ -422,63 +439,68 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
     auto enc =
         encode_endpoint_snapshot(1u, valid_groups, 1, valid_eps, 2, valid_buf, sizeof(valid_buf));
     CHECK(enc.has_value());
-    const u64 kValidLen = static_cast<u64>(enc.value());
+    range_int<kEndpointSnapshotHeaderBytes, 512> valid_len{};
+    CHECK(valid_len.try_set(enc.value()));
 
     // Null / short header
-    CHECK(!load_endpoint_snapshot_from_bytes(nullptr, kValidLen).has_value());
+    CHECK(!load_endpoint_snapshot_from_bytes(nullptr, valid_len.to_u64()).has_value());
     auto short_res = load_endpoint_snapshot_from_bytes(valid_buf, 63u);
     CHECK(!short_res.has_value());
-    CHECK_EQ(static_cast<u8>(short_res.error()), static_cast<u8>(EndpointLoadError::InvalidHeader));
+    CHECK_EQ(std::to_underlying(short_res.error()),
+             std::to_underlying(EndpointLoadError::InvalidHeader));
 
     // Bad magic
     {
         u8 mutated[512]{};
-        memcpy(mutated, valid_buf, kValidLen);
+        memcpy(mutated, valid_buf, valid_len.to_u64());
         mutated[0] ^= 0xffu;
-        auto res = load_endpoint_snapshot_from_bytes(mutated, kValidLen);
+        auto res = load_endpoint_snapshot_from_bytes(mutated, valid_len.to_u64());
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::BadMagic));
+        CHECK_EQ(std::to_underlying(res.error()), std::to_underlying(EndpointLoadError::BadMagic));
     }
 
     // Bad schema version
     {
         u8 mutated[512]{};
-        memcpy(mutated, valid_buf, kValidLen);
+        memcpy(mutated, valid_buf, valid_len.to_u64());
         mutated[4] = 2u;
-        auto res = load_endpoint_snapshot_from_bytes(mutated, kValidLen);
+        auto res = load_endpoint_snapshot_from_bytes(mutated, valid_len.to_u64());
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::UnsupportedSchemaVersion));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::UnsupportedSchemaVersion));
     }
 
     // Bad SHA-256 (flip payload byte)
     {
         u8 mutated[512]{};
-        memcpy(mutated, valid_buf, kValidLen);
-        mutated[kValidLen - 1u] ^= 0x01u;
-        auto res = load_endpoint_snapshot_from_bytes(mutated, kValidLen);
+        memcpy(mutated, valid_buf, valid_len.to_u64());
+        const auto kLastIdx = valid_len - range_constant<1>();
+        mutated[kLastIdx.index()] ^= 0x01u;
+        auto res = load_endpoint_snapshot_from_bytes(mutated, valid_len.to_u64());
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::ChecksumMismatch));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::ChecksumMismatch));
     }
 
     // Truncated payload
     {
-        auto res = load_endpoint_snapshot_from_bytes(valid_buf, kValidLen - 1u);
+        const auto kTruncated = valid_len - range_constant<1>();
+        auto res = load_endpoint_snapshot_from_bytes(valid_buf, kTruncated.to_u64());
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::PayloadLengthMismatch));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::PayloadLengthMismatch));
     }
 
     // Trailing garbage
     {
         u8 extended[512]{};
-        memcpy(extended, valid_buf, kValidLen);
-        extended[kValidLen] = 0xAAu;
-        auto res = load_endpoint_snapshot_from_bytes(extended, kValidLen + 1u);
+        memcpy(extended, valid_buf, valid_len.to_u64());
+        extended[valid_len.index()] = 0xAAu;
+        const auto kExtended = valid_len + range_constant<1>();
+        auto res = load_endpoint_snapshot_from_bytes(extended, kExtended.to_u64());
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::PayloadLengthMismatch));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::PayloadLengthMismatch));
     }
 
     // Generation 0
@@ -486,10 +508,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(0u, valid_groups, 1, valid_eps, 2, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::InvalidGeneration));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidGeneration));
     }
 
     // Unsorted upstream_id
@@ -501,10 +523,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, bad_order, 2, valid_eps, 2, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::InvalidGroupOrder));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidGroupOrder));
     }
 
     // Duplicate upstream_id
@@ -516,10 +538,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, dup_id, 2, valid_eps, 2, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::InvalidGroupOrder));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidGroupOrder));
     }
 
     // Out-of-bounds slice
@@ -530,10 +552,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, oob, 1, valid_eps, 2, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::InvalidGroupRange));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidGroupRange));
     }
 
     // Overlapping slices
@@ -545,10 +567,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, overlap, 2, valid_eps, 2, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()),
-                 static_cast<u8>(EndpointLoadError::OverlappingGroupRange));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::OverlappingGroupRange));
     }
 
     // Port 0
@@ -558,9 +580,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, g, 1, bad_port, 1, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::InvalidEndpoint));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidEndpoint));
     }
 
     // Weight 0
@@ -570,22 +593,25 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, g, 1, bad_weight, 1, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::InvalidEndpoint));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidEndpoint));
     }
 
-    // Invalid family
+    // Invalid family (write raw byte 5 into encoded family field and re-sign via memcpy)
     {
         EndpointAddr bad_fam[1]{EndpointAddr::make_ipv4(kIp, 80u, 1u, 0u, 0u)};
-        bad_fam[0].family = static_cast<EndpointFamily>(5u);
+        const u8 kInvalidFamilyByte = 5u;
+        __builtin_memcpy(&bad_fam[0].family, &kInvalidFamilyByte, sizeof(kInvalidFamilyByte));
         EndpointGroupSlice g[1]{{.upstream_id = 1, .offset = 0, .count = 1}};
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, g, 1, bad_fam, 1, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::InvalidEndpoint));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidEndpoint));
     }
 
     // Invalid flags mask
@@ -595,9 +621,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, g, 1, bad_flags, 1, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::InvalidEndpoint));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidEndpoint));
     }
 
     // Non-zero trailing IPv4 bytes
@@ -608,9 +635,10 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
         u8 buf[512]{};
         auto e = encode_endpoint_snapshot(2u, g, 1, bad_v4, 1, buf, sizeof(buf));
         CHECK(e.has_value());
-        auto res = load_endpoint_snapshot_from_bytes(buf, static_cast<u64>(e.value()));
+        auto res = load_endpoint_snapshot_from_bytes(buf, to_u64_len(e.value()));
         CHECK(!res.has_value());
-        CHECK_EQ(static_cast<u8>(res.error()), static_cast<u8>(EndpointLoadError::InvalidEndpoint));
+        CHECK_EQ(std::to_underlying(res.error()),
+                 std::to_underlying(EndpointLoadError::InvalidEndpoint));
     }
 
     // File loader: regular file succeeds, symlink fails closed
@@ -623,7 +651,7 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
     snprintf(file_path, sizeof(file_path), "%s/snapshot.bin", tmp_dir);
     snprintf(link_path, sizeof(link_path), "%s/snapshot.link", tmp_dir);
 
-    CHECK(write_all_file(file_path, valid_buf, kValidLen));
+    CHECK(write_all_file(file_path, valid_buf, valid_len.to_u64()));
     auto file_loaded = load_endpoint_snapshot_from_file(file_path);
     CHECK(file_loaded.has_value());
     CHECK_EQ(file_loaded.value()->generation, 1u);
@@ -633,12 +661,14 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
     CHECK_EQ(symlink(file_path, link_path), 0);
     auto link_loaded = load_endpoint_snapshot_from_file(link_path);
     CHECK(!link_loaded.has_value());
-    CHECK_EQ(static_cast<u8>(link_loaded.error()), static_cast<u8>(EndpointLoadError::IoError));
+    CHECK_EQ(std::to_underlying(link_loaded.error()),
+             std::to_underlying(EndpointLoadError::IoError));
 
     // Directory path fails closed
     auto dir_loaded = load_endpoint_snapshot_from_file(tmp_dir);
     CHECK(!dir_loaded.has_value());
-    CHECK_EQ(static_cast<u8>(dir_loaded.error()), static_cast<u8>(EndpointLoadError::IoError));
+    CHECK_EQ(std::to_underlying(dir_loaded.error()),
+             std::to_underlying(EndpointLoadError::IoError));
 
     // FIFO without a writer fails closed immediately (O_NONBLOCK + S_ISREG) without blocking
     char fifo_path[256]{};
@@ -646,12 +676,13 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
     CHECK_EQ(mkfifo(fifo_path, 0600), 0);
     auto fifo_loaded = load_endpoint_snapshot_from_file(fifo_path);
     CHECK(!fifo_loaded.has_value());
-    CHECK_EQ(static_cast<u8>(fifo_loaded.error()), static_cast<u8>(EndpointLoadError::IoError));
+    CHECK_EQ(std::to_underlying(fifo_loaded.error()),
+             std::to_underlying(EndpointLoadError::IoError));
 
-    (void)unlink(fifo_path);
-    (void)unlink(link_path);
-    (void)unlink(file_path);
-    (void)rmdir(tmp_dir);
+    [[maybe_unused]] const int kUnlinkFifo = unlink(fifo_path);
+    [[maybe_unused]] const int kUnlinkLink = unlink(link_path);
+    [[maybe_unused]] const int kUnlinkFile = unlink(file_path);
+    [[maybe_unused]] const int kRmdir = rmdir(tmp_dir);
 }
 
 int main(int argc, char** argv) {

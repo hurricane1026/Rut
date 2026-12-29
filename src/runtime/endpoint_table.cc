@@ -1,7 +1,9 @@
 #include "rut/runtime/endpoint_table.h"
 
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
+#include <utility>
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -19,32 +21,36 @@ constexpr i64 kSeenBitsetBytes = kMaxEndpoints / 8;
 static_assert(kMaxEndpoints % 8 == 0);
 
 [[nodiscard]] u16 read_le16(const u8* p) noexcept {
-    return static_cast<u16>(u64{p[0]} | (u64{p[1]} << 8u));
+    const u64 kVal = range_int{p[0]}.to_u64() | shift_left_bits<8u>(range_int{p[1]}.to_u64());
+    return bounded_remainder<65536>(kVal).to<u16>();
 }
 
 [[nodiscard]] u64 read_le32(const u8* p) noexcept {
-    return u64{p[0]} | (u64{p[1]} << 8u) | (u64{p[2]} << 16u) | (u64{p[3]} << 24u);
+    return range_int{p[0]}.to_u64() | shift_left_bits<8u>(range_int{p[1]}.to_u64()) |
+           shift_left_bits<16u>(range_int{p[2]}.to_u64()) |
+           shift_left_bits<24u>(range_int{p[3]}.to_u64());
 }
 
 [[nodiscard]] u64 read_le64(const u8* p) noexcept {
-    return read_le32(p) | (read_le32(p + 4) << 32u);
+    return read_le32(p) | shift_left_bits<32u>(read_le32(p + range_constant<4>().index()));
 }
 
 void write_le16(u8* p, u16 v) noexcept {
-    p[0] = static_cast<u8>(u64{v} & 0xffu);
-    p[1] = static_cast<u8>((u64{v} >> 8u) & 0xffu);
+    const u64 kBits = range_int{v}.to_u64();
+    p[0] = bounded_remainder<256>(kBits).to<u8>();
+    p[1] = bounded_remainder<256>(shift_right_bits<8u>(kBits)).to<u8>();
 }
 
 void write_le32(u8* p, u64 v) noexcept {
-    p[0] = static_cast<u8>(v & 0xffu);
-    p[1] = static_cast<u8>((v >> 8u) & 0xffu);
-    p[2] = static_cast<u8>((v >> 16u) & 0xffu);
-    p[3] = static_cast<u8>((v >> 24u) & 0xffu);
+    p[0] = bounded_remainder<256>(v).to<u8>();
+    p[1] = bounded_remainder<256>(shift_right_bits<8u>(v)).to<u8>();
+    p[2] = bounded_remainder<256>(shift_right_bits<16u>(v)).to<u8>();
+    p[3] = bounded_remainder<256>(shift_right_bits<24u>(v)).to<u8>();
 }
 
 void write_le64(u8* p, u64 v) noexcept {
-    write_le32(p, v & 0xffffffffu);
-    write_le32(p + 4, (v >> 32u) & 0xffffffffu);
+    write_le32(p, v);
+    write_le32(p + range_constant<4>().index(), shift_right_bits<32u>(v));
 }
 
 [[nodiscard]] bool compute_snapshot_sha256(
@@ -66,7 +72,7 @@ void write_le64(u8* p, u64 v) noexcept {
     }
     if (ok) {
         ok = EVP_DigestFinal_ex(ctx, out_digest, &digest_len) == 1 &&
-             digest_len == static_cast<unsigned int>(kEndpointSnapshotDigestBytes);
+             range_int{digest_len}.value() == kEndpointSnapshotDigestBytes;
     }
     EVP_MD_CTX_free(ctx);
     return ok;
@@ -83,49 +89,51 @@ void write_le64(u8* p, u64 v) noexcept {
 
 }  // namespace
 
-bool EndpointAddr::to_sockaddr_in(sockaddr_in& out) const noexcept {
-    if (family != EndpointFamily::IPv4 || port == 0u) return false;
-    __builtin_memset(&out, 0, sizeof(out));
-    out.sin_family = AF_INET;
-    out.sin_port = htons(port);
-    __builtin_memcpy(&out.sin_addr, addr, 4u);
+bool EndpointAddr::to_sockaddr_in(sockaddr_in* out) const noexcept {
+    if (out == nullptr || family != EndpointFamily::IPv4 || port == 0u) return false;
+    __builtin_memset(out, 0, sizeof(*out));
+    out->sin_family = AF_INET;
+    out->sin_port = htons(port);
+    __builtin_memcpy(&out->sin_addr, addr, 4u);
     return true;
 }
 
-bool EndpointAddr::to_sockaddr_in6(sockaddr_in6& out) const noexcept {
-    if (family != EndpointFamily::IPv6 || port == 0u) return false;
-    __builtin_memset(&out, 0, sizeof(out));
-    out.sin6_family = AF_INET6;
-    out.sin6_port = htons(port);
-    __builtin_memcpy(&out.sin6_addr, addr, 16u);
+bool EndpointAddr::to_sockaddr_in6(sockaddr_in6* out) const noexcept {
+    if (out == nullptr || family != EndpointFamily::IPv6 || port == 0u) return false;
+    __builtin_memset(out, 0, sizeof(*out));
+    out->sin6_family = AF_INET6;
+    out->sin6_port = htons(port);
+    __builtin_memcpy(&out->sin6_addr, addr, 16u);
     return true;
 }
 
-bool EndpointAddr::to_sockaddr(sockaddr_storage& out, socklen_t& out_len) const noexcept {
+bool EndpointAddr::to_sockaddr(sockaddr_storage* out, i64* out_len) const noexcept {
+    if (out == nullptr || out_len == nullptr) return false;
     if (family == EndpointFamily::IPv4) {
         sockaddr_in v4{};
-        if (!to_sockaddr_in(v4)) return false;
-        __builtin_memset(&out, 0, sizeof(out));
-        __builtin_memcpy(&out, &v4, sizeof(v4));
-        out_len = sizeof(sockaddr_in);
+        if (!to_sockaddr_in(&v4)) return false;
+        __builtin_memset(out, 0, sizeof(*out));
+        __builtin_memcpy(out, &v4, sizeof(v4));
+        *out_len = range_constant<sizeof(sockaddr_in)>().value();
         return true;
     }
     if (family == EndpointFamily::IPv6) {
         sockaddr_in6 v6{};
-        if (!to_sockaddr_in6(v6)) return false;
-        __builtin_memset(&out, 0, sizeof(out));
-        __builtin_memcpy(&out, &v6, sizeof(v6));
-        out_len = sizeof(sockaddr_in6);
+        if (!to_sockaddr_in6(&v6)) return false;
+        __builtin_memset(out, 0, sizeof(*out));
+        __builtin_memcpy(out, &v6, sizeof(v6));
+        *out_len = range_constant<sizeof(sockaddr_in6)>().value();
         return true;
     }
     return false;
 }
 
 bool EndpointTableSnapshot::find_group(i64 upstream_id,
-                                       const EndpointAddr*& out_endpoints,
-                                       i64& out_count) const noexcept {
-    out_endpoints = nullptr;
-    out_count = 0;
+                                       const EndpointAddr** out_endpoints,
+                                       i64* out_count) const noexcept {
+    if (out_endpoints != nullptr) *out_endpoints = nullptr;
+    if (out_count != nullptr) *out_count = 0;
+    if (out_endpoints == nullptr || out_count == nullptr) return false;
     if (upstream_id < 0 || group_count <= 0 || !groups.initialized()) return false;
 
     range_int<0, __int128_t{kMaxEndpointGroups} + 1> lo{};
@@ -143,14 +151,14 @@ bool EndpointTableSnapshot::find_group(i64 upstream_id,
 
         const EndpointGroupSlice& slice = group_data[mid.index()];
         if (slice.upstream_id == upstream_id) {
-            out_count = slice.count;
+            *out_count = slice.count;
             if (slice.count == 0) {
-                out_endpoints = nullptr;
+                *out_endpoints = nullptr;
             } else {
                 if (!endpoints.initialized()) return false;
                 range_int<0, kMaxEndpoints> ep_offset{};
                 if (!ep_offset.try_set(slice.offset)) return false;
-                out_endpoints = endpoints.data() + ep_offset.index();
+                *out_endpoints = endpoints.data() + ep_offset.index();
             }
             return true;
         }
@@ -206,7 +214,7 @@ core::Expected<i64, EndpointLoadError> encode_endpoint_snapshot(u64 generation,
 
     const auto kPayloadLen = total_size - range_constant<kEndpointSnapshotHeaderBytes>();
 
-    __builtin_memset(out_buf, 0, static_cast<size_t>(kEndpointSnapshotHeaderBytes));
+    __builtin_memset(out_buf, 0, range_constant<kEndpointSnapshotHeaderBytes>().to_u64());
     write_le32(out_buf + 0, kEndpointSnapshotMagic);
     write_le16(out_buf + 4, kEndpointSnapshotSchemaVersion);
     write_le16(out_buf + 6, 0u);
@@ -246,7 +254,7 @@ core::Expected<i64, EndpointLoadError> encode_endpoint_snapshot(u64 generation,
     for (const auto i : ep_indices) {
         const EndpointAddr& ep = endpoints[i.index()];
         u8* dst = out_buf + cursor.index();
-        dst[0] = static_cast<u8>(ep.family);
+        dst[0] = std::to_underlying(ep.family);
         dst[1] = ep.flags;
         write_le16(dst + 2, ep.port);
         write_le16(dst + 4, ep.weight);
@@ -262,15 +270,15 @@ core::Expected<i64, EndpointLoadError> encode_endpoint_snapshot(u64 generation,
             out_buf, out_buf + kEndpointSnapshotHeaderBytes, kPayloadLen, digest)) {
         return core::make_unexpected(EndpointLoadError::ChecksumMismatch);
     }
-    __builtin_memcpy(out_buf + 32, digest, static_cast<size_t>(kEndpointSnapshotDigestBytes));
+    __builtin_memcpy(out_buf + 32, digest, range_constant<kEndpointSnapshotDigestBytes>().to_u64());
     return total_size.value();
 }
 
 core::Expected<MappedUnique<EndpointTableSnapshot>, EndpointLoadError>
 load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept {
-    if (data == nullptr || len < static_cast<u64>(kEndpointSnapshotHeaderBytes))
+    if (data == nullptr || len < range_constant<kEndpointSnapshotHeaderBytes>().to_u64())
         return core::make_unexpected(EndpointLoadError::InvalidHeader);
-    if (len > static_cast<u64>(kMaxEndpointSnapshotFileBytes))
+    if (len > range_constant<kMaxEndpointSnapshotFileBytes>().to_u64())
         return core::make_unexpected(EndpointLoadError::CapacityExceeded);
 
     const u64 kMagic = read_le32(data + 0);
@@ -296,20 +304,25 @@ load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept {
     if (!group_count.try_set(kGroupCountRaw) || !endpoint_count.try_set(kEndpointCountRaw))
         return core::make_unexpected(EndpointLoadError::CapacityExceeded);
 
-    const i64 kExpectedTotal =
-        endpoint_snapshot_encoded_size(group_count.value(), endpoint_count.value());
-    const i64 kExpectedPayload = kExpectedTotal - kEndpointSnapshotHeaderBytes;
+    range_int<kEndpointSnapshotHeaderBytes, __int128_t{kMaxEndpointSnapshotFileBytes} + 1>
+        expected_total{};
+    if (!expected_total.try_set(
+            endpoint_snapshot_encoded_size(group_count.value(), endpoint_count.value())))
+        return core::make_unexpected(EndpointLoadError::CapacityExceeded);
+    const auto kExpectedPayload = expected_total - range_constant<kEndpointSnapshotHeaderBytes>();
+
     range_int<0, __int128_t{kMaxEndpointSnapshotPayloadBytes} + 1> payload_len{};
-    if (!payload_len.try_set(kPayloadLenRaw) || payload_len.value() != kExpectedPayload ||
-        len != static_cast<u64>(kExpectedTotal))
+    if (!payload_len.try_set(kPayloadLenRaw) || payload_len.value() != kExpectedPayload.value() ||
+        len != expected_total.to_u64())
         return core::make_unexpected(EndpointLoadError::PayloadLengthMismatch);
 
     const u8* payload = data + kEndpointSnapshotHeaderBytes;
     u8 computed_digest[kEndpointSnapshotDigestBytes]{};
     if (!compute_snapshot_sha256(data, payload, payload_len, computed_digest))
         return core::make_unexpected(EndpointLoadError::ChecksumMismatch);
-    if (CRYPTO_memcmp(
-            computed_digest, data + 32, static_cast<size_t>(kEndpointSnapshotDigestBytes)) != 0)
+    if (CRYPTO_memcmp(computed_digest,
+                      data + 32,
+                      range_constant<kEndpointSnapshotDigestBytes>().to_u64()) != 0)
         return core::make_unexpected(EndpointLoadError::ChecksumMismatch);
 
     auto snapshot = make_mapped<EndpointTableSnapshot>();
@@ -335,47 +348,46 @@ load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept {
     i64 prev_upstream_id = 0;
     for (const auto i : group_indices) {
         const u8* rec = payload + offset.index();
-        const i64 kUpstreamId = static_cast<i64>(read_le32(rec + 0));
-        const i64 kSliceOffset = static_cast<i64>(read_le32(rec + 4));
-        const i64 kSliceCount = static_cast<i64>(read_le32(rec + 8));
+        range_int<0, __int128_t{UINT32_MAX} + 1> upstream_id{};
+        range_int<0, __int128_t{kMaxEndpoints} + 1> slice_offset{};
+        range_int<0, __int128_t{kMaxEndpoints} + 1> slice_count{};
+        if (!upstream_id.try_set(read_le32(rec + 0)))
+            return core::make_unexpected(EndpointLoadError::InvalidGroupOrder);
+        if (!slice_offset.try_set(read_le32(rec + 4)) || !slice_count.try_set(read_le32(rec + 8)))
+            return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
         if (!offset.try_set((offset + range_constant<kEndpointSnapshotGroupRecordBytes>()).value()))
             return core::make_unexpected(EndpointLoadError::PayloadLengthMismatch);
 
-        if (i.value() > 0 && kUpstreamId <= prev_upstream_id)
+        if (i.value() > 0 && upstream_id.value() <= prev_upstream_id)
             return core::make_unexpected(EndpointLoadError::InvalidGroupOrder);
-        prev_upstream_id = kUpstreamId;
+        prev_upstream_id = upstream_id.value();
 
-        if (kSliceOffset > endpoint_count.value() ||
-            kSliceCount > endpoint_count.value() - kSliceOffset)
+        if ((slice_offset + slice_count).value() > endpoint_count.value())
             return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
 
         checked_index_range<kMaxEndpoints> slice_indices{};
-        if (!checked_index_range<kMaxEndpoints>::try_make(kSliceCount, &slice_indices))
-            return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
-
-        range_int<0, __int128_t{kMaxEndpoints} + 1> base{};
-        if (!base.try_set(kSliceOffset))
+        if (!checked_index_range<kMaxEndpoints>::try_make(slice_count.value(), &slice_indices))
             return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
 
         for (const auto j : slice_indices) {
             range_int<0, kMaxEndpoints> ep_idx{};
-            if (!ep_idx.try_set((base + j).value()))
+            if (!ep_idx.try_set((slice_offset + j).value()))
                 return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
             range_int<0, kSeenBitsetBytes> byte_idx{};
             if (!byte_idx.try_set(bounded_quotient<8>(ep_idx.to_u64()).value()))
                 return core::make_unexpected(EndpointLoadError::InvalidGroupRange);
             const auto bit_idx = bounded_remainder<8>(ep_idx.to_u64());
             const u8 kMask = bit_mask_at<u8>(bit_idx);
-            if ((seen_endpoints[byte_idx.index()] & kMask) != 0u)
+            if ((seen_endpoints[byte_idx.index()] & kMask) != 0)
                 return core::make_unexpected(EndpointLoadError::OverlappingGroupRange);
             seen_endpoints[byte_idx.index()] =
-                static_cast<u8>(seen_endpoints[byte_idx.index()] | kMask);
+                (ModularBits<u8>{seen_endpoints[byte_idx.index()]} | ModularBits<u8>{kMask}).bits();
         }
 
         snapshot->groups.data()[i.index()] = EndpointGroupSlice{
-            .upstream_id = kUpstreamId,
-            .offset = kSliceOffset,
-            .count = kSliceCount,
+            .upstream_id = upstream_id.value(),
+            .offset = slice_offset.value(),
+            .count = slice_count.value(),
         };
     }
 
@@ -395,19 +407,20 @@ load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept {
                 (offset + range_constant<kEndpointSnapshotEndpointRecordBytes>()).value()))
             return core::make_unexpected(EndpointLoadError::PayloadLengthMismatch);
 
-        if (kFamilyRaw != static_cast<u8>(EndpointFamily::IPv4) &&
-            kFamilyRaw != static_cast<u8>(EndpointFamily::IPv6))
+        if (kFamilyRaw != std::to_underlying(EndpointFamily::IPv4) &&
+            kFamilyRaw != std::to_underlying(EndpointFamily::IPv6))
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
-        if ((kFlags & static_cast<u8>(~kValidEndpointFlagsMask)) != 0u)
+        if ((kFlags & kValidEndpointFlagsMask) != kFlags)
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
         if (kPort == 0u || kWeight == 0u)
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
-        if (kFamilyRaw == static_cast<u8>(EndpointFamily::IPv4) &&
+        if (kFamilyRaw == std::to_underlying(EndpointFamily::IPv4) &&
             !ipv4_trailing_bytes_zero(addr_bytes))
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
 
         EndpointAddr ep{};
-        ep.family = static_cast<EndpointFamily>(kFamilyRaw);
+        ep.family = kFamilyRaw == std::to_underlying(EndpointFamily::IPv4) ? EndpointFamily::IPv4
+                                                                           : EndpointFamily::IPv6;
         ep.flags = kFlags;
         ep.port = kPort;
         ep.weight = kWeight;
@@ -429,15 +442,15 @@ load_endpoint_snapshot_from_file(const char* path) noexcept {
 
     struct stat st{};
     if (fstat(kFd, &st) != 0 || !S_ISREG(st.st_mode)) {
-        (void)close(kFd);
+        [[maybe_unused]] const int kClosed = close(kFd);
         return core::make_unexpected(EndpointLoadError::IoError);
     }
 
     range_int<kEndpointSnapshotHeaderBytes, __int128_t{kMaxEndpointSnapshotFileBytes} + 1>
         file_size{};
     if (!file_size.try_set(st.st_size)) {
-        (void)close(kFd);
-        return core::make_unexpected(st.st_size > static_cast<off_t>(kMaxEndpointSnapshotFileBytes)
+        [[maybe_unused]] const int kClosed = close(kFd);
+        return core::make_unexpected(range_int{st.st_size}.value() > kMaxEndpointSnapshotFileBytes
                                          ? EndpointLoadError::CapacityExceeded
                                          : EndpointLoadError::InvalidHeader);
     }
@@ -447,7 +460,7 @@ load_endpoint_snapshot_from_file(const char* path) noexcept {
     MappedArray<u8> buffer{};
     using BufSize = decltype(buffer.size());
     if (!buffer.init(kBufCap.to<BufSize>())) {
-        (void)close(kFd);
+        [[maybe_unused]] const int kClosed = close(kFd);
         return core::make_unexpected(EndpointLoadError::AllocationFailed);
     }
 
