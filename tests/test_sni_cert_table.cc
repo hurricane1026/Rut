@@ -650,6 +650,18 @@ void test_fail_closed_negatives(const TestCertPaths& paths) {
     REQUIRE(same_gen.has_value());
     REQUIRE(!publish_sni_cert_table(ctx, same_gen.value().take()));
 
+    // 7. Table prepared for a different TlsServerContext must be rejected on publish
+    auto other_owner = create_tls_server_context_from_identity_file(paths.default_id, false);
+    REQUIRE(other_owner.has_value());
+    TlsServerContext& other_ctx = *other_owner.value().get();
+    REQUIRE(ctx.context_id != 0 && other_ctx.context_id != 0 &&
+            ctx.context_id != other_ctx.context_id);
+    auto foreign_table = prepare_sni_cert_table(ctx, 2, paths.default_id, valid, 1);
+    REQUIRE(foreign_table.has_value());
+    REQUIRE(foreign_table.value()->owner_context_id == ctx.context_id);
+    REQUIRE(!publish_sni_cert_table(other_ctx, foreign_table.value().take()));
+    REQUIRE(other_ctx.active_sni_table.load(std::memory_order_acquire) == nullptr);
+
     // Active table must remain completely untouched and continue serving
     REQUIRE(ctx.active_sni_table.load(std::memory_order_acquire) == active_before);
     handshake_expect_cert(ctx, "api.example.com", paths.cert_api, TLS1_3_VERSION, false);

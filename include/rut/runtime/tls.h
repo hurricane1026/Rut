@@ -56,6 +56,7 @@ struct SniCertEntry {
 // Immutable multi-certificate SNI snapshot owned by MappedUnique<SniCertTable>.
 struct SniCertTable {
     u64 generation = 0;
+    u64 owner_context_id = 0;
     SniSslCtx default_ctx;
     SniCertEntry exact_entries[kSniMaxExactEntries]{};
     i64 exact_count = 0;
@@ -86,6 +87,7 @@ struct TlsServerContext {
     SniCertTableOwner sni_table;
     std::atomic<SSL_CTX*> active_ctx{nullptr};
     std::atomic<const SniCertTable*> active_sni_table{nullptr};
+    u64 context_id = 0;
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
     bool offer_h2 = false;
@@ -165,7 +167,8 @@ bool tls_handshake_finished(SSL* ssl);
     i64 entry_count);
 // Atomically publish a prepared SniCertTable on `ctx` with monotonic generation.
 // Fails closed (returns false) if `ctx.require_client_certificate` is true,
-// `candidate` is null, `candidate->default_ctx` is null,
+// `ctx.context_id` is 0, `candidate` is null, `candidate->owner_context_id`
+// does not match `ctx.context_id`, `candidate->default_ctx` is null,
 // `ctx.retired_sni_table` has not yet been reclaimed, or `candidate->generation`
 // is not strictly greater than the active generation (or 0 if no table is
 // published yet).

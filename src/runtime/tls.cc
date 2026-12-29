@@ -634,8 +634,8 @@ int alpn_select_cb(
     const char* default_key_path,
     const SniCertEntrySpec* entries,
     i64 entry_count) {
-    if (ctx.require_client_certificate || generation == 0 || entry_count < 0 ||
-        entry_count > kSniMaxExactEntries + kSniMaxWildcardEntries ||
+    if (ctx.require_client_certificate || ctx.context_id == 0 || generation == 0 ||
+        entry_count < 0 || entry_count > kSniMaxExactEntries + kSniMaxWildcardEntries ||
         (entry_count > 0 && !entries)) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
@@ -730,10 +730,13 @@ int alpn_select_cb(
     }
 
     table->generation = generation;
+    table->owner_context_id = ctx.context_id;
     table->exact_count = exact_count.to<i64>();
     table->wildcard_count = wildcard_count.to<i64>();
     return table;
 }
+
+std::atomic<u64> next_tls_server_context_id{1};
 
 }  // namespace
 
@@ -915,6 +918,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
 
     auto ctx = make_mapped<TlsServerContext>();
     if (!ctx) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
+    ctx->context_id = next_tls_server_context_id.fetch_add(1, std::memory_order_relaxed);
     ctx->socket_bio_method = TlsServerContext::Method::adopt(make_nosigpipe_socket_method());
     if (!ctx->socket_bio_method)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
@@ -1047,7 +1051,8 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
 }
 
 [[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate) {
-    if (ctx.require_client_certificate || !candidate || !candidate->default_ctx ||
+    if (ctx.require_client_certificate || ctx.context_id == 0 || !candidate ||
+        candidate->owner_context_id != ctx.context_id || !candidate->default_ctx ||
         ctx.retired_sni_table)
         return false;
     const u64 current_generation = ctx.sni_table ? ctx.sni_table->generation : 0;
