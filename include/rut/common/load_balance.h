@@ -1,12 +1,51 @@
 #pragma once
 
 #include "rut/common/types.h"
-#include "safecpp/semantic_int.h"
 
 namespace rut {
 inline constexpr i64 kMaxStaticBackends = 16;
-struct BackendMaskTag {};
-using BackendMask = safecpp::flag_bits<BackendMaskTag, u16>;
+class BackendMask {
+    u16 mask_ = 0;
+
+public:
+    using rep_type = u16;
+
+    constexpr BackendMask() noexcept = default;
+    explicit constexpr BackendMask(u16 raw) noexcept : mask_(raw) {}
+
+    [[nodiscard]] static constexpr BackendMask none() noexcept { return BackendMask{0}; }
+    [[nodiscard]] constexpr u16 raw() const noexcept { return mask_; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return mask_ == 0; }
+
+    [[nodiscard]] constexpr BackendMask operator|(BackendMask other) const noexcept {
+        return BackendMask{(ModularBits<u16>{mask_} | ModularBits<u16>{other.mask_}).bits()};
+    }
+    [[nodiscard]] constexpr BackendMask operator&(BackendMask other) const noexcept {
+        return BackendMask{(ModularBits<u16>{mask_} & ModularBits<u16>{other.mask_}).bits()};
+    }
+    [[nodiscard]] constexpr BackendMask operator^(BackendMask other) const noexcept {
+        return BackendMask{(ModularBits<u16>{mask_} ^ ModularBits<u16>{other.mask_}).bits()};
+    }
+    [[nodiscard]] constexpr BackendMask operator~() const noexcept {
+        return BackendMask{(~ModularBits<u16>{mask_}).bits()};
+    }
+    constexpr void operator|=(BackendMask other) noexcept {
+        ModularBits<u16> next{mask_};
+        next |= ModularBits<u16>{other.mask_};
+        mask_ = next.bits();
+    }
+    constexpr void operator&=(BackendMask other) noexcept {
+        ModularBits<u16> next{mask_};
+        next &= ModularBits<u16>{other.mask_};
+        mask_ = next.bits();
+    }
+    constexpr void operator^=(BackendMask other) noexcept {
+        ModularBits<u16> next{mask_};
+        next ^= ModularBits<u16>{other.mask_};
+        mask_ = next.bits();
+    }
+    [[nodiscard]] constexpr bool operator==(const BackendMask&) const noexcept = default;
+};
 static_assert(sizeof(BackendMask) == sizeof(u16));
 static_assert(alignof(BackendMask) == alignof(u16));
 static_assert(__is_trivially_copyable(BackendMask));

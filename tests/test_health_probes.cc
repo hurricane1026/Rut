@@ -2502,12 +2502,22 @@ concept HasMaskOps = requires(T a, T b) {
     a | b;
     a & b;
     a ^ b;
+    a |= b;
+    a &= b;
+    a ^= b;
     ~a;
     a == b;
     a != b;
     a.raw();
     a.empty();
 };
+static_assert([] {
+    BackendMask mask{0x0001};
+    mask |= BackendMask{0x8006};
+    mask ^= BackendMask{0x0002};
+    mask &= BackendMask{0x8001};
+    return mask == BackendMask{0x8001};
+}());
 static_assert(!__is_convertible_to(u16, BackendMask));
 static_assert(!__is_convertible_to(int, BackendMask));
 static_assert(!__is_convertible_to(BackendMask, u16));

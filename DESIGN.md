@@ -2779,7 +2779,7 @@ shard/site-local credits; least-requests compares exact active/weight ratios
 and applies weighted tie-breaking. Credits reset whenever the eligible set
 changes. The static pool supports at most 16 IPv4 backends. The per-configuration scheduling
 table is mapped on the cold path, with 64 independent shard rows; the 16-slot layout
-uses 2,490,368 bytes when upstreams exist and adds 1,184 KiB versus eight slots.
+uses 4,587,520 bytes (4,480 KiB) when upstreams exist and adds 3,232 KiB versus eight slots.
 No request-path allocation or cross-shard mutation is introduced. New RCU configurations begin at zero. Native artifact version
 19 records the new layout and rejects earlier artifacts for recompilation.
 
