@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
@@ -134,11 +135,7 @@ public:
                 const u64 shard_ticket = index.at(shards).control.tracked_ticket();
                 if (shard_ticket > max_existing_ticket) max_existing_ticket = shard_ticket;
             }
-            if (max_existing_ticket >= ShardControlBlock::kTrackedMaxTicket) {
-                next_ticket_ = 0;
-            } else {
-                next_ticket_ = max_existing_ticket + 1;
-            }
+            next_ticket_ = advance_ticket(max_existing_ticket);
         }
     }
 
@@ -207,7 +204,7 @@ public:
         switch (start) {
             case ConfigBatchStart::Started:
                 commit_ticket_ = ticket;
-                next_ticket_ += 1;
+                next_ticket_ = advance_ticket(ticket);
                 phase_ = HotloadPhase::Committing;
                 return HotloadStatus::Ok;
             case ConfigBatchStart::Busy:
@@ -303,7 +300,7 @@ public:
             const auto start = batch_.begin(active_config_.config_ptr(), ticket);
             if (start == ConfigBatchStart::Started) {
                 rollback_ticket_ = ticket;
-                next_ticket_ += 1;
+                next_ticket_ = advance_ticket(ticket);
                 phase_ = HotloadPhase::ReconcilingRollbackActive;
                 return HotloadCommitState::ReconcilingRollback;
             }
@@ -371,6 +368,13 @@ public:
     }
 
 private:
+    [[nodiscard]] static constexpr u64 advance_ticket(u64 current) {
+        u64 next = 0;
+        if (current >= ShardControlBlock::kTrackedMaxTicket || add_overflow(current, u64{1}, &next))
+            return 0;
+        return next;
+    }
+
     void clear_candidate() {
         candidate_generation_ = 0;
         candidate_config_.set_borrowed(nullptr);

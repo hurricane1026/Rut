@@ -1,3 +1,4 @@
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #ifdef __APPLE__
 #include "rut/runtime/kqueue_event_loop.h"
@@ -670,6 +671,87 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
         shards[1].control.finish_tracked(t1, true);
         CHECK(coord.poll_commit() == HotloadCommitState::Ack);
         CHECK_EQ(coord.active_generation(), 2u);
+    }
+
+    shards[0].thread_spawned = false;
+    shards[1].thread_spawned = false;
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
+}
+
+TEST(hotload_controller, coordinator_ticket_exhaustion_boundary) {
+    static Shard<TestLoop> shards[2];
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(3).has_value());
+    const auto* cfg1 = &configs[0];
+    const auto* cfg2 = &configs[1];
+    const auto* cfg3 = &configs[2];
+
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+    shards[0].thread_spawned = true;
+    shards[1].thread_spawned = true;
+
+    u64 start_ticket = 0;
+    REQUIRE(!sub_overflow(ShardControlBlock::kTrackedMaxTicket, u64{2}, &start_ticket));
+    {
+        ConfigReloadBatch<TestLoop, 2> prior(shards, 2);
+        REQUIRE(prior.begin(cfg1, start_ticket) == ConfigBatchStart::Started);
+        u64 t0 = 0;
+        u64 t1 = 0;
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg1);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg1);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        REQUIRE(prior.consume(start_ticket));
+    }
+
+    u64 expected_commit_ticket = 0;
+    REQUIRE(!add_overflow(start_ticket, u64{1}, &expected_commit_ticket));
+
+    FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
+    FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
+    FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
+    {
+        // Ctor advances start_ticket -> kTrackedMaxTicket - 1.
+        // Commit uses kTrackedMaxTicket - 1 and advances next_ticket_ -> kTrackedMaxTicket.
+        // Rollback uses kTrackedMaxTicket and advances next_ticket_ -> 0 (exhausted).
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
+
+        u64 t0 = 0;
+        u64 t1 = 0;
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg2);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg2);
+        CHECK_EQ(t0, expected_commit_ticket);
+        CHECK_EQ(t1, expected_commit_ticket);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, false);
+        CHECK(coord.poll_commit() == HotloadCommitState::ReconcilingRollback);
+
+        CHECK(coord.reconcile_step() == HotloadCommitState::ReconcilingRollback);
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg1);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg1);
+        CHECK_EQ(t0, ShardControlBlock::kTrackedMaxTicket);
+        CHECK_EQ(t1, ShardControlBlock::kTrackedMaxTicket);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        CHECK(coord.reconcile_step() == HotloadCommitState::NackRolledBack);
+
+        CHECK(coord.prepare(3, cfg3, &h3, fake_retire_fn) == HotloadStatus::TicketExhausted);
+    }
+
+    // Fresh coordinator constructed when shards are already at kTrackedMaxTicket fails closed.
+    {
+        HotloadCoordinator<TestLoop, 2> exhausted(shards, 2, 1, cfg1, nullptr, nullptr);
+        CHECK(exhausted.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::TicketExhausted);
     }
 
     shards[0].thread_spawned = false;
