@@ -384,7 +384,8 @@ static void stop_tcp_proxy(int) {
     return true;
 }
 
-[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv, bool udp, bool mqtt, bool sni_mode) {
+[[nodiscard]] static int run_tcp_proxy_cli(
+    int argc, char** argv, bool udp, bool mqtt, bool sni_mode) {
     udp_proxy_mode = udp;
     mqtt_proxy_mode = mqtt;
     tls_passthrough_mode = sni_mode;
@@ -501,10 +502,11 @@ static void stop_tcp_proxy(int) {
             }
             backend_seen = true;
         } else {
-            write_str(sni_mode ? "--tls-passthrough cannot be mixed with other options or arguments\n"
-                      : mqtt   ? "--mqtt-proxy cannot be mixed with other options or arguments\n"
-                      : udp    ? "--udp-proxy cannot be mixed with other options or arguments\n"
-                               : "--tcp-proxy cannot be mixed with other options or arguments\n");
+            write_str(sni_mode
+                          ? "--tls-passthrough cannot be mixed with other options or arguments\n"
+                      : mqtt ? "--mqtt-proxy cannot be mixed with other options or arguments\n"
+                      : udp  ? "--udp-proxy cannot be mixed with other options or arguments\n"
+                             : "--tcp-proxy cannot be mixed with other options or arguments\n");
             return 1;
         }
     }

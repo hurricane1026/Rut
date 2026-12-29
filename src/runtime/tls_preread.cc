@@ -20,15 +20,15 @@ bool tls_preread_normalize_name(Str input, char (&out)[254]) {
     return true;
 }
 
-static bool parse_hello(CBS body, char (&name)[254]) {
+[[nodiscard]] static bool parse_hello(CBS body, char (&name)[254]) {
     u16 version = 0;
     CBS session, suites, compression, extensions;
     if (!CBS_get_u16(&body, &version) || version != 0x0303 || !CBS_skip(&body, 32) ||
         !CBS_get_u8_length_prefixed(&body, &session) || CBS_len(&session) > 32 ||
         !CBS_get_u16_length_prefixed(&body, &suites) || CBS_len(&suites) == 0 ||
-        CBS_len(&suites) % 2 != 0 || !CBS_get_u8_length_prefixed(&body, &compression) ||
-        CBS_len(&compression) == 0 || !CBS_get_u16_length_prefixed(&body, &extensions) ||
-        CBS_len(&body) != 0)
+        bounded_remainder<2>(CBS_len(&suites)).value() != 0 ||
+        !CBS_get_u8_length_prefixed(&body, &compression) || CBS_len(&compression) == 0 ||
+        !CBS_get_u16_length_prefixed(&body, &extensions) || CBS_len(&body) != 0)
         return false;
     bool seen = false;
     char candidate[254]{};
