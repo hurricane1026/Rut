@@ -219,9 +219,9 @@ TEST(live_dns_connection, hash_matches_static_selector) {
     for (const auto i : ::safecpp::checked_index_range<16>::constant<16>()) {
         connection.forward_load_balance.hash_digest[0] =
             ::safecpp::bounded_remainder<256>(i.to_u64()).to<u8>();
-        const u32 expected =
-            select_consistent_hash(connection.forward_load_balance, addresses, weights, 3, 7);
-        REQUIRE(expected < 3);
+        const auto expected = select_consistent_hash(
+            connection.forward_load_balance, addresses, weights, 3, BackendMask{7});
+        REQUIRE(expected >= 0 && expected < 3);
         REQUIRE(loop.pin_live_dns(connection, &config, 0));
         CHECK_EQ(connection.live_dns_address.sin_addr.s_addr, addresses[expected].sin_addr.s_addr);
         CHECK_EQ(connection.live_dns_address.sin_port, htons(8181));

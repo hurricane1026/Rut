@@ -107,8 +107,14 @@ template <typename Loop>
 template <typename Loop>
 inline bool current_health_generation(Loop*, const RouteConfig*);
 inline u32 select_backend(u16 upstream_id, u32 backend_count, u64 now_us);
-inline u32 select_forward_backend(
-    const RouteConfig*, u32, ForwardLoadBalance, u16, u32, u64, u8 = 0);
+[[nodiscard]] inline decltype(UpstreamTarget::addr_count) select_forward_backend(
+    const RouteConfig*,
+    decltype(UpstreamTarget::addr_count),
+    ForwardLoadBalance,
+    u16,
+    decltype(UpstreamTarget::addr_count),
+    u64,
+    BackendMask = BackendMask::none());
 inline void grpc_release_backend_active(GrpcExchange& x) {
     if (x.backend_active) {
         auto current = *x.backend_active;
@@ -1883,6 +1889,7 @@ template <typename Loop>
     const auto& target = cfg->upstreams[uid];
     const bool kHttp1 = kWebsocket && !target.http2;
     if (!target.addr_count || down.shard_id >= kMaxShards ||
+        cfg->backend_selection.constructed() != kMaxShards ||
         !forward_load_balance_valid(down.forward_load_balance))
         return false;
     const u64 now = monotonic_us();
@@ -1908,7 +1915,7 @@ template <typename Loop>
         if (add_overflow(deadline_base, timeout, &deadline)) return false;
     }
     const u32 backend =
-        (target.hc_require_initial_success || target.failover_mask != 0) &&
+        (target.hc_require_initial_success || !target.failover_mask.empty()) &&
                 !current_health_generation(loop, cfg)
             ? target.addr_count
             : select_forward_backend(

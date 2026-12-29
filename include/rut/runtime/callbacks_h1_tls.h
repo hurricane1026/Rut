@@ -113,7 +113,7 @@ template <typename Loop>
         const auto& target = cfg->upstreams[owner.upstream_idx];
         return !loop->upstream->disabled_upstreams[owner.upstream_idx] && target.tls.enabled &&
                !target.http2 && target.addr_count == 1 && target.dns_host[0] == 0 &&
-               target.tls.cert[0] == 0 && target.tls.key[0] == 0 && target.failover_mask == 0 &&
+               target.tls.cert[0] == 0 && target.tls.key[0] == 0 && target.failover_mask.empty() &&
                target.minimum_healthy_weight_percent == 0 && !target.hc_require_initial_success &&
                target.connect_timeout_seconds == 0 && target.response_header_timeout_seconds == 0 &&
                target.response_body_idle_timeout_seconds == 0 &&

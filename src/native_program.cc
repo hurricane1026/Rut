@@ -676,6 +676,8 @@ void NativeProgram::destroy() {
         c.redirect_policy_count > c.kMaxRedirectPolicies ||
         c.strict_local_response_policy_count > c.kMaxStrictLocalResponsePolicies)
         return fail("invalid native configuration counts");
+    if (c.upstream_count != 0 && !c.prepare_backend_selection())
+        return fail("cannot allocate native backend selection state");
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < c.timer_count; ++i)
         if (c.timers[i.index()].interval_ms == 0 && c.timers[i.index()].one_shot)
             return fail("invalid native one-shot timer interval");
@@ -696,7 +698,7 @@ void NativeProgram::destroy() {
             if (!dns_hostname(normalized) ||
                 !safecpp::c_string_view::try_from_array(normalized, &normalized_view) ||
                 !normalized_view.equals(dns_host_view) || target.dns_port == 0 ||
-                target.addr_count != 0 || target.failover_mask != 0)
+                target.addr_count != 0 || !target.failover_mask.empty())
                 return fail("invalid native upstream DNS target");
         } else if (target.dns_port != 0 || target.addr_count == 0 ||
                    target.addr_count > UpstreamTarget::kMaxBackends) {
@@ -704,7 +706,7 @@ void NativeProgram::destroy() {
         }
         if (target.connect_timeout_seconds >= TimerWheel::kSlots)
             return fail("invalid native upstream connect timeout");
-        if (target.connect_attempts == 0 || target.connect_attempts > UpstreamTarget::kMaxBackends)
+        if (target.connect_attempts == 0 || target.connect_attempts > 8)
             return fail("invalid native upstream connect attempts");
         if (!target.failover_valid()) return fail("invalid native upstream failover");
         if (target.minimum_healthy_weight_percent > 100)
@@ -741,8 +743,7 @@ void NativeProgram::destroy() {
         if (target.hc_require_initial_success > 1 ||
             (target.hc_require_initial_success && !target.hc_enabled))
             return fail("invalid native upstream initial readiness");
-        if (target.hc_concurrency > UpstreamTarget::kMaxBackends ||
-            (!target.hc_enabled && target.hc_concurrency != 0))
+        if (target.hc_concurrency > 8 || (!target.hc_enabled && target.hc_concurrency != 0))
             return fail("invalid native upstream health concurrency");
         if (!target.hc_enabled && target.hc_unhealthy_interval_ms != 0)
             return fail("invalid native upstream unhealthy interval");
@@ -965,7 +966,7 @@ void NativeProgram::destroy() {
             }
             query.close();
             if (status != 1 || query.result.overflow || query.result.count == 0 ||
-                query.result.count > UpstreamTarget::kMaxBackends) {
+                query.result.count > kMaxDnsAddresses) {
                 safecpp::c_string_view dns_host_view;
                 if (!safecpp::c_string_view::try_from_array(target.dns_host, &dns_host_view))
                     dns_host_view = safecpp::c_string_view::from_literal("<invalid>");

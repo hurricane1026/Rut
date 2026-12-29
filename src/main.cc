@@ -2658,13 +2658,14 @@ int main(int argc, char** argv) {
             for (const auto upstream : upstreams) {
                 const auto& target = upstream.at(program.config.upstreams);
                 if (!target.dns_host[0]) continue;
-                using AddressSlots = checked_index_range<UpstreamTarget::kMaxBackends>;
+                using AddressSlots = checked_index_range<kMaxDnsAddresses>;
                 AddressSlots address_slots;
                 if (target.addr_count == 0 ||
                     !AddressSlots::try_make(target.addr_count, &address_slots) ||
                     target.addrs[0].sin_addr.s_addr == 0 || target.tls.enabled || target.http2 ||
-                    target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
-                    target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
+                    !target.failover_mask.empty() || target.hc_enabled ||
+                    target.passive_health.enabled || target.hc_require_initial_success ||
+                    target.minimum_healthy_weight_percent) {
                     write_str(
                         "live upstream DNS requires 1–8 IPv4 addresses and no TLS, H2, failover or "
                         "health checks\n");
@@ -2672,11 +2673,11 @@ int main(int argc, char** argv) {
                 }
                 auto& slot = upstream.at(live_dns_control.slots);
                 slot.enabled = true;
-                u32 addresses[UpstreamTarget::kMaxBackends]{};
+                DnsResult addresses{};
                 for (const auto address : address_slots)
-                    address.at(addresses) = address.at(target.addrs).sin_addr.s_addr;
+                    address.at(addresses.addresses) = address.at(target.addrs).sin_addr.s_addr;
                 const auto expires = upstream.at(program.dns_expires);
-                if (!slot.snapshot.set(addresses,
+                if (!slot.snapshot.set(addresses.addresses,
                                        address_slots.size().to<decltype(slot.snapshot.count)>(),
                                        live_dns_deadline(expires))) {
                     write_str("invalid live upstream DNS addresses\n");

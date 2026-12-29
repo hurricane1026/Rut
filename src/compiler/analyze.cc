@@ -22058,7 +22058,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
     if (stmt.forward_post_to_put) {
         const auto& up = mod.upstreams[upstream_index.value()];
         if (!route || !up.has_address || up.dns_host.len.value() != 0 || up.extra_count != 0 ||
-            up.failover_mask != 0 || up.tls.enabled || up.http2)
+            !up.failover_mask.empty() || up.tls.enabled || up.http2)
             return frontend_error(FrontendError::UnsupportedSyntax, stmt.span);
     }
     term.kind = HirTerminatorKind::ForwardUpstream;
@@ -22069,7 +22069,7 @@ static FrontendResult<HirTerminator> analyze_term(const AstStatement& stmt,
                                   stmt.span,
                                   lit_str("hash arguments require a request scope"));
         const auto& up = mod.upstreams[upstream_index.value()];
-        if (up.failover_mask != 0)
+        if (!up.failover_mask.empty())
             return frontend_error(FrontendError::UnsupportedSyntax,
                                   stmt.span,
                                   lit_str("consistentHash cannot use failover"));
@@ -30920,17 +30920,15 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(
                     FrontendError::DuplicateUpstream, item.upstream.span, item.upstream.name);
         }
-        static_assert(AstUpstreamDecl::kMaxBackends == HirUpstream::kMaxExtraBackends + 1u);
-        static_assert(AstUpstreamDecl::kMaxBackends ==
-                      sizeof(HirUpstream::backend_weights) / sizeof(u16));
-        static_assert(AstUpstreamDecl::kMaxBackends ==
-                      sizeof(decltype(HirUpstream::failover_mask)) * CHAR_BIT);
+        static_assert(AstUpstreamDecl::kMaxBackends == HirUpstream::kMaxExtraBackends + 1);
+        static_assert(sizeof(HirUpstream::backend_weights) == sizeof(u16[kMaxStaticBackends]));
+        static_assert(sizeof(decltype(HirUpstream::failover_mask)) == sizeof(BackendMask));
         using BackendSlots = checked_index_range<AstUpstreamDecl::kMaxBackends>;
         BackendSlots backend_slots;
         BackendSlots failover_slots;
         if (!BackendSlots::try_make(item.upstream.backend_count, &backend_slots) ||
             !BackendSlots::try_make(item.upstream.failover_count, &failover_slots) ||
-            item.upstream.weight_count > AstUpstreamDecl::kMaxBackends)
+            range_int{item.upstream.weight_count} > AstUpstreamDecl::kMaxBackends)
             return frontend_error(FrontendError::TooManyItems, item.upstream.span);
         HirUpstream up{};
         up.span = item.upstream.span;
@@ -31121,7 +31119,22 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         up.hc_type = item.upstream.hc_type;
         up.hc_timeout_ms = item.upstream.hc_timeout_ms;
         if (item.upstream.failover_count != 0) {
-            constexpr u8 kBackendBits[] = {1, 2, 4, 8, 16, 32, 64, 128};
+            constexpr BackendMask kBackendBits[] = {BackendMask{1},
+                                                    BackendMask{2},
+                                                    BackendMask{4},
+                                                    BackendMask{8},
+                                                    BackendMask{16},
+                                                    BackendMask{32},
+                                                    BackendMask{64},
+                                                    BackendMask{128},
+                                                    BackendMask{256},
+                                                    BackendMask{512},
+                                                    BackendMask{1024},
+                                                    BackendMask{2048},
+                                                    BackendMask{4096},
+                                                    BackendMask{8192},
+                                                    BackendMask{16384},
+                                                    BackendMask{32768}};
             for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < item.upstream.backend_count;
                  ++i) {
                 u32 ip = 0;
@@ -31148,7 +31161,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 if (!parse_host_port(failover, ip, port))
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, failover);
-                u8 bit = 0;
+                BackendMask bit = BackendMask::none();
                 for (const auto i : backend_slots) {
                     const Str endpoint = i.at(item.upstream.backend_lits);
                     u32 candidate_ip = 0;
@@ -31157,23 +31170,23 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         return frontend_error(
                             FrontendError::UnsupportedSyntax, item.upstream.addr_span, endpoint);
                     if (candidate_ip == ip && candidate_port == port) {
-                        if (bit != 0)
+                        if (!bit.empty())
                             return frontend_error(FrontendError::UnsupportedSyntax,
                                                   item.upstream.addr_span,
                                                   failover);
                         bit = i.at(kBackendBits);
                     }
                 }
-                if (bit == 0 || (up.failover_mask & bit))
+                if (bit.empty() || !(up.failover_mask & bit).empty())
                     return frontend_error(
                         FrontendError::UnsupportedSyntax, item.upstream.addr_span, failover);
-                up.failover_mask |= bit;
+                up.failover_mask = up.failover_mask | bit;
             }
             bool regular = false, backup = false;
             for (const auto i : backend_slots) {
                 if (item.upstream.weight_count != 0 && i.at(item.upstream.backend_weights) == 0)
                     continue;
-                if (up.failover_mask & i.at(kBackendBits))
+                if (!(up.failover_mask & i.at(kBackendBits)).empty())
                     backup = true;
                 else
                     regular = true;

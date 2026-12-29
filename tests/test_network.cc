@@ -20032,7 +20032,7 @@ TEST(upstream_reuse, explicit_policy_reconnects_single_stale_pooled_endpoint) {
         c->request_config.set_borrowed(&cfg);
         c->upstream_idx = static_cast<u16>(uid.value());
         c->upstream_backend_idx = 0;
-        c->upstream_attempted_backends = 1u;
+        c->upstream_attempted_backends = BackendMask{1u};
         c->forward_load_balance = {1, policy};
         c->upstream_attempts = 1;
         c->req_method = static_cast<u8>(LogHttpMethod::Get);
@@ -20050,7 +20050,7 @@ TEST(upstream_reuse, explicit_policy_reconnects_single_stale_pooled_endpoint) {
 
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
         CHECK_EQ(c->upstream_backend_idx, 0u);
-        CHECK_EQ(c->upstream_attempted_backends, 1u);
+        CHECK_EQ(c->upstream_attempted_backends, BackendMask{1u});
         CHECK_EQ(cfg.backend_selection[0].active[uid.value()][0], 1u);
         CHECK(!c->upstream_reused);
         close(c->upstream_fd);
@@ -20075,7 +20075,7 @@ TEST(upstream_reuse, explicit_policy_stale_reconnect_then_connect_failure_fails_
         c->request_config.set_borrowed(&cfg);
         c->upstream_idx = static_cast<u16>(uid.value());
         c->upstream_backend_idx = 0;
-        c->upstream_attempted_backends = 1u;
+        c->upstream_attempted_backends = BackendMask{1u};
         c->forward_load_balance = {1, policy};
         c->upstream_attempts = 1;
         c->req_method = static_cast<u8>(LogHttpMethod::Get);
@@ -20092,11 +20092,11 @@ TEST(upstream_reuse, explicit_policy_stale_reconnect_then_connect_failure_fails_
         REQUIRE(rut::retry_reused_upstream(&loop, *c));
         CHECK_EQ(c->upstream_backend_idx, 0u);
         CHECK_EQ(cfg.backend_selection[0].active[uid.value()][0], 1u);
-        CHECK_EQ(c->upstream_attempted_backends, 1u);
+        CHECK_EQ(c->upstream_attempted_backends, BackendMask{1u});
 
         REQUIRE(try_connect_next_backend<SmallLoop>(&loop, *c));
         CHECK_EQ(c->upstream_backend_idx, 1u);
-        CHECK_EQ(c->upstream_attempted_backends, 3u);
+        CHECK_EQ(c->upstream_attempted_backends, BackendMask{3u});
         CHECK_EQ(cfg.backend_selection[0].active[uid.value()][0], 0u);
         CHECK_EQ(cfg.backend_selection[0].active[uid.value()][1], 1u);
         CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 2u);
@@ -86861,7 +86861,7 @@ TEST(state_invariant, backend_retry_least_requests_skips_failed_endpoint) {
     REQUIRE(try_connect_next_backend<SmallLoop>(&loop, *c));
 
     CHECK_EQ(c->upstream_backend_idx, 1u);
-    CHECK_EQ(c->upstream_attempted_backends, 3u);
+    CHECK_EQ(c->upstream_attempted_backends, BackendMask{3u});
     CHECK_EQ(cfg.backend_selection[0].active[upstream.value()][0], 0u);
     CHECK_EQ(cfg.backend_selection[0].active[upstream.value()][1], 2u);
     CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
@@ -95566,14 +95566,16 @@ TEST(weighted_load_balance, smooth_ratio_site_shard_and_configuration_isolation)
     const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
     u32 counts[2]{};
     for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<400>::constant<400>()) {
-        const u32 selected = select_forward_backend(&cfg, 0, rr, 0, 2, 0, 0);
+        const auto selected = select_forward_backend(&cfg, 0, rr, 0, 2, 0, BackendMask::none());
         REQUIRE(selected < 2);
         test::add_test_count(counts[selected]);
     }
     CHECK_EQ(counts[0], 300u);
     CHECK_EQ(counts[1], 100u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, {2, LoadBalancePolicy::RoundRobin}, 0, 2, 0, 0), 0u);
-    CHECK_EQ(select_forward_backend(&cfg, 1, rr, 0, 2, 0, 0), 0u);
+    CHECK_EQ(select_forward_backend(
+                 &cfg, 0, {2, LoadBalancePolicy::RoundRobin}, 0, 2, 0, BackendMask::none()),
+             0u);
+    CHECK_EQ(select_forward_backend(&cfg, 1, rr, 0, 2, 0, BackendMask::none()), 0u);
     // A new forward site has independent credits, including at the same shard.
     CHECK_EQ(cfg.backend_selection[0].weighted_current[1][0], -1);
     CHECK_EQ(cfg.backend_selection[1].weighted_current[0][0], -1);
@@ -95589,12 +95591,12 @@ TEST(weighted_load_balance, zero_weight_never_returns_including_fail_open_and_re
     *backend_health(0, 1) = {};
     for (auto policy : {LoadBalancePolicy::RoundRobin, LoadBalancePolicy::LeastRequests}) {
         const ForwardLoadBalance spec{1, policy};
-        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, 0), 1u);
+        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, BackendMask::none()), 1u);
         backend_health(0, 1)->active_down = true;
-        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, 0), 1u);
-        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, 2), 2u);
+        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, BackendMask::none()), 1u);
+        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, BackendMask{2}), 2u);
         cfg.upstreams[0].weights[1] = 0;
-        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, 0), 2u);
+        CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 0, BackendMask::none()), 2u);
         cfg.upstreams[0].weights[1] = 5;
     }
     *backend_health(0, 1) = {};
@@ -95610,17 +95612,17 @@ TEST(weighted_load_balance, ejection_recovery_and_exclusion_reset_credits) {
     *backend_health(0, 1) = {};
     backend_health(0, 0)->eject_until_us = 100;
     for ([[maybe_unused]] const auto n : ::safecpp::checked_index_range<200>::constant<200>())
-        CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 99, 0), 1u);
+        CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 99, BackendMask::none()), 1u);
     u32 counts[2]{};
     for ([[maybe_unused]] const auto n : ::safecpp::checked_index_range<400>::constant<400>()) {
-        const auto selected = select_forward_backend(&cfg, 0, rr, 0, 2, 100, 0);
+        const auto selected = select_forward_backend(&cfg, 0, rr, 0, 2, 100, BackendMask::none());
         REQUIRE(selected < 2);
         test::add_test_count(counts[selected]);
     }
     CHECK_EQ(counts[0], 300u);
     CHECK_EQ(counts[1], 100u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 100, 1), 1u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 100, 3), 2u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 100, BackendMask{1}), 1u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 2, 100, BackendMask{3}), 2u);
     *backend_health(0, 0) = {};
 }
 
@@ -95634,18 +95636,20 @@ TEST(weighted_load_balance, least_requests_compares_weighted_ratios_without_over
     auto& active = cfg.backend_selection[0].active[0];
     active[0] = 0xffffffffu;
     active[1] = 0xfffffffeu;
-    CHECK_EQ(select_forward_backend(&cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, 0),
+    CHECK_EQ(select_forward_backend(
+                 &cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, BackendMask::none()),
              0u);
     active[0] = 196605;
     active[1] = 2;
-    CHECK_EQ(select_forward_backend(&cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, 0),
+    CHECK_EQ(select_forward_backend(
+                 &cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, BackendMask::none()),
              1u);
     active[0] = 0;
     active[1] = 0;
     u32 counts[2]{};
     for ([[maybe_unused]] const auto n : ::safecpp::checked_index_range<65536>::constant<65536>()) {
-        const auto selected =
-            select_forward_backend(&cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, 0);
+        const auto selected = select_forward_backend(
+            &cfg, 0, {1, LoadBalancePolicy::LeastRequests}, 0, 2, 0, BackendMask::none());
         REQUIRE(selected < 2);
         test::add_test_count(counts[selected]);
     }
@@ -95668,8 +95672,8 @@ TEST(weighted_load_balance, eight_large_weights_keep_exact_cycle_counts_and_boun
     }
     u32 observed[8]{};
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> n; n < total; ++n) {
-        const auto selected =
-            select_forward_backend(&cfg, 0, {1, LoadBalancePolicy::RoundRobin}, 0, 8, 0, 0);
+        const auto selected = select_forward_backend(
+            &cfg, 0, {1, LoadBalancePolicy::RoundRobin}, 0, 8, 0, BackendMask::none());
         REQUIRE(selected < 8);
         test::add_test_count(observed[selected]);
         for (const auto i : ::safecpp::checked_index_range<8>::constant<8>())
@@ -95678,7 +95682,9 @@ TEST(weighted_load_balance, eight_large_weights_keep_exact_cycle_counts_and_boun
     }
     for (const auto i : ::safecpp::checked_index_range<8>::constant<8>())
         CHECK_EQ(observed[i.index()], weights[i.index()]);
-    CHECK_EQ(select_forward_backend(&cfg, 0, {1, LoadBalancePolicy::RoundRobin}, 0, 9, 0, 0), 9u);
+    CHECK_EQ(select_forward_backend(
+                 &cfg, 0, {1, LoadBalancePolicy::RoundRobin}, 0, 9, 0, BackendMask::none()),
+             9u);
 }
 
 TEST(weighted_load_balance, explicit_connect_skips_disabled_backend_even_when_enabled_one_is_down) {
@@ -95786,10 +95792,33 @@ TEST(route_config_fixture, aligns_mmap_storage_before_constructing_snapshot) {
     REQUIRE(fixture.config);
     CHECK_EQ(remainder_const<alignof(RouteConfig)>(reinterpret_cast<uintptr_t>(fixture.config)),
              0u);
+    REQUIRE(fixture.config->add_upstream("api", 0x7f000001, 9001));
     CHECK_EQ(remainder_const<alignof(BackendSelectionState)>(
                  reinterpret_cast<uintptr_t>(&fixture.config->backend_selection[0])),
              0u);
-    CHECK(fixture.config->add_upstream("api", 0x7f000001, 9001));
+}
+
+TEST(weighted_load_balance, mapped_state_lifetime_and_fail_closed) {
+    rut::test::RouteConfigFixture first;
+    rut::test::RouteConfigFixture second;
+    REQUIRE(first.config);
+    REQUIRE(second.config);
+    CHECK_EQ(first.config->backend_selection.constructed(), 0u);
+    first.config->upstream_count = 1;
+    first.config->upstreams[0].addr_count = 1;
+    const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
+    CHECK_EQ(select_forward_backend(first.config, 0, rr, 0, 1, 0, BackendMask::none()), 1u);
+    first.config->upstream_count = 0;
+    REQUIRE(first.config->add_upstream("one", 0x7f000001, 9001));
+    auto* state = &first.config->backend_selection[0];
+    state->active[0][0] = 7;
+    REQUIRE(first.config->add_upstream("two", 0x7f000001, 9002));
+    CHECK_EQ(&first.config->backend_selection[0], state);
+    CHECK_EQ(state->active[0][0], 7u);
+    REQUIRE(second.config->add_upstream("one", 0x7f000001, 9001));
+    CHECK(&second.config->backend_selection[0] != state);
+    CHECK_EQ(second.config->backend_selection[0].active[0][0], 0u);
+    CHECK_EQ(state->active[0][0], 7u);
 }
 
 TEST(weighted_load_balance, minimum_healthy_capacity_uses_configured_weight) {
@@ -95807,14 +95836,14 @@ TEST(weighted_load_balance, minimum_healthy_capacity_uses_configured_weight) {
     *backend_health(0, 2) = {};
     backend_health(0, 0)->active_down = true;
     target.minimum_healthy_weight_percent = 25;
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, 0), 1u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, 2), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, BackendMask::none()), 1u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, BackendMask{2}), 3u);
     target.minimum_healthy_weight_percent = 26;
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, 0), 3u);
-    CHECK_EQ(select_strict_backend(target, 0, 0, 0), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 3, 0, BackendMask::none()), 3u);
+    CHECK_EQ(select_strict_backend(target, 0, 0, BackendMask::none()), 3u);
     target.minimum_healthy_weight_percent = 0;
     backend_health(0, 1)->eject_until_us = 100;
-    CHECK_LT(select_forward_backend(&cfg, 0, rr, 0, 3, 0, 0), 2u);
+    CHECK_LT(select_forward_backend(&cfg, 0, rr, 0, 3, 0, BackendMask::none()), 2u);
     *backend_health(0, 0) = {};
     *backend_health(0, 1) = {};
 }
@@ -95853,32 +95882,34 @@ TEST(consistent_hash, health_retry_shard_and_configuration_isolation) {
     spec.hash_status = 1;
     REQUIRE(consistent_hash_digest(
         lit_str("tenant"), 1, lit_str("0123456789abcdef0123456789abcdef"), spec.hash_digest));
-    const u32 original = select_forward_backend(&old, 0, spec, 0, 2, 0, 0);
+    const auto original = select_forward_backend(&old, 0, spec, 0, 2, 0, BackendMask::none());
     REQUIRE(original < 2);
     for (::safecpp::range_int<0, __int128_t{kMaxShards} + 1> shard; shard < kMaxShards; ++shard)
-        CHECK_EQ(select_forward_backend(&old, shard.to<unsigned>(), spec, 0, 2, 0, 0), original);
+        CHECK_EQ(
+            select_forward_backend(&old, shard.to<unsigned>(), spec, 0, 2, 0, BackendMask::none()),
+            original);
     range_int<0, 2> mask_bit;
     REQUIRE(mask_bit.try_set(original));
-    const u8 excluded = test::test_bit<u8>(mask_bit.index());
+    const BackendMask excluded = BackendMask{test::test_bit<u16>(mask_bit.index())};
     CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, excluded),
              test::checked_test_difference(decltype(original){1}, original));
-    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, 3), 2u);
+    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, BackendMask{3}), 2u);
     backend_health(0, original)->active_down = true;
-    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, 0),
+    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, BackendMask::none()),
              test::checked_test_difference(decltype(original){1}, original));
     backend_health(0, test::checked_test_difference(decltype(original){1}, original))->active_down =
         true;
     // Existing default fail-open remains deterministic; strict capacity fails closed.
-    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, 0), original);
+    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, BackendMask::none()), original);
     current.upstreams[0].minimum_healthy_weight_percent = 50;
-    CHECK_EQ(select_forward_backend(&current, 0, spec, 0, 2, 0, 0), 2u);
+    CHECK_EQ(select_forward_backend(&current, 0, spec, 0, 2, 0, BackendMask::none()), 2u);
     *backend_health(0, 0) = {};
     *backend_health(0, 1) = {};
     current.upstreams[0].weights[original] = 0;
-    CHECK_EQ(select_forward_backend(&current, 0, spec, 0, 2, 0, 0),
+    CHECK_EQ(select_forward_backend(&current, 0, spec, 0, 2, 0, BackendMask::none()),
              test::checked_test_difference(decltype(original){1}, original));
     // Requests pinning the old snapshot still use its original weights.
-    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, 0), original);
+    CHECK_EQ(select_forward_backend(&old, 0, spec, 0, 2, 0, BackendMask::none()), original);
 }
 
 TEST(consistent_hash, grpc_invalid_key_is_trailers_only_with_protocol_status) {
@@ -96182,7 +96213,7 @@ TEST(upstream_health, initial_success_latch_blocks_pending_across_selectors) {
     const ForwardLoadBalance native{};
     for (auto spec : {rr, least, native})
         CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 2, 100), 2u);
-    CHECK_EQ(select_backend(0, 2, 100, target.weights, false, 0, &target), 2u);
+    CHECK_EQ(select_backend(0, 2, 100, target.weights, false, BackendMask::none(), &target), 2u);
     record_backend_result(0, 0, true, 100);
     CHECK_FALSE(backend_initially_ready(target, 0, 0));
     ActiveHealthThresholds thresholds{};

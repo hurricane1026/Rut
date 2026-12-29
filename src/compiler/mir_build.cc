@@ -2091,6 +2091,16 @@ struct BlockPlan {
         if (!mir->sets.push(si)) return frontend_error(FrontendError::TooManyItems, {});
     }
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < module.upstreams.len; ++i) {
+        const auto& source_upstream = module.upstreams[i.index()];
+        range_int<0, kMaxStaticBackends> extra_count;
+        if (!extra_count.try_set(source_upstream.extra_count) ||
+            range_int{source_upstream.weight_count} > kMaxStaticBackends ||
+            (!source_upstream.has_address &&
+             (source_upstream.extra_count || !source_upstream.failover_mask.empty())) ||
+            (source_upstream.weight_count &&
+             (!source_upstream.has_address || range_int{source_upstream.weight_count} !=
+                                                  (extra_count + range_constant<1>()).value())))
+            return frontend_error(FrontendError::UnsupportedSyntax, source_upstream.span);
         MirUpstream up{};
         up.span = module.upstreams[i.index()].span;
         up.name = module.upstreams[i.index()].name;

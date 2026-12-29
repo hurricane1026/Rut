@@ -5396,7 +5396,7 @@ static FrontendResult<void> emit_term(const MirTerminator& term,
     if (term.kind == MirTerminatorKind::ForwardUpstream) {
         if (term.upstream_index >= mir.upstreams.len ||
             (term.forward_load_balance.policy == LoadBalancePolicy::ConsistentHash &&
-             mir.upstreams[term.upstream_index].failover_mask != 0))
+             !mir.upstreams[term.upstream_index].failover_mask.empty()))
             return frontend_error(FrontendError::UnsupportedSyntax, term.span);
         u32 load_balance = 0;
         if (term.forward_load_balance.policy != LoadBalancePolicy::None) {
@@ -6084,7 +6084,17 @@ template <typename Predicate>
                               mir.upstreams.len > 0 ? mir.upstreams[0].span : Span{});
     }
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < mir.upstreams.len; ++i) {
-        const Str src_name = mir.upstreams[i.index()].name;
+        const auto& source_upstream = mir.upstreams[i.index()];
+        range_int<0, kMaxStaticBackends> extra_count;
+        if (!extra_count.try_set(source_upstream.extra_count) ||
+            range_int{source_upstream.weight_count} > kMaxStaticBackends ||
+            (!source_upstream.has_address &&
+             (source_upstream.extra_count || !source_upstream.failover_mask.empty())) ||
+            (source_upstream.weight_count &&
+             (!source_upstream.has_address || range_int{source_upstream.weight_count} !=
+                                                  (extra_count + range_constant<1>()).value())))
+            return frontend_error(FrontendError::UnsupportedSyntax, source_upstream.span);
+        const Str src_name = source_upstream.name;
         char* name_buf = nullptr;
         if (src_name.len.value() > 0) {
             name_buf = alloc_string_bytes(*out.module.arena, src_name);

@@ -531,7 +531,7 @@ void connect_timeout_retries_pending_socket(rut::test::TestCase* _tc,
     c->upstream_idx = 0;
     c->upstream_backend_idx = 0;
     c->upstream_attempts = 1;
-    c->upstream_attempted_backends = 1;
+    c->upstream_attempted_backends = BackendMask{1};
     c->req_start_us = monotonic_us();
     rig.loop->epoch_enter();
     constexpr char request[] = "GET /retry HTTP/1.1\r\nHost: test\r\n\r\n";
@@ -2382,17 +2382,19 @@ TEST(health_probe, classified_policy_shared_validation) {
 TEST(backend_ranges, rotation_wraps_after_pool_resize) {
     detail::BackendRotation rotation;
     CHECK_FALSE(rotation.start(0, 0));
-    CHECK_FALSE(rotation.start(9, 0));
-    for (::safecpp::range_int<1, 10> size; size <= 8; ++size) {
+    CHECK_FALSE(rotation.start(17, 0));
+    for (auto index : checked_index_range<16>::constant<16>()) {
+        const auto size = index + range_constant<1>();
         REQUIRE(rotation.start(size.value(), UINT16_MAX));
-        range_int<1, 9> divisor;
+        range_int<1, 17> divisor;
         REQUIRE(divisor.try_set(size.value()));
         for (auto step : checked_index_range<16>::constant<16>()) {
             const auto slot = rotation.take();
             const auto position = range_constant<65535>() + step;
             CHECK_EQ(slot.value(), bounded_remainder(position.to_u64(), divisor).value());
-            constexpr u8 masks[] = {1, 2, 4, 8, 16, 32, 64, 128};
-            CHECK_EQ(detail::backend_bit(slot), slot.at(masks));
+            constexpr u16 masks[] = {
+                1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768};
+            CHECK_EQ(detail::backend_bit(slot), BackendMask{slot.at(masks)});
         }
     }
 }
@@ -2401,7 +2403,7 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     rut::test::RouteConfigFixture fixture;
     REQUIRE(fixture.config);
     auto& cfg = *fixture.config;
-    cfg.upstream_count = 1;
+    REQUIRE(cfg.add_upstream("api", 0x7f000001, 9001));
     auto& target = cfg.upstreams[0];
     target.addr_count = 8;
     target.minimum_healthy_weight_percent = 100;
@@ -2420,32 +2422,118 @@ TEST(backend_ranges, maximum_weights_and_failover) {
     spec.policy = LoadBalancePolicy::RoundRobin;
     auto& state = cfg.backend_selection[0];
     state.cursor[0] = UINT16_MAX;
-    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 0), 7u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, BackendMask::none()), 7u);
     CHECK_EQ(state.cursor[0], 0);
     CHECK_EQ(state.weighted_current[0][7], -458745);
-    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 1), 1u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, BackendMask{1}), 1u);
     spec.policy = LoadBalancePolicy::LeastRequests;
     for (auto& active : state.active[0]) active = UINT32_MAX;
     state.active[0][6] = UINT32_MAX - 1;
-    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, 0), 6u);
-    target.failover_mask = 128;
-    CHECK_EQ(failover_eligible(target, 0, 0), 127);
+    CHECK_EQ(select_forward_backend(&cfg, 0, spec, 0, 8, 0, BackendMask::none()), 6u);
+    target.failover_mask = BackendMask{128};
+    CHECK_EQ(failover_eligible(target, 0, 0), BackendMask{127});
     backend_health(0, 0)->active_down = true;
     target.minimum_healthy_weight_percent = 88;
     CHECK_FALSE(upstream_capacity_available(target, 0, 0));
     target.minimum_healthy_weight_percent = 87;
     CHECK(upstream_capacity_available(target, 0, 0));
-    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0x7f, &target), 7u);
-    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, 0xff, &target), 8u);
+    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, BackendMask{0x7f}, &target), 7u);
+    CHECK_EQ(select_backend(0, 8, 0, target.weights, false, BackendMask{0xff}, &target), 8u);
     target.minimum_healthy_weight_percent = 0;
     for (::safecpp::range_int<1, 8> i; i < 7; ++i)
         backend_health(0, i.to<unsigned char>())->active_down = true;
-    CHECK_EQ(failover_eligible(target, 0, 0), 128);
+    CHECK_EQ(failover_eligible(target, 0, 0), BackendMask{128});
     target.addr_count = 7;
-    CHECK_EQ(failover_eligible(target, 0, 0), 0);
+    CHECK_EQ(failover_eligible(target, 0, 0), BackendMask::none());
     for (const auto i : ::safecpp::checked_index_range<8>::constant<8>())
         *backend_health(0, i.to<::safecpp::u8>()) = saved[i.index()];
 }
+
+TEST(backend_ranges, high_slots_and_full_mask) {
+    rut::test::RouteConfigFixture fixture;
+    REQUIRE(fixture.config);
+    auto& cfg = *fixture.config;
+    REQUIRE(cfg.add_upstream("api", 0x7f000001, 9001));
+    auto& target = cfg.upstreams[0];
+    target.addr_count = 16;
+    for (auto i : checked_index_range<16>::constant<16>()) {
+        target.weights[i.index()] = UINT16_MAX;
+        *backend_health(0, i.to<decltype(target.addr_count)>()) = {};
+    }
+    CHECK(upstream_capacity_available(target, 0, 0));
+    const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 16, 0, BackendMask{0x7fff}), 15u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, 0, 16, 0, BackendMask{0xffff}), 16u);
+    Connection conn{};
+    conn.shard_id = 0;
+    conn.upstream_idx = 0;
+    conn.upstream_backend_idx = 15;
+    hold_backend_active(conn, &cfg);
+    CHECK_EQ(cfg.backend_selection[0].active[0][15], 1u);
+    conn.release_backend_active();
+    conn.release_backend_active();
+    CHECK_EQ(cfg.backend_selection[0].active[0][15], 0u);
+    target.failover_mask = BackendMask{0x8000};
+    CHECK_EQ(failover_eligible(target, 0, 0), BackendMask{0x7fff});
+    for (auto i : checked_index_range<15>::constant<15>())
+        backend_health(0, i.to<decltype(target.addr_count)>())->active_down = true;
+    CHECK_EQ(failover_eligible(target, 0, 0), BackendMask{0x8000});
+    for (auto i : checked_index_range<16>::constant<16>())
+        *backend_health(0, i.to<decltype(target.addr_count)>()) = {};
+}
+
+namespace {
+template <typename T>
+concept HasMaskAdd = requires(T a, T b) { a + b; };
+template <typename T>
+concept HasMaskSub = requires(T a, T b) { a - b; };
+template <typename T>
+concept HasMaskPreInc = requires(T a) { ++a; };
+template <typename T>
+concept HasMaskPostInc = requires(T a) { a++; };
+template <typename T>
+concept HasMaskPreDec = requires(T a) { --a; };
+template <typename T>
+concept HasMaskPostDec = requires(T a) { a--; };
+template <typename T>
+concept HasMaskLess = requires(T a, T b) { a < b; };
+template <typename T>
+concept HasMaskOps = requires(T a, T b) {
+    a | b;
+    a & b;
+    a ^ b;
+    a |= b;
+    a &= b;
+    a ^= b;
+    ~a;
+    a == b;
+    a != b;
+    a.raw();
+    a.empty();
+};
+static_assert([] {
+    BackendMask mask{0x0001};
+    mask |= BackendMask{0x8006};
+    mask ^= BackendMask{0x0002};
+    mask &= BackendMask{0x8001};
+    return mask == BackendMask{0x8001};
+}());
+static_assert(!__is_convertible_to(u16, BackendMask));
+static_assert(!__is_convertible_to(int, BackendMask));
+static_assert(!__is_convertible_to(BackendMask, u16));
+static_assert(!__is_convertible_to(BackendMask, int));
+static_assert(!__is_convertible_to(BackendMask, bool));
+static_assert(!HasMaskAdd<BackendMask>);
+static_assert(!HasMaskSub<BackendMask>);
+static_assert(!HasMaskPreInc<BackendMask>);
+static_assert(!HasMaskPostInc<BackendMask>);
+static_assert(!HasMaskPreDec<BackendMask>);
+static_assert(!HasMaskPostDec<BackendMask>);
+static_assert(!HasMaskLess<BackendMask>);
+static_assert(HasMaskOps<BackendMask>);
+static_assert((BackendMask{0x0001} | BackendMask{0x8000}).raw() == u16{0x8001});
+static_assert((~BackendMask{0x7fff}).raw() == u16{0x8000});
+}  // namespace
 
 TEST(backend_ranges, probe_exact_space_and_invalid_lengths) {
     Connection conn{};

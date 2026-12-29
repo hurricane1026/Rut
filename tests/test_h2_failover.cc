@@ -65,7 +65,7 @@ struct RetryRig {
         conn->upstream_idx = 0;
         conn->upstream_backend_idx = 0;
         conn->upstream_attempts = 1;
-        conn->upstream_attempted_backends = 1;
+        conn->upstream_attempted_backends = BackendMask{1};
         conn->upstream_fd = UpstreamPool::create_socket();
         conn->set_slots(nullptr, nullptr, nullptr, &h2_on_upstream_connected<SmallLoop>);
         hold_backend_active(*conn, &cfg);
@@ -96,7 +96,7 @@ TEST(h2_failover, preserves_request_policy_and_backend_accounting) {
     CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect), 1u);
     CHECK_EQ(rig.conn->upstream_attempts, 2u);
     CHECK_EQ(rig.conn->upstream_backend_idx, 1u);
-    CHECK_EQ(rig.conn->upstream_attempted_backends, 3u);
+    CHECK_EQ(rig.conn->upstream_attempted_backends, BackendMask{3u});
     CHECK(rig.conn->on_upstream_send == &h2_on_upstream_connected<SmallLoop>);
     CHECK(rig.conn->request_config.config_ptr() == nullptr);
     CHECK(rig.conn->epoch_held);
@@ -119,7 +119,7 @@ TEST(h2_failover, distinct_targets_and_three_attempt_limit) {
     rig.fail();
     rig.fail();
     CHECK_EQ(rig.conn->upstream_attempts, 3u);
-    CHECK_EQ(rig.conn->upstream_attempted_backends, 7u);
+    CHECK_EQ(rig.conn->upstream_attempted_backends, BackendMask{7u});
     rig.fail();
     CHECK_EQ(rig.loop.backend.count_ops(MockOp::Connect), 2u);
     CHECK_EQ(rig.conn->upstream_fd, -1);
@@ -211,7 +211,7 @@ TEST(h2_failover, consistent_hash_keeps_owned_digest_and_excludes_attempted_endp
         lit_str("tenant"), 1, lit_str("0123456789abcdef0123456789abcdef"), spec.hash_digest));
     const ForwardLoadBalance kSaved = spec;
     const u32 kExpected =
-        select_forward_backend(rig.owner.config, 0, spec, 0, 3, monotonic_us(), 1);
+        select_forward_backend(rig.owner.config, 0, spec, 0, 3, monotonic_us(), BackendMask{1});
     rig.fail();
     CHECK_EQ(rig.conn->upstream_backend_idx, kExpected);
     CHECK_EQ(memcmp(spec.hash_digest, kSaved.hash_digest, sizeof(spec.hash_digest)), 0);

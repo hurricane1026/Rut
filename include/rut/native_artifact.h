@@ -35,8 +35,9 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 47 combines timer support with signed 64-bit rate-limit policy fields and IDs.
 // Version 48 records the JWE worker-key capability.
 // Version 49 records the fixed POST-to-PUT forwarding flag.
-using ArtifactVersion = u32;  // RUT_32BIT: ABI version 49 stores this field in four bytes.
-constexpr ArtifactVersion kVersion = 49;
+// Version 50 expands static upstreams to 16 backends and maps backend selection separately.
+using ArtifactVersion = u32;  // RUT_32BIT: ABI version 50 stores this field in four bytes.
+constexpr ArtifactVersion kVersion = 50;
 struct StreamHeader {
     u64 magic;
     u32 version;

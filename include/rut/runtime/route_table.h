@@ -82,14 +82,15 @@ struct UpstreamTarget {
     using NativeUpstreamSize = u32;  // RUT_32BIT: ABI Serialized native upstream sizes.
 
     static constexpr u32 kMaxUpstreamNameLen = 32;
-    static constexpr u32 kMaxBackends = 8;  // endpoints per upstream (LB pool)
+    static constexpr NativeUpstreamSize kMaxBackends =
+        kMaxStaticBackends;  // endpoints per upstream (LB pool)
 
     struct sockaddr_in addrs[kMaxBackends];
     NativeUpstreamSize addr_count;
     // Nonempty only for a native artifact awaiting cold-start DNS resolution.
     char dns_host[254]{};
     u16 dns_port = 0;
-    u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1};
+    u16 weights[kMaxBackends]{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     // Short name for logging/debugging (e.g., "api-v1")
     char name[kMaxUpstreamNameLen];
     NativeUpstreamSize name_len;
@@ -97,7 +98,7 @@ struct UpstreamTarget {
     // Enforced cluster-wide via the shared UpstreamConcurrency gauge; over the
     // cap the runtime answers 503 before connecting.
     NativeUpstreamSize max_inflight = 0;
-    u8 failover_mask = 0;
+    BackendMask failover_mask = BackendMask::none();
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
 
@@ -132,10 +133,10 @@ struct UpstreamTarget {
     u32 hc_timeout_ms = 0;  // 0 inherits the host loop upstream timeout
 
     bool failover_valid() const {
-        if (failover_mask == 0) return true;
-        range_int<1, __int128_t{kMaxBackends} + 1> count;
-        if (!count.try_set(addr_count) ||
-            (bounded_shift_right(range_int{failover_mask}.to_u64(), count)) != 0)
+        if (failover_mask.empty()) return true;
+        BackendCount count;
+        if (!count.try_set(addr_count) || count.value() == 0 ||
+            !(failover_mask & ~backend_low_mask(count)).empty())
             return false;
         for (::safecpp::range_int<0> i; i < count.value(); ++i)
             for (::safecpp::range_int<0> j; j < i.value(); ++j)
@@ -144,9 +145,9 @@ struct UpstreamTarget {
                     return false;
         bool regular = false, backup = false;
         for (::safecpp::range_int<0> i; i < count.value(); ++i) {
-            range_int<0, kMaxBackends> slot;
+            BackendSlot slot;
             if (!slot.try_set(i.value()) || weights[slot.index()] == 0) continue;
-            if (failover_mask & bit_mask_at<unsigned long long>(slot))
+            if (!(failover_mask & backend_bit(slot)).empty())
                 backup = true;
             else
                 regular = true;
@@ -507,9 +508,6 @@ struct RouteConfigMetadata {
     u32 route_count = 0;
     u64 http_cache_identity = http_cache_config_identity();
     u32 http_cache_route_count = 0;
-    // Runtime sidecars are excluded from native metadata. Each shard exclusively
-    // owns its row; the existing request epoch pins the sidecar with its config.
-    mutable BackendSelectionState backend_selection[kMaxShards]{};
     // Sidecar is excluded from native metadata and retained with the program.
     Rs256Policies* rs256 = nullptr;
     Es256Policies* es256 = nullptr;
@@ -2744,6 +2742,11 @@ public:
     // metadata rollback snapshots and native serialization. Metadata population
     // never modifies them; route registration builds them afterward.
     HostScope host_scopes[kMaxHostScopes];
+    // Runtime sidecar ownership is outside metadata snapshots and native payloads.
+    mutable MappedArray<BackendSelectionState> backend_selection{};
+    [[nodiscard]] bool prepare_backend_selection() const {
+        return backend_selection.init(kMaxShards).has_value();
+    }
     [[nodiscard]]
     u32 metadata_snapshot_size() const {
         return range_constant<sizeof(RouteConfigMetadata)>().to<decltype(route_count)>();

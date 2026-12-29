@@ -517,9 +517,8 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         }
     }
     u16 upstream_idx;
-    u8 upstream_attempts;            // connect attempts so far (initial + retries) this request
-    u8 upstream_backend_idx;         // which backend endpoint the current connect targets
-    u8 upstream_attempted_backends;  // endpoints already tried by this request
+    u8 upstream_attempts;     // connect attempts so far (initial + retries) this request
+    u8 upstream_backend_idx;  // which backend endpoint the current connect targets
     bool response_header_timeout_armed;
     bool upstream_write_idle_armed = false;
     bool upstream_write_idle_expiry_pending = false;
@@ -592,6 +591,9 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     bool health_probe_guard_transferred;
     bool health_probe_guard_inherited;
     bool health_probe_tcp;  // launch-owned mode, valid even after config retirement
+    // Endpoints already tried by this request; packed into alignment padding
+    // before health_probe_config_identity to keep Connection size unchanged.
+    BackendMask upstream_attempted_backends;
     u64 health_probe_config_identity;
     // io_uring h2-proxy reuse guards (epoll is synchronous → both stay false there).
     // h2_proxy_recv_draining: a multishot upstream recv from a torn-down h2 proxy
@@ -1116,7 +1118,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     u16 connect_retry_slot_uid = 0;
     u8 connect_retry_attempts = 0;
     u8 connect_retry_backend_idx = 0;
-    u8 connect_retry_attempted_backends = 0;
+    BackendMask connect_retry_attempted_backends = BackendMask::none();
 
     // Fail-closed terminal state for an exhausted io_uring episode token. Like
     // upstream_episode, this deliberately survives reset(): a quarantined slot
@@ -2557,7 +2559,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         connect_retry_tls_detached = false;
         connect_retry_config = {};
         upstream_backend_idx = 0;
-        upstream_attempted_backends = 0;
+        upstream_attempted_backends = BackendMask::none();
         response_header_timeout_armed = false;
         response_body_idle_armed = false;
         response_body_idle_expiry_pending = false;

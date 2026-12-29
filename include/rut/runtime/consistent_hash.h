@@ -142,9 +142,9 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                                                 const sockaddr_in* addresses,
                                                 const u16* weights,
                                                 i64 count,
-                                                u8 eligible) {
+                                                BackendMask eligible) {
     if (spec.hash_status != 1 || !addresses || !weights) return count;
-    using BackendSlots = checked_index_range<8>;
+    using BackendSlots = checked_index_range<kMaxStaticBackends>;
     BackendSlots backends;
     if (!BackendSlots::try_make(count, &backends)) return count;
     BackendSlots::index_type best;
@@ -162,8 +162,7 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                 return count;
         }
         const auto weight = weights[slot.index()];
-        const u64 kEligibleMask = eligible;
-        if (weight == 0 || !(kEligibleMask & bit_mask_at<u64>(slot))) continue;
+        if (weight == 0 || (eligible & backend_bit(slot)).empty()) continue;
         ConsistentHashCost cost;
         if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
         if (!found) {
