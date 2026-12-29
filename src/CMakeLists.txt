@@ -192,6 +192,7 @@ add_library(rut_runtime STATIC
     runtime/send_progress.cc
     runtime/tls.cc
     runtime/tls_engine.cc
+    runtime/spiffe.cc
     runtime/response_read_timer_transport.cc
     ${RUT_PARSER_RUNTIME_SOURCES}
     runtime/buffered_send_vector.cc
