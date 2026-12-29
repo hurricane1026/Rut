@@ -8865,7 +8865,7 @@ namespace detail {
             return false;
         if (field.name.ptr && field.name.len.value() == 4 &&
             http_header_name_eq_ci(field.name.ptr, field.name.len.value(), "host", 4)) {
-            const auto mask = u64{1} << slot.to_u64();
+            const auto mask = bit_mask_at<unsigned>(slot);
             if (!request_host_override_valid(conn,
                                              field.name,
                                              field.value,
