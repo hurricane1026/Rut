@@ -1,3 +1,5 @@
+#include "rut/common/checked_index_range.h"
+#include "rut/common/range_int.h"
 #include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/mapped_array.h"
 #include "test.h"
@@ -10,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace rut;
@@ -17,16 +20,27 @@ using namespace rut;
 namespace {
 
 bool write_all_file(const char* path, const u8* data, u64 len) {
+    range_int<0, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> total{};
+    if (!total.try_set(len)) return false;
     const int kFd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (kFd < 0) return false;
-    u64 written = 0;
-    while (written < len) {
-        const ssize_t kN = write(kFd, data + written, len - written);
+    range_int<0, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> written{};
+    while (written.value() < total.value()) {
+        range_int<1, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> remaining{};
+        if (!remaining.try_set((total - written).value())) {
+            (void)close(kFd);
+            return false;
+        }
+        const ssize_t kN = write(kFd, data + written.index(), remaining.to_u64());
         if (kN <= 0) {
             (void)close(kFd);
             return false;
         }
-        written += static_cast<u64>(kN);
+        range_int<1, __int128_t{kMaxEndpointSnapshotFileBytes} + 1> chunk{};
+        if (!chunk.try_set(kN) || !written.try_set((written + chunk).value())) {
+            (void)close(kFd);
+            return false;
+        }
     }
     return close(kFd) == 0;
 }
@@ -203,32 +217,40 @@ TEST(endpoint_table, scale_256_plus_endpoints_and_256_plus_upstreams) {
 
     // Group 0 (upstream_id = 1000) has 300 endpoints (dual-stack).
     groups.data()[0] = {.upstream_id = 1000, .offset = 0, .count = kLargeGroupEps};
-    for (i64 i = 0; i < kLargeGroupEps; ++i) {
-        const u64 kU = static_cast<u64>(i);
+    constexpr auto kLargeGroupIndices =
+        checked_index_range<kLargeGroupEps>::constant<kLargeGroupEps>();
+    for (const auto i : kLargeGroupIndices) {
+        const u64 kU = i.to_u64();
         if ((kU & 1u) == 0u) {
             const u8 kIp[4] = {10, 1, static_cast<u8>(kU >> 8u), static_cast<u8>(kU & 0xffu)};
-            endpoints.data()[i] = EndpointAddr::make_ipv4(kIp,
-                                                          static_cast<u16>(8000u + (kU % 1000u)),
-                                                          100u,
-                                                          static_cast<u16>((kU % 3u) + 1u));
+            endpoints.data()[i.index()] =
+                EndpointAddr::make_ipv4(kIp,
+                                        static_cast<u16>(8000u + (kU % 1000u)),
+                                        100u,
+                                        static_cast<u16>((kU % 3u) + 1u));
         } else {
             u8 ip6[16]{0xfd, 0x10};
             ip6[14] = static_cast<u8>(kU >> 8u);
             ip6[15] = static_cast<u8>(kU & 0xffu);
-            endpoints.data()[i] = EndpointAddr::make_ipv6(ip6,
-                                                          static_cast<u16>(9000u + (kU % 1000u)),
-                                                          100u,
-                                                          static_cast<u16>((kU % 3u) + 1u));
+            endpoints.data()[i.index()] =
+                EndpointAddr::make_ipv6(ip6,
+                                        static_cast<u16>(9000u + (kU % 1000u)),
+                                        100u,
+                                        static_cast<u16>((kU % 3u) + 1u));
         }
     }
 
     // Remaining 299 groups (upstream_id = 1002, 1004, ..., 1598) each have 1 endpoint.
-    for (i64 g = 1; g < kGroups; ++g) {
-        const i64 kEpIdx = kLargeGroupEps + (g - 1);
-        const u64 kGu = static_cast<u64>(g);
-        groups.data()[g] = {.upstream_id = 1000 + g * 2, .offset = kEpIdx, .count = 1};
+    constexpr auto kGroupIndices = checked_index_range<kGroups>::constant<kGroups>();
+    for (const auto g : kGroupIndices) {
+        if (g.value() == 0) continue;
+        range_int<0, kTotalEps> ep_idx{};
+        CHECK(ep_idx.try_set((range_constant<kLargeGroupEps>() + g - range_constant<1>()).value()));
+        const u64 kGu = g.to_u64();
+        groups.data()[g.index()] = {
+            .upstream_id = 1000 + g.value() * 2, .offset = ep_idx.value(), .count = 1};
         const u8 kIp[4] = {10, 2, static_cast<u8>(kGu >> 8u), static_cast<u8>(kGu & 0xffu)};
-        endpoints.data()[kEpIdx] =
+        endpoints.data()[ep_idx.index()] =
             EndpointAddr::make_ipv4(kIp, static_cast<u16>(20000u + kGu), 1u, 1u);
     }
 
@@ -258,12 +280,13 @@ TEST(endpoint_table, scale_256_plus_endpoints_and_256_plus_upstreams) {
     CHECK_EQ(eps[299].port, 9299u);
     CHECK_EQ(static_cast<u8>(eps[299].family), static_cast<u8>(EndpointFamily::IPv6));
 
-    for (i64 g = 1; g < kGroups; ++g) {
-        CHECK(snap->find_group(1000 + g * 2, eps, count));
+    for (const auto g : kGroupIndices) {
+        if (g.value() == 0) continue;
+        CHECK(snap->find_group(1000 + g.value() * 2, eps, count));
         CHECK_EQ(count, 1);
-        CHECK_EQ(eps[0].port, static_cast<u16>(20000u + static_cast<u64>(g)));
+        CHECK_EQ(eps[0].port, static_cast<u16>(20000u + g.to_u64()));
         // Odd IDs in between must miss.
-        CHECK(!snap->find_group(1000 + g * 2 - 1, eps, count));
+        CHECK(!snap->find_group(1000 + g.value() * 2 - 1, eps, count));
     }
 }
 
@@ -341,20 +364,24 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
     auto initial = make_valid_snapshot(1u, 10001u);
     CHECK(store.publish(initial.take()));
 
-    constexpr int kNumReaders = 4;
+    constexpr i64 kNumReaders = 4;
+    constexpr auto kReaderIndices = checked_index_range<kNumReaders>::constant<kNumReaders>();
     std::atomic<bool> stop{false};
     ReaderContext contexts[kNumReaders]{};
     pthread_t threads[kNumReaders]{};
 
-    for (int i = 0; i < kNumReaders; ++i) {
-        contexts[i].store = &store;
-        contexts[i].stop = &stop;
-        CHECK_EQ(pthread_create(&threads[i], nullptr, reader_thread_main, &contexts[i]), 0);
+    for (const auto i : kReaderIndices) {
+        i.at(contexts).store = &store;
+        i.at(contexts).stop = &stop;
+        CHECK_EQ(pthread_create(&i.at(threads), nullptr, reader_thread_main, &i.at(contexts)), 0);
     }
 
-    constexpr u64 kChurnRounds = 150u;
-    for (u64 gen = 2u; gen <= kChurnRounds; ++gen) {
-        auto next = make_valid_snapshot(gen, static_cast<u16>(10000u + (gen % 1000u)));
+    constexpr i64 kChurnRounds = 150;
+    constexpr auto kChurnSteps =
+        checked_index_range<kChurnRounds - 1>::constant<kChurnRounds - 1>();
+    for (const auto step : kChurnSteps) {
+        const u64 kGen = (step + range_constant<2>()).to_u64();
+        auto next = make_valid_snapshot(kGen, static_cast<u16>(10000u + (kGen % 1000u)));
         CHECK(static_cast<bool>(next));
         CHECK(store.publish(next.take()));
 
@@ -362,11 +389,11 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
         // transitions after the atomic release store, guaranteeing no reader still
         // holds a pointer to the retired snapshot.
         u64 targets[kNumReaders]{};
-        for (int i = 0; i < kNumReaders; ++i) {
-            targets[i] = contexts[i].quiescent_count.load(std::memory_order_acquire) + 2u;
+        for (const auto i : kReaderIndices) {
+            i.at(targets) = i.at(contexts).quiescent_count.load(std::memory_order_acquire) + 2u;
         }
-        for (int i = 0; i < kNumReaders; ++i) {
-            while (contexts[i].quiescent_count.load(std::memory_order_acquire) < targets[i]) {
+        for (const auto i : kReaderIndices) {
+            while (i.at(contexts).quiescent_count.load(std::memory_order_acquire) < i.at(targets)) {
                 sched_yield();
             }
         }
@@ -374,12 +401,12 @@ TEST(endpoint_table, concurrent_readers_under_rapid_publication_churn) {
     }
 
     stop.store(true, std::memory_order_release);
-    for (int i = 0; i < kNumReaders; ++i) {
-        CHECK_EQ(pthread_join(threads[i], nullptr), 0);
-        CHECK(!contexts[i].failed.load(std::memory_order_acquire));
-        CHECK(contexts[i].reads_completed.load(std::memory_order_acquire) > 0u);
+    for (const auto i : kReaderIndices) {
+        CHECK_EQ(pthread_join(i.at(threads), nullptr), 0);
+        CHECK(!i.at(contexts).failed.load(std::memory_order_acquire));
+        CHECK(i.at(contexts).reads_completed.load(std::memory_order_acquire) > 0u);
     }
-    CHECK_EQ(store.current_generation(), kChurnRounds);
+    CHECK_EQ(store.current_generation(), static_cast<u64>(kChurnRounds));
 }
 
 TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
@@ -613,6 +640,15 @@ TEST(endpoint_table, fail_closed_negative_cases_and_file_loader) {
     CHECK(!dir_loaded.has_value());
     CHECK_EQ(static_cast<u8>(dir_loaded.error()), static_cast<u8>(EndpointLoadError::IoError));
 
+    // FIFO without a writer fails closed immediately (O_NONBLOCK + S_ISREG) without blocking
+    char fifo_path[256]{};
+    snprintf(fifo_path, sizeof(fifo_path), "%s/snapshot.fifo", tmp_dir);
+    CHECK_EQ(mkfifo(fifo_path, 0600), 0);
+    auto fifo_loaded = load_endpoint_snapshot_from_file(fifo_path);
+    CHECK(!fifo_loaded.has_value());
+    CHECK_EQ(static_cast<u8>(fifo_loaded.error()), static_cast<u8>(EndpointLoadError::IoError));
+
+    (void)unlink(fifo_path);
     (void)unlink(link_path);
     (void)unlink(file_path);
     (void)rmdir(tmp_dir);

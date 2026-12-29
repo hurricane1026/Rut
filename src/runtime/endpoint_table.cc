@@ -424,7 +424,7 @@ load_endpoint_snapshot_from_file(const char* path) noexcept {
     if (path == nullptr || path[0] == '\0')
         return core::make_unexpected(EndpointLoadError::IoError);
 
-    const int kFd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const int kFd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (kFd < 0) return core::make_unexpected(EndpointLoadError::IoError);
 
     struct stat st{};
