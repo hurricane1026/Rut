@@ -11,19 +11,19 @@
 
 namespace rut {
 
-inline constexpr u32 kEndpointSnapshotMagic = 0x52555445u;  // "RUTE"
+inline constexpr u64 kEndpointSnapshotMagic = 0x52555445u;  // "RUTE"
 inline constexpr u16 kEndpointSnapshotSchemaVersion = 1u;
-inline constexpr u32 kEndpointSnapshotHeaderBytes = 64u;
-inline constexpr u32 kEndpointSnapshotGroupRecordBytes = 12u;
-inline constexpr u32 kEndpointSnapshotEndpointRecordBytes = 24u;
-inline constexpr u32 kEndpointSnapshotDigestBytes = 32u;
+inline constexpr i64 kEndpointSnapshotHeaderBytes = 64;
+inline constexpr i64 kEndpointSnapshotGroupRecordBytes = 12;
+inline constexpr i64 kEndpointSnapshotEndpointRecordBytes = 24;
+inline constexpr i64 kEndpointSnapshotDigestBytes = 32;
 
-inline constexpr u32 kMaxEndpointGroups = 4096u;
-inline constexpr u32 kMaxEndpoints = 65536u;
-inline constexpr u32 kMaxEndpointSnapshotPayloadBytes =
+inline constexpr i64 kMaxEndpointGroups = 4096;
+inline constexpr i64 kMaxEndpoints = 65536;
+inline constexpr i64 kMaxEndpointSnapshotPayloadBytes =
     kMaxEndpointGroups * kEndpointSnapshotGroupRecordBytes +
     kMaxEndpoints * kEndpointSnapshotEndpointRecordBytes;
-inline constexpr u32 kMaxEndpointSnapshotFileBytes =
+inline constexpr i64 kMaxEndpointSnapshotFileBytes =
     kEndpointSnapshotHeaderBytes + kMaxEndpointSnapshotPayloadBytes;
 
 enum class EndpointFamily : u8 {
@@ -130,19 +130,18 @@ static_assert(sizeof(EndpointAddr) == 24u, "EndpointAddr must remain compact (24
 static_assert(__is_trivially_copyable(EndpointAddr) && __is_standard_layout(EndpointAddr));
 
 struct EndpointGroupSlice {
-    u32 upstream_id = 0;
-    u32 offset = 0;
-    u32 count = 0;
+    i64 upstream_id = 0;  // Wire field is 32-bit unsigned [0, UINT32_MAX].
+    i64 offset = 0;
+    i64 count = 0;
 };
 
-static_assert(sizeof(EndpointGroupSlice) == 12u, "EndpointGroupSlice must be 12 bytes");
 static_assert(__is_trivially_copyable(EndpointGroupSlice) &&
               __is_standard_layout(EndpointGroupSlice));
 
 struct EndpointTableSnapshot {
     u64 generation = 0;
-    u32 group_count = 0;
-    u32 endpoint_count = 0;
+    i64 group_count = 0;
+    i64 endpoint_count = 0;
     MappedArray<EndpointGroupSlice> groups{};
     MappedArray<EndpointAddr> endpoints{};
 
@@ -154,34 +153,33 @@ struct EndpointTableSnapshot {
     ~EndpointTableSnapshot() = default;
 
     // Zero-allocation, lock-free O(log group_count) binary search by upstream_id.
-    [[nodiscard]] bool find_group(u32 upstream_id,
+    [[nodiscard]] bool find_group(i64 upstream_id,
                                   const EndpointAddr*& out_endpoints,
-                                  u32& out_count) const noexcept;
+                                  i64& out_count) const noexcept;
 
     // Counts non-draining, non-terminating endpoints matching preferred_zone.
     // Returns 0 when preferred_zone == 0 (unspecified) or eps == nullptr.
-    [[nodiscard]] static u32 count_zone_eligible(const EndpointAddr* eps,
-                                                 u32 count,
+    [[nodiscard]] static i64 count_zone_eligible(const EndpointAddr* eps,
+                                                 i64 count,
                                                  u16 preferred_zone) noexcept;
 };
 
 // Returns exact encoded byte size for a snapshot with the given counts.
-[[nodiscard]] constexpr u64 endpoint_snapshot_encoded_size(u32 group_count,
-                                                           u32 endpoint_count) noexcept {
-    return u64{kEndpointSnapshotHeaderBytes} +
-           u64{group_count} * u64{kEndpointSnapshotGroupRecordBytes} +
-           u64{endpoint_count} * u64{kEndpointSnapshotEndpointRecordBytes};
+[[nodiscard]] constexpr i64 endpoint_snapshot_encoded_size(i64 group_count,
+                                                           i64 endpoint_count) noexcept {
+    return kEndpointSnapshotHeaderBytes + group_count * kEndpointSnapshotGroupRecordBytes +
+           endpoint_count * kEndpointSnapshotEndpointRecordBytes;
 }
 
 // Encodes groups and endpoints into the compact binary snapshot format with SHA-256.
 // Intended for control-plane producers and tests; callers should pass validated inputs
 // (tests may intentionally pass invalid records to exercise fail-closed loader checks).
-[[nodiscard]] core::Expected<u32, EndpointLoadError> encode_endpoint_snapshot(
+[[nodiscard]] core::Expected<i64, EndpointLoadError> encode_endpoint_snapshot(
     u64 generation,
     const EndpointGroupSlice* groups,
-    u32 group_count,
+    i64 group_count,
     const EndpointAddr* endpoints,
-    u32 endpoint_count,
+    i64 endpoint_count,
     u8* out_buf,
     u64 out_capacity) noexcept;
 
