@@ -1,6 +1,7 @@
 #include "rut/runtime/trace_context.h"
 
 #include "rut/common/checked_index_range.h"
+#include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/common/types.h"
 
@@ -35,11 +36,12 @@ struct TraceStateKeySlice {
     return false;
 }
 
-[[nodiscard]] bool parse_hex_byte(const char* pair, u8& out) noexcept {
+[[nodiscard]] bool parse_hex_byte(const char* pair, u8* out) noexcept {
+    if (out == nullptr) return false;
     range_int<0, 16> high;
     range_int<0, 16> low;
     if (!parse_hex_nibble(pair[0], high) || !parse_hex_nibble(pair[1], low)) return false;
-    out = (high.scaled_by<16>() + low).to<u8>();
+    *out = (high.scaled_by<16>() + low).to<u8>();
     return true;
 }
 
@@ -61,11 +63,11 @@ template <i64 N>
 
 template <i64 N>
 [[nodiscard]] bool bytes_equal(const u8 (&a)[N], const u8 (&b)[N]) noexcept {
-    u8 diff = 0;
+    ModularBits<u8> diff{0};
     for (const auto i : checked_index_range<N>::template constant<N>()) {
-        diff |= static_cast<u8>(i.at(a) ^ i.at(b));
+        diff |= ModularBits<u8>{i.at(a)} ^ ModularBits<u8>{i.at(b)};
     }
-    return diff == 0;
+    return diff.bits() == 0;
 }
 
 template <i64 N>
@@ -83,9 +85,8 @@ void copy_bytes(const u8 (&src)[N], u8 (&dst)[N]) noexcept {
 }
 
 [[nodiscard]] bool generate_nonzero_trace_id(u8 (&out)[kTraceIdBytes]) noexcept {
-    for (const auto attempt :
+    for ([[maybe_unused]] const auto attempt :
          checked_index_range<kMaxRandomAttempts>::constant<kMaxRandomAttempts>()) {
-        (void)attempt;
         if (RAND_bytes(out, 16) != 1) return false;
         if (!is_all_zero(out)) return true;
     }
@@ -94,9 +95,8 @@ void copy_bytes(const u8 (&src)[N], u8 (&dst)[N]) noexcept {
 
 [[nodiscard]] bool generate_nonzero_parent_id(u8 (&out)[kParentIdBytes],
                                               const u8 (*exclude)[kParentIdBytes]) noexcept {
-    for (const auto attempt :
+    for ([[maybe_unused]] const auto attempt :
          checked_index_range<kMaxRandomAttempts>::constant<kMaxRandomAttempts>()) {
-        (void)attempt;
         if (RAND_bytes(out, 8) != 1) return false;
         if (is_all_zero(out)) continue;
         if (exclude != nullptr && bytes_equal(out, *exclude)) continue;
@@ -201,7 +201,7 @@ bool parse_traceparent(const char* input, i64 len, TraceParent& out) noexcept {
     if (input[2] != '-' || input[35] != '-' || input[52] != '-') return false;
 
     TraceParent parsed{};
-    if (!parse_hex_byte(input, parsed.version)) return false;
+    if (!parse_hex_byte(input, &parsed.version)) return false;
     if (parsed.version == kTraceVersionInvalid) return false;
     if (parsed.version == kTraceVersionV0) {
         if (len != kTraceParentLength) return false;
@@ -211,17 +211,17 @@ bool parse_traceparent(const char* input, i64 len, TraceParent& out) noexcept {
 
     for (const auto i : checked_index_range<kTraceIdBytes>::constant<kTraceIdBytes>()) {
         const auto offset = range_constant<3>() + i.scaled_by<2>();
-        if (!parse_hex_byte(input + offset.index(), i.at(parsed.trace_id))) return false;
+        if (!parse_hex_byte(input + offset.index(), &i.at(parsed.trace_id))) return false;
     }
     if (is_all_zero(parsed.trace_id)) return false;
 
     for (const auto i : checked_index_range<kParentIdBytes>::constant<kParentIdBytes>()) {
         const auto offset = range_constant<36>() + i.scaled_by<2>();
-        if (!parse_hex_byte(input + offset.index(), i.at(parsed.parent_id))) return false;
+        if (!parse_hex_byte(input + offset.index(), &i.at(parsed.parent_id))) return false;
     }
     if (is_all_zero(parsed.parent_id)) return false;
 
-    if (!parse_hex_byte(input + 53, parsed.trace_flags)) return false;
+    if (!parse_hex_byte(input + 53, &parsed.trace_flags)) return false;
 
     out = parsed;
     return true;
@@ -263,7 +263,8 @@ bool derive_child_traceparent(const TraceParent& incoming, TraceParent& out) noe
     TraceParent derived{};
     derived.version = kTraceVersionV0;
     copy_bytes(incoming.trace_id, derived.trace_id);
-    derived.trace_flags = static_cast<u8>(incoming.trace_flags & kTraceFlagSampled);
+    derived.trace_flags =
+        (ModularBits<u8>{incoming.trace_flags} & ModularBits<u8>{kTraceFlagSampled}).bits();
     if (!generate_nonzero_parent_id(derived.parent_id, &incoming.parent_id)) return false;
     out = derived;
     return true;

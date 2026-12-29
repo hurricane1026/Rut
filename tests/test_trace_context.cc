@@ -24,13 +24,22 @@ bool bytes_all_zero(const u8 (&a)[N]) {
 }
 
 template <size_t N>
+    requires(N > 0 && N - 1 <= size_t{INT64_MAX})
 bool parse_lit(const char (&lit)[N], TraceParent& out) {
-    return parse_traceparent(lit, static_cast<i64>(N - 1), out);
+    return parse_traceparent(lit, lit_str(lit).len.value(), out);
 }
 
 template <size_t N>
+    requires(N > 0 && N - 1 <= size_t{INT64_MAX})
 bool validate_ts_lit(const char (&lit)[N]) {
-    return validate_tracestate(lit, static_cast<i64>(N - 1));
+    return validate_tracestate(lit, lit_str(lit).len.value());
+}
+
+template <size_t N>
+    requires(N <= size_t{INT64_MAX})
+bool validate_ts_bytes(const char (&bytes)[N]) {
+    constexpr auto length = range_int<0, kI64ExclusiveEnd>::template constant<N>();
+    return validate_tracestate(bytes, length.value());
 }
 
 }  // namespace
@@ -414,13 +423,13 @@ TEST(trace_context, validate_tracestate_reject_invalid_cases) {
 
     // Invalid value characters (control chars, DEL 0x7f, non-ASCII 0x80, tab inside value)
     const char ctrl_val[] = {'a', '=', 'x', '\x1f', 'y'};
-    CHECK(!validate_tracestate(ctrl_val, static_cast<i64>(sizeof(ctrl_val))));
+    CHECK(!validate_ts_bytes(ctrl_val));
     const char del_val[] = {'a', '=', 'x', '\x7f', 'y'};
-    CHECK(!validate_tracestate(del_val, static_cast<i64>(sizeof(del_val))));
-    const char hi_val[] = {'a', '=', static_cast<char>(0x80)};
-    CHECK(!validate_tracestate(hi_val, static_cast<i64>(sizeof(hi_val))));
+    CHECK(!validate_ts_bytes(del_val));
+    const char hi_val[] = {'a', '=', '\x80'};
+    CHECK(!validate_ts_bytes(hi_val));
     const char tab_val[] = {'a', '=', 'x', '\t', 'y'};
-    CHECK(!validate_tracestate(tab_val, static_cast<i64>(sizeof(tab_val))));
+    CHECK(!validate_ts_bytes(tab_val));
 }
 
 int main(int argc, char** argv) {
