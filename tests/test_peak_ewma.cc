@@ -318,15 +318,22 @@ TEST(peak_ewma, p2c_prefers_fast_and_uncongested_backends) {
     REQUIRE(pool.init(cfg, 4));
 
     // Warm up hosts: host 0 is fast (2ms), hosts 1..3 are slow (50ms).
-    const rut::i64 base_rtts[4] = {2'000, 50'000, 50'000, 50'000};
+    constexpr rut::i64 kTrafficIterations = 1'000;
+    const rut::range_int<2'000, 50'001> base_rtts[4] = {
+        rut::range_constant<2'000>(),
+        rut::range_constant<50'000>(),
+        rut::range_constant<50'000>(),
+        rut::range_constant<50'000>(),
+    };
     for (const auto h : ::safecpp::checked_index_range<4>::constant<4>()) {
         pool.on_request_start(h.value());
-        pool.on_request_complete(h.value(), h.at(base_rtts), 1'000'000);
+        pool.on_request_complete(h.value(), h.at(base_rtts).value(), 1'000'000);
     }
 
-    rut::i64 picks[4] = {0, 0, 0, 0};
+    rut::range_int<0, kTrafficIterations + 1> picks[4]{};
     rut::u64 rng = 0x123456789abcdef0ULL;
-    for (const auto step : ::safecpp::checked_index_range<1000>::constant<1000>()) {
+    for (const auto step :
+         ::safecpp::checked_index_range<kTrafficIterations>::constant<kTrafficIterations>()) {
         const auto now =
             rut::range_constant<1'000'000>() + (step + rut::range_constant<1>()).scaled_by<1'000>();
         const rut::u64 ra = next_rng(rng);
@@ -334,17 +341,20 @@ TEST(peak_ewma, p2c_prefers_fast_and_uncongested_backends) {
         const rut::i64 chosen = pool.select_p2c(now.value(), ra, rb);
         ::safecpp::range_int<0, 4> slot;
         REQUIRE(slot.try_set(chosen));
-        ++slot.at(picks);
+        auto& pick_count = slot.at(picks);
+        REQUIRE(pick_count.try_set((pick_count + rut::range_constant<1>()).value()));
         pool.on_request_start(chosen);
-        pool.on_request_complete(chosen, slot.at(base_rtts), now.value() + slot.at(base_rtts));
+        const auto sample_rtt = slot.at(base_rtts);
+        const auto complete_at = now + sample_rtt;
+        pool.on_request_complete(chosen, sample_rtt.value(), complete_at.value());
     }
 
     // With P2C on 4 hosts, host 0 is in a random pair 50% of the time and always wins
     // against any slow host (expected ~500 picks vs ~166 each for slow hosts).
-    CHECK(picks[0] > 400);
-    CHECK(picks[0] > picks[1] * 2);
-    CHECK(picks[0] > picks[2] * 2);
-    CHECK(picks[0] > picks[3] * 2);
+    CHECK(picks[0].value() > 400);
+    CHECK(picks[0].value() > picks[1].scaled_by<2>().value());
+    CHECK(picks[0].value() > picks[2].scaled_by<2>().value());
+    CHECK(picks[0].value() > picks[3].scaled_by<2>().value());
 
     // Congestion test: equal RTT, but host 0 has 10 inflight requests while host 1 has 0.
     rut::PeakEwmaPool congested;
@@ -384,10 +394,12 @@ TEST(peak_ewma, max_256_host_pool_scale) {
         pool.on_request_complete(h.value(), rtt, 1'000'000);
     }
 
-    rut::i64 fast_picks = 0;
-    rut::i64 slow_picks = 0;
+    constexpr rut::i64 kScaleIterations = 2'000;
+    rut::range_int<0, kScaleIterations + 1> fast_picks{};
+    rut::range_int<0, kScaleIterations + 1> slow_picks{};
     rut::u64 rng = 0xfedcba9876543210ULL;
-    for (const auto step : ::safecpp::checked_index_range<2000>::constant<2000>()) {
+    for (const auto step :
+         ::safecpp::checked_index_range<kScaleIterations>::constant<kScaleIterations>()) {
         const rut::u64 ra = next_rng(rng);
         const rut::u64 rb = next_rng(rng);
         const rut::i64 chosen = pool.select_p2c(1'000'000, ra, rb, eligible, weights);
@@ -395,16 +407,16 @@ TEST(peak_ewma, max_256_host_pool_scale) {
         REQUIRE(slot.try_set(chosen));
         CHECK(slot.at(eligible));
         if (chosen < 128) {
-            ++fast_picks;
+            REQUIRE(fast_picks.try_set((fast_picks + rut::range_constant<1>()).value()));
         } else {
-            ++slow_picks;
+            REQUIRE(slow_picks.try_set((slow_picks + rut::range_constant<1>()).value()));
         }
         (void)step;
     }
 
     // With 50% fast hosts, P2C picks a fast host ~75% of the time (1 - 0.5^2 = 0.75).
-    CHECK(fast_picks > 1'350);
-    CHECK(fast_picks > slow_picks * 2);
+    CHECK(fast_picks.value() > 1'350);
+    CHECK(fast_picks.value() > slow_picks.scaled_by<2>().value());
 }
 
 int main(int argc, char** argv) {
