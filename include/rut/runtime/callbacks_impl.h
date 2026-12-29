@@ -2042,7 +2042,21 @@ inline bool build_failure_policy_response(const Connection& conn,
                                           u8* out,
                                           u32 out_cap,
                                           u32* out_len);
-[[nodiscard]] inline bool post_to_put_request_admitted(const Connection& conn) {
+[[nodiscard]] inline bool post_to_put_predecessor_settled(const Connection& conn) {
+    return conn.downstream_completed_request_count != 0 &&
+           valid_upstream_episode(conn.upstream_episode) && !conn.upstream_episode_quarantined &&
+           http1_pipeline_successor_tombstone_is_safe(conn) &&
+           http1_pipeline_successor_upstream_owners_are_neutral(conn) &&
+           conn.backend_active == nullptr && !conn.connect_retry_pending &&
+           conn.send_progress == 0 && !conn.send_armed && conn.on_send == nullptr &&
+           conn.response_read_deadline_owner_is_neutral() && conn.http1_prebuilt_wait == 0 &&
+           conn.http1_prebuilt_disposition == Http1RequestBufferDisposition::None &&
+           conn.http1_prebuilt_request_prefix_len == 0 &&
+           conn.http1_prebuilt_response_proof_is_neutral() && !conn.http1_boundary_deferred &&
+           !conn.http1_boundary_ready && conn.http1_boundary_successor_episode == 0;
+}
+[[nodiscard]] inline bool post_to_put_request_admitted(
+    const Connection& conn, bool allow_settled_predecessor_attempts = false) {
     return conn.protocol == ConnProtocol::Http11 && !conn.h2 && !conn.tls_active &&
            !conn.h1_tls_upstream &&
            conn.req_http_version == std::to_underlying(HttpVersion::Http11) &&
@@ -2053,7 +2067,8 @@ inline bool build_failure_policy_response(const Connection& conn,
            conn.req_client_content_length_count == 1 && conn.req_content_length >= 0 &&
            !conn.req_body_streamed && !conn.request_body_fully_buffered &&
            !conn.request_upload_complete && !conn.upstream_request_incomplete &&
-           conn.retry_req_send_len == 0 && conn.upstream_attempts == 0 &&
+           conn.retry_req_send_len == 0 &&
+           (conn.upstream_attempts == 0 || allow_settled_predecessor_attempts) &&
            !conn.req_path_overridden && !conn.req_body_overridden &&
            !conn.req_body_override_failed && conn.req_header_override_count == 0 &&
            !conn.req_header_override_overflow && conn.resp_header_mutation_count == 0 &&
@@ -4507,10 +4522,21 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    if (route && route->forward_post_to_put != 0 &&
-        (!forward_post_to_put_route_valid(*route) || !post_to_put_request_admitted(conn))) {
-        reject_request_policy(loop, conn);
-        return;
+    if (route && route->forward_post_to_put != 0) {
+        if (!forward_post_to_put_route_valid(*route)) {
+            reject_request_policy(loop, conn);
+            return;
+        }
+        // Keep the earlier upstream_attempts == 1 reset intact for deferred
+        // preflight; clear settled multi-attempt predecessors here once the
+        // POST-to-PUT route and request pass admission.
+        const bool settled_attempts =
+            conn.upstream_attempts != 0 && post_to_put_predecessor_settled(conn);
+        if (!post_to_put_request_admitted(conn, settled_attempts)) {
+            reject_request_policy(loop, conn);
+            return;
+        }
+        if (settled_attempts) conn.upstream_attempts = 0;
     }
 
     if (route && route->request_body_limit != 0) {

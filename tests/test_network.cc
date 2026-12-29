@@ -1278,6 +1278,159 @@ TEST(request_rewrite, post_to_put_rejects_unadmitted_or_inconsistent_state) {
     CHECK_EQ(conn.req_body_remaining, 2);
 }
 
+static i64 post_to_put_settled_handler_calls = 0;
+static u64 post_to_put_settled_handler(
+    void* opaque, jit::HandlerCtx*, const u8*, decltype(Connection{}.recv_buf.len()), void*) {
+    test::add_test_count(post_to_put_settled_handler_calls);
+    auto* conn = static_cast<Connection*>(opaque);
+    conn->forward_load_balance.site = 1;
+    conn->forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
+    return jit::HandlerResult::make_forward(0).pack();
+}
+
+TEST(request_rewrite, post_to_put_admits_only_settled_multi_attempt_predecessor) {
+    rut::test::RouteConfigFixture config_owner;
+    REQUIRE(config_owner.config);
+    RouteConfig& config = *config_owner.config;
+    REQUIRE(config.add_upstream("backend", 0x7F000001, 9000).has_value());
+    REQUIRE(config.add_jit_handler("/rewrite", kRouteMethodPost, &post_to_put_settled_handler));
+    config.routes[0].forward_post_to_put = 1;
+    REQUIRE(forward_post_to_put_route_valid(config.routes[0]));
+    PinnedConfigSlot active = PinnedConfigSlot::borrowed(&config);
+
+    static constexpr u8 kRequest[] =
+        "POST /rewrite HTTP/1.1\r\nHost: client\r\nContent-Length: 3\r\n\r\nabc";
+    static constexpr u8 kExpected[] =
+        "PUT /rewrite HTTP/1.1\r\nHost: client\r\nContent-Length: 3\r\n\r\nabc";
+
+    SmallLoop loop;
+    loop.setup();
+    loop.config_ptr = &active;
+    Connection* conn = loop.alloc_conn();
+    REQUIRE(conn != nullptr);
+    const auto id = conn->id;
+    conn->fd = dup(2);
+    REQUIRE_GE(conn->fd, 0);
+    const auto downstream_fd = conn->fd;
+    REQUIRE_EQ(conn->recv_buf.write(kRequest, sizeof(kRequest) - 1u), sizeof(kRequest) - 1u);
+    conn->downstream_completed_request_count = 1;
+    conn->upstream_attempts = 2;
+    conn->upstream_episode = 3;
+    conn->upstream_retiring_episode = 2;
+    REQUIRE(post_to_put_predecessor_settled(*conn));
+
+    const auto fake_upstream_fd = socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE_GE(fake_upstream_fd, 0);
+    ScopedFakeSocket fake_socket(fake_upstream_fd);
+    post_to_put_settled_handler_calls = 0;
+    loop.backend.clear_ops();
+    on_header_received<SmallLoop>(
+        &loop,
+        *conn,
+        {id, detail::checked_io_result(sizeof(kRequest) - 1u), 0, 0, IoEventType::Recv, 0});
+
+    REQUIRE_EQ(post_to_put_settled_handler_calls, 1u);
+    CHECK_EQ(conn->resp_status, 0u);
+    CHECK_EQ(conn->fd, downstream_fd);
+    CHECK_EQ(conn->upstream_attempts, 1u);
+    CHECK_EQ(conn->upstream_fd, fake_upstream_fd);
+    REQUIRE_EQ(conn->recv_buf.len(), sizeof(kExpected) - 1u);
+    CHECK_EQ(__builtin_memcmp(conn->recv_buf.data(), kExpected, sizeof(kExpected) - 1u), 0);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Connect), 1u);
+    CHECK_EQ(loop.backend.count_ops(MockOp::Send), 0u);
+
+    conn->upstream_fd = -1;
+    conn->clear_slots();
+    loop.close_conn(*conn);
+    close(fake_upstream_fd);
+    close(downstream_fd);
+
+    enum class RejectedState : u8 {
+        FreshTransport,
+        QuarantinedEpisode,
+        ActiveConnectOwner,
+        PendingConnectRetry,
+        FutureTombstone,
+        ZeroCurrentEpisode,
+        UnadmittedFraming,
+    };
+    static constexpr u8 kBadRequest[] =
+        "POST /rewrite HTTP/1.1\r\nHost: client\r\nContent-Length: 3\r\n"
+        "Expect: 100-continue\r\n\r\nabc";
+    for (const RejectedState state : {RejectedState::FreshTransport,
+                                      RejectedState::QuarantinedEpisode,
+                                      RejectedState::ActiveConnectOwner,
+                                      RejectedState::PendingConnectRetry,
+                                      RejectedState::FutureTombstone,
+                                      RejectedState::ZeroCurrentEpisode,
+                                      RejectedState::UnadmittedFraming}) {
+        SmallLoop rejected_loop;
+        rejected_loop.setup();
+        rejected_loop.config_ptr = &active;
+        Connection* rejected = rejected_loop.alloc_conn();
+        REQUIRE(rejected != nullptr);
+        const auto rejected_id = rejected->id;
+        rejected->fd = dup(2);
+        REQUIRE_GE(rejected->fd, 0);
+        const auto rejected_downstream_fd = rejected->fd;
+        const u8* wire = state == RejectedState::UnadmittedFraming ? kBadRequest : kRequest;
+        const auto wire_len =
+            state == RejectedState::UnadmittedFraming
+                ? range_int<0, sizeof(kBadRequest)>{range_constant<sizeof(kBadRequest) - 1u>()}
+                : range_int<0, sizeof(kBadRequest)>{range_constant<sizeof(kRequest) - 1u>()};
+        const auto wire_bytes = wire_len.to<decltype(rejected->recv_buf.len())>();
+        REQUIRE_EQ(rejected->recv_buf.write(wire, wire_bytes), wire_bytes);
+        rejected->upstream_attempts = 2;
+        auto active_upstream_fd = -1;
+        if (state != RejectedState::FreshTransport) {
+            rejected->downstream_completed_request_count = 1;
+            rejected->upstream_episode = 3;
+            rejected->upstream_retiring_episode = 2;
+        }
+        if (state == RejectedState::QuarantinedEpisode) {
+            rejected->upstream_episode_quarantined = true;
+            REQUIRE_FALSE(post_to_put_predecessor_settled(*rejected));
+        } else if (state == RejectedState::ActiveConnectOwner) {
+            active_upstream_fd = dup(2);
+            REQUIRE_GE(active_upstream_fd, 0);
+            rejected->upstream_fd = active_upstream_fd;
+            rejected->upstream_connect_armed = true;
+            rejected->on_upstream_send = &on_upstream_connected<SmallLoop>;
+            rejected->pending_ops = 1;
+            REQUIRE_FALSE(post_to_put_predecessor_settled(*rejected));
+        } else if (state == RejectedState::PendingConnectRetry) {
+            rejected->connect_retry_pending = true;
+            REQUIRE_FALSE(post_to_put_predecessor_settled(*rejected));
+        } else if (state == RejectedState::FutureTombstone) {
+            rejected->upstream_retiring_episode = 4;
+            REQUIRE_FALSE(post_to_put_predecessor_settled(*rejected));
+        } else if (state == RejectedState::ZeroCurrentEpisode) {
+            rejected->upstream_episode = 0;
+            rejected->upstream_retiring_episode = 0;
+            REQUIRE_FALSE(post_to_put_predecessor_settled(*rejected));
+        } else if (state == RejectedState::UnadmittedFraming) {
+            REQUIRE(post_to_put_predecessor_settled(*rejected));
+        }
+
+        post_to_put_settled_handler_calls = 0;
+        rejected_loop.backend.clear_ops();
+        on_header_received<SmallLoop>(
+            &rejected_loop,
+            *rejected,
+            {rejected_id, detail::checked_io_result(wire_bytes), 0, 0, IoEventType::Recv, 0});
+
+        CHECK_EQ(post_to_put_settled_handler_calls, 0u);
+        CHECK_EQ(rejected->resp_status, 400u);
+        CHECK_EQ(rejected->upstream_attempts, 2u);
+        CHECK_EQ(rejected_loop.backend.count_ops(MockOp::Connect), 0u);
+        rejected->upstream_fd = -1;
+        rejected->clear_slots();
+        rejected_loop.close_conn(*rejected);
+        if (active_upstream_fd >= 0) close(active_upstream_fd);
+        close(rejected_downstream_fd);
+    }
+}
+
 TEST(request_rewrite, exact_capacity_preserves_body_and_pipeline) {
     constexpr char original[] =
         "POST /x HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabcGET /next";
