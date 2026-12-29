@@ -1279,12 +1279,14 @@ TEST(request_rewrite, post_to_put_rejects_unadmitted_or_inconsistent_state) {
 }
 
 static i64 post_to_put_settled_handler_calls = 0;
+static Connection* post_to_put_settled_conn = nullptr;
 static u64 post_to_put_settled_handler(
     void* opaque, jit::HandlerCtx*, const u8*, decltype(Connection{}.recv_buf.len()), void*) {
     test::add_test_count(post_to_put_settled_handler_calls);
-    auto* conn = static_cast<Connection*>(opaque);
-    conn->forward_load_balance.site = 1;
-    conn->forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
+    if (post_to_put_settled_conn == nullptr || opaque != post_to_put_settled_conn)
+        return jit::HandlerResult::make_status(500).pack();
+    post_to_put_settled_conn->forward_load_balance.site = 1;
+    post_to_put_settled_conn->forward_load_balance.policy = LoadBalancePolicy::RoundRobin;
     return jit::HandlerResult::make_forward(0).pack();
 }
 
@@ -1323,11 +1325,13 @@ TEST(request_rewrite, post_to_put_admits_only_settled_multi_attempt_predecessor)
     REQUIRE_GE(fake_upstream_fd, 0);
     ScopedFakeSocket fake_socket(fake_upstream_fd);
     post_to_put_settled_handler_calls = 0;
+    post_to_put_settled_conn = conn;
     loop.backend.clear_ops();
     on_header_received<SmallLoop>(
         &loop,
         *conn,
         {id, detail::checked_io_result(sizeof(kRequest) - 1u), 0, 0, IoEventType::Recv, 0});
+    post_to_put_settled_conn = nullptr;
 
     REQUIRE_EQ(post_to_put_settled_handler_calls, 1u);
     CHECK_EQ(conn->resp_status, 0u);
@@ -1413,11 +1417,13 @@ TEST(request_rewrite, post_to_put_admits_only_settled_multi_attempt_predecessor)
         }
 
         post_to_put_settled_handler_calls = 0;
+        post_to_put_settled_conn = rejected;
         rejected_loop.backend.clear_ops();
         on_header_received<SmallLoop>(
             &rejected_loop,
             *rejected,
             {rejected_id, detail::checked_io_result(wire_bytes), 0, 0, IoEventType::Recv, 0});
+        post_to_put_settled_conn = nullptr;
 
         CHECK_EQ(post_to_put_settled_handler_calls, 0u);
         CHECK_EQ(rejected->resp_status, 400u);
