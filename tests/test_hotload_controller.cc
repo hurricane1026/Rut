@@ -1,11 +1,15 @@
 #include "rut/common/checked_index_range.h"
+#ifdef __APPLE__
+#include "rut/runtime/kqueue_event_loop.h"
+#else
+#include "rut/runtime/epoll_event_loop.h"
+#endif
 #include "rut/runtime/hotload_controller.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/route_table.h"
 #include "rut/runtime/shard.h"
 #include "rut/runtime/socket.h"
 #include "test.h"
-#include "test_helpers.h"
 
 #include <string.h>
 #include <time.h>
@@ -15,15 +19,30 @@ using namespace rut;
 
 namespace {
 
-struct FakeArtifactHandle {
+#ifdef __APPLE__
+using TestLoop = KqueueEventLoop;
+#else
+using TestLoop = EpollEventLoop;
+#endif
+
+struct FakeArtifactHandle : HotloadArtifactHandle {
     i64 id = 0;
     i64 retire_calls = 0;
     i64* order_log = nullptr;
     i64* order_count = nullptr;
     i64 order_cap = 0;
+
+    FakeArtifactHandle() = default;
+    FakeArtifactHandle(
+        i64 id_in, i64 retire_calls_in, i64* order_log_in, i64* order_count_in, i64 order_cap_in)
+        : id(id_in),
+          retire_calls(retire_calls_in),
+          order_log(order_log_in),
+          order_count(order_count_in),
+          order_cap(order_cap_in) {}
 };
 
-void fake_retire_fn(void* raw) {
+void fake_retire_fn(HotloadArtifactHandle* raw) {
     if (raw == nullptr) return;
     auto* handle = static_cast<FakeArtifactHandle*>(raw);
     handle->retire_calls += 1;
@@ -182,7 +201,7 @@ TEST(hotload_controller, epoch_ring_full_backpressure) {
 // ============================================================
 
 TEST(hotload_controller, coordinator_prepare_commit_ack_and_deferred_retirement) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(3).has_value());
     auto* cfg1 = &configs[0];
@@ -206,7 +225,7 @@ TEST(hotload_controller, coordinator_prepare_commit_ack_and_deferred_retirement)
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
 
         // Fail-closed prepare validations.
         CHECK(coord.prepare(0, cfg2, &h2, fake_retire_fn) == HotloadStatus::NonMonotonicGeneration);
@@ -265,7 +284,7 @@ TEST(hotload_controller, coordinator_prepare_commit_ack_and_deferred_retirement)
 }
 
 TEST(hotload_controller, coordinator_rejected_and_cancelled_nack_cleans_candidate) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(3).has_value());
     auto* cfg1 = &configs[0];
@@ -288,7 +307,7 @@ TEST(hotload_controller, coordinator_rejected_and_cancelled_nack_cleans_candidat
     FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
 
         // Case 1: Cancelled before any shard installs.
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
@@ -326,7 +345,7 @@ TEST(hotload_controller, coordinator_rejected_and_cancelled_nack_cleans_candidat
 }
 
 TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(2).has_value());
     auto* cfg1 = &configs[0];
@@ -347,7 +366,7 @@ TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
 
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
@@ -432,7 +451,7 @@ TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
 }
 
 TEST(hotload_controller, coordinator_partial_rollback_failure_surfaces_degraded) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(2).has_value());
     auto* cfg1 = &configs[0];
@@ -451,7 +470,7 @@ TEST(hotload_controller, coordinator_partial_rollback_failure_surfaces_degraded)
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
@@ -486,7 +505,7 @@ TEST(hotload_controller, coordinator_partial_rollback_failure_surfaces_degraded)
 }
 
 TEST(hotload_controller, coordinator_backpressure_when_retired_ring_full) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(2).has_value());
     auto* cfg_a = &configs[0];
@@ -502,7 +521,7 @@ TEST(hotload_controller, coordinator_backpressure_when_retired_ring_full) {
     shards[1].thread_spawned = true;
 
     FakeArtifactHandle handles[HotloadEpochRing::kMaxRetiredArtifacts + 2]{};
-    HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg_a, &handles[0], fake_retire_fn);
+    HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg_a, &handles[0], fake_retire_fn);
 
     for (const auto idx : checked_index_range<HotloadEpochRing::kMaxRetiredArtifacts>::constant<
              HotloadEpochRing::kMaxRetiredArtifacts>()) {
@@ -541,7 +560,7 @@ TEST(hotload_controller, coordinator_backpressure_when_retired_ring_full) {
 }
 
 TEST(hotload_controller, coordinator_real_spawned_shards_ack) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(2).has_value());
     auto* cfg1 = &configs[0];
@@ -559,7 +578,7 @@ TEST(hotload_controller, coordinator_real_spawned_shards_ack) {
     FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
@@ -598,7 +617,7 @@ TEST(hotload_controller, coordinator_real_spawned_shards_ack) {
 }
 
 TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_history) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(2).has_value());
     auto* cfg1 = &configs[0];
@@ -616,7 +635,7 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
     // Simulate prior tracked reloads having completed up to ticket 10 on shard 0
     // and ticket 7 on shard 1 before this HotloadCoordinator is constructed.
     {
-        ConfigReloadBatch<RealLoop, 2> prior(shards, 2);
+        ConfigReloadBatch<TestLoop, 2> prior(shards, 2);
         REQUIRE(prior.begin(cfg1, 7) == ConfigBatchStart::Started);
         u64 t0 = 0;
         u64 t1 = 0;
@@ -637,7 +656,7 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
     FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
@@ -662,7 +681,7 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
 }
 
 TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_inflight) {
-    static Shard<RealLoop> shards[2];
+    static Shard<TestLoop> shards[2];
     MappedArray<RouteConfig> configs;
     REQUIRE(configs.init(3).has_value());
     auto* cfg1 = &configs[0];
@@ -682,7 +701,7 @@ TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_infligh
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
 
         // First commit: gen 1 -> gen 2, parking h1 in retired_ring_.
         REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
