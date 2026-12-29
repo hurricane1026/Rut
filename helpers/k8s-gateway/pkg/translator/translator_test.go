@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -1010,9 +1011,13 @@ func TestRequestRedirectReplaceFullPathHonorsHostnameAndPort(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Translate failed: %v", err)
 	}
-	want := `resp.set("Location", "https://new.example.com:8443/v2/home")`
-	if !strings.Contains(res.RutSource, want) {
-		t.Fatalf("expected %q in .rut:\n%s", want, res.RutSource)
+	for _, want := range []string{
+		`func appendQuery(_ path: str, _ query: str) -> str {`,
+		`resp.set("Location", appendQuery("https://new.example.com:8443/v2/home", req.queryString.or("")))`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("expected %q in .rut:\n%s", want, res.RutSource)
+		}
 	}
 }
 
@@ -1327,7 +1332,7 @@ func TestRequestRedirectPortOnlyReplacesExistingAuthorityPort(t *testing.T) {
 		`guard let rawRedirectHost = req.host else { return 400 }`,
 		`guard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }`,
 		`resp.set("Location", "https://" + redirectHost + ":8443" + req.path)`,
-		`resp.set("Location", "https://" + redirectHost + ":8443/v2/home")`,
+		`resp.set("Location", "https://" + redirectHost + ":8443" + appendQuery("/v2/home", req.queryString.or("")))`,
 	} {
 		if !strings.Contains(res.RutSource, want) {
 			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
@@ -1649,5 +1654,498 @@ func applyPrefixPlanModel(matchPrefix, replacePrefix, target string) string {
 		return plan.replace + strings.TrimPrefix(target, plan.matchSlash)
 	default:
 		return target
+	}
+}
+
+func TestMethodSpecificityPrecedesHeaderMatchCount(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "get-svc", 8080, "10.8.0.1"),
+			makeEndpointSlice("default", "hdr-svc", 8080, "10.8.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "precedence", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/items"},
+								Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Role", Value: "admin"}},
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "hdr-svc", Port: 8080}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path:   &model.HTTPPathMatch{Type: "PathPrefix", Value: "/items"},
+								Method: "GET",
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "get-svc", Port: 8080}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.Routes) != 2 {
+		t.Fatalf("expected 2 routes, got %d", len(res.Routes))
+	}
+	if res.Routes[0].Method != "GET" || len(res.Routes[1].Headers) != 1 {
+		t.Fatalf("expected method-specific route before header-only route in IR, got %+v", res.Routes)
+	}
+
+	getID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "get-svc", Port: 8080}]
+	hdrID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "hdr-svc", Port: 8080}]
+	getIdx := strings.Index(res.RutSource, "if req.method == GET {")
+	hdrIdx := strings.Index(res.RutSource, `if req.header("X-Role") != nil && req.header("X-Role").or("") == "admin" {`)
+	if getIdx < 0 || hdrIdx < 0 || getIdx >= hdrIdx {
+		t.Fatalf("expected GET condition before X-Role header condition in generated .rut:\n%s", res.RutSource)
+	}
+	getFwd := "return forward(svc_" + itoaUint32(getID) + ", load_balance: .roundRobin)"
+	hdrFwd := "return forward(svc_" + itoaUint32(hdrID) + ", load_balance: .roundRobin)"
+	if !strings.Contains(res.RutSource[getIdx:hdrIdx], getFwd) || !strings.Contains(res.RutSource[hdrIdx:], hdrFwd) {
+		t.Fatalf("unexpected handler ordering in generated .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestExactHostRouteFallsBackToMatchingWildcardHostScope(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "exact-svc", 8080, "10.8.1.1"),
+			makeEndpointSlice("default", "sub-wild-svc", 8080, "10.8.1.2"),
+			makeEndpointSlice("default", "wild-svc", 8080, "10.8.1.3"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "exact-api", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "exact-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "sub-wild", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"*.sub.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Tier", Value: "sub"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "sub-wild-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "deep-exact", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.sub.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/deep"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "exact-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "wild-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"*.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "wild-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	exactID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "exact-svc", Port: 8080}]
+	subWildID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "sub-wild-svc", Port: 8080}]
+	wildID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "wild-svc", Port: 8080}]
+	exactFwd := "return forward(svc_" + itoaUint32(exactID) + ", load_balance: .roundRobin)"
+	subWildFwd := "return forward(svc_" + itoaUint32(subWildID) + ", load_balance: .roundRobin)"
+	wildFwd := "return forward(svc_" + itoaUint32(wildID) + ", load_balance: .roundRobin)"
+
+	// api.example.com /api must fall back to *.example.com / instead of returning 404.
+	apiMarker := `@host("api.example.com") route "/api" {`
+	apiStart := strings.Index(res.RutSource, apiMarker)
+	if apiStart < 0 {
+		t.Fatalf("missing %s:\n%s", apiMarker, res.RutSource)
+	}
+	apiEnd := strings.Index(res.RutSource[apiStart:], "\n}\n")
+	if apiEnd < 0 {
+		t.Fatalf("unterminated %s:\n%s", apiMarker, res.RutSource[apiStart:])
+	}
+	apiBlock := res.RutSource[apiStart : apiStart+apiEnd+2]
+	if !strings.Contains(apiBlock, `if req.pathOnly == "/api" {`) ||
+		!strings.Contains(apiBlock, exactFwd) ||
+		!strings.Contains(apiBlock, wildFwd) {
+		t.Fatalf("exact host /api block missing wildcard fallback:\n%s", apiBlock)
+	}
+	if strings.Contains(apiBlock, subWildFwd) || strings.Contains(apiBlock, "return 404") {
+		t.Fatalf("exact host /api block had unexpected sub-wildcard or 404:\n%s", apiBlock)
+	}
+
+	// api.sub.example.com /deep must try *.sub.example.com before *.example.com.
+	deepMarker := `@host("api.sub.example.com") route "/deep" {`
+	deepStart := strings.Index(res.RutSource, deepMarker)
+	if deepStart < 0 {
+		t.Fatalf("missing %s:\n%s", deepMarker, res.RutSource)
+	}
+	deepEnd := strings.Index(res.RutSource[deepStart:], "\n}\n")
+	if deepEnd < 0 {
+		t.Fatalf("unterminated %s:\n%s", deepMarker, res.RutSource[deepStart:])
+	}
+	deepBlock := res.RutSource[deepStart : deepStart+deepEnd+2]
+	exactPos := strings.Index(deepBlock, exactFwd)
+	subPos := strings.Index(deepBlock, subWildFwd)
+	wildPos := strings.Index(deepBlock, wildFwd)
+	if exactPos < 0 || subPos < 0 || wildPos < 0 || !(exactPos < subPos && subPos < wildPos) {
+		t.Fatalf("expected Exact -> *.sub.example.com -> *.example.com fallback order:\n%s", deepBlock)
+	}
+
+	// Gateway API *.example.com wildcard route must stay multi-label (no single-label regex guard).
+	gwWildMarker := `@host("*.example.com") route "/" {`
+	gwWildStart := strings.Index(res.RutSource, gwWildMarker)
+	if gwWildStart < 0 {
+		t.Fatalf("missing %s:\n%s", gwWildMarker, res.RutSource)
+	}
+	gwWildEnd := strings.Index(res.RutSource[gwWildStart:], "\n}\n")
+	if gwWildEnd < 0 {
+		t.Fatalf("unterminated %s:\n%s", gwWildMarker, res.RutSource[gwWildStart:])
+	}
+	gwWildBlock := res.RutSource[gwWildStart : gwWildStart+gwWildEnd+2]
+	if strings.Contains(gwWildBlock, "matches(re") {
+		t.Fatalf("Gateway API wildcard route must not add single-label Ingress host guard:\n%s", gwWildBlock)
+	}
+}
+
+func TestRequestRedirectReplaceFullPathPreservesQueryString(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "full-redirects", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/path-only"}}},
+							Filters: []model.HTTPRouteFilter{{
+								Type: "RequestRedirect",
+								RequestRedirect: &model.HTTPRequestRedirect{
+									Path: &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/new"},
+								},
+							}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/scheme-only"}}},
+							Filters: []model.HTTPRouteFilter{{
+								Type: "RequestRedirect",
+								RequestRedirect: &model.HTTPRequestRedirect{
+									Scheme: "https",
+									Path:   &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/new"},
+								},
+							}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/port-only"}}},
+							Filters: []model.HTTPRouteFilter{{
+								Type: "RequestRedirect",
+								RequestRedirect: &model.HTTPRequestRedirect{
+									Scheme: "https",
+									Port:   8443,
+									Path:   &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/new"},
+								},
+							}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/host-change"}}},
+							Filters: []model.HTTPRouteFilter{{
+								Type: "RequestRedirect",
+								RequestRedirect: &model.HTTPRequestRedirect{
+									Scheme:   "https",
+									Hostname: "edge.example.com",
+									Port:     8443,
+									Path:     &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/new"},
+								},
+							}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	for _, want := range []string{
+		`func appendQuery(_ path: str, _ query: str) -> str {`,
+		`resp.set("Location", appendQuery("/new", req.queryString.or("")))`,
+		`resp.set("Location", "https://" + redirectHost + appendQuery("/new", req.queryString.or("")))`,
+		`resp.set("Location", "https://" + redirectHost + ":8443" + appendQuery("/new", req.queryString.or("")))`,
+		`resp.set("Location", appendQuery("https://edge.example.com:8443/new", req.queryString.or("")))`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
+		}
+	}
+}
+
+func TestIngressDefaultBackendRankedBelowExplicitRootRule(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "default-svc", 8080, "10.8.2.1"),
+			makeEndpointSlice("default", "explicit-svc", 8080, "10.8.2.2"),
+		},
+		Ingresses: []model.Ingress{
+			{
+				Metadata: model.ObjectMeta{Name: "a-default", Namespace: "default"},
+				Spec: model.IngressSpec{
+					DefaultBackend: &model.IngressBackend{
+						Service: &model.IngressServiceBackend{
+							Name: "default-svc",
+							Port: model.ServiceBackendPort{Number: 8080},
+						},
+					},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "z-explicit", Namespace: "default"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/",
+								PathType: "Prefix",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "explicit-svc",
+										Port: model.ServiceBackendPort{Number: 8080},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.Routes) != 2 {
+		t.Fatalf("expected 2 routes, got %d", len(res.Routes))
+	}
+	if res.Routes[0].SourceName != "z-explicit" || res.Routes[0].IsDefaultBackend {
+		t.Fatalf("expected explicit root rule ranked first with IsDefaultBackend=false, got %+v", res.Routes[0])
+	}
+	if res.Routes[1].SourceName != "a-default" || !res.Routes[1].IsDefaultBackend {
+		t.Fatalf("expected default backend ranked last with IsDefaultBackend=true, got %+v", res.Routes[1])
+	}
+
+	explicitID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "explicit-svc", Port: 8080}]
+	defaultID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "default-svc", Port: 8080}]
+	explicitFwd := "return forward(svc_" + itoaUint32(explicitID) + ", load_balance: .roundRobin)"
+	defaultFwd := "return forward(svc_" + itoaUint32(defaultID) + ", load_balance: .roundRobin)"
+	if !strings.Contains(res.RutSource, explicitFwd) {
+		t.Fatalf("explicit root rule omitted from .rut:\n%s", res.RutSource)
+	}
+	if strings.Contains(res.RutSource, defaultFwd) {
+		t.Fatalf("default backend must not shadow unconditional explicit root rule:\n%s", res.RutSource)
+	}
+}
+
+func TestIngressWildcardSingleLabelGuardAndFallback(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "wild-ing-svc", 8080, "10.8.3.1"),
+			makeEndpointSlice("default", "exact-single-svc", 8080, "10.8.3.2"),
+			makeEndpointSlice("default", "exact-multi-svc", 8080, "10.8.3.3"),
+			makeEndpointSlice("default", "global-svc", 8080, "10.8.3.4"),
+		},
+		Ingresses: []model.Ingress{
+			{
+				Metadata: model.ObjectMeta{Name: "wild-ing", Namespace: "default"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						Host: "*.example.com",
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/",
+								PathType: "Prefix",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "wild-ing-svc",
+										Port: model.ServiceBackendPort{Number: 8080},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "exact-single", Namespace: "default"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						Host: "api.example.com",
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/api",
+								PathType: "Exact",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "exact-single-svc",
+										Port: model.ServiceBackendPort{Number: 8080},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "exact-multi", Namespace: "default"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						Host: "foo.bar.example.com",
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/api",
+								PathType: "Exact",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "exact-multi-svc",
+										Port: model.ServiceBackendPort{Number: 8080},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-root", Namespace: "default"},
+				Spec: model.IngressSpec{
+					Rules: []model.IngressRule{{
+						HTTP: &model.HTTPIngressRule{
+							Paths: []model.HTTPIngressPath{{
+								Path:     "/",
+								PathType: "Prefix",
+								Backend: model.IngressBackend{
+									Service: &model.IngressServiceBackend{
+										Name: "global-svc",
+										Port: model.ServiceBackendPort{Number: 8080},
+									},
+								},
+							}},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	wildIngID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "wild-ing-svc", Port: 8080}]
+	globalID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-svc", Port: 8080}]
+	wildIngFwd := "return forward(svc_" + itoaUint32(wildIngID) + ", load_balance: .roundRobin)"
+	globalFwd := "return forward(svc_" + itoaUint32(globalID) + ", load_balance: .roundRobin)"
+
+	// Wildcard Ingress handler must enforce single-label matching and fall through to global /.
+	pattern := singleLabelWildcardRegex("*.example.com")
+	wantGuard := `if req.host.or("").trim().matches(re"` + pattern + `") {`
+	wildStart := strings.Index(res.RutSource, `@host("*.example.com") route "/" {`)
+	if wildStart < 0 {
+		t.Fatalf("missing wildcard Ingress route block:\n%s", res.RutSource)
+	}
+	wildEnd := strings.Index(res.RutSource[wildStart:], "\n}\n")
+	if wildEnd < 0 {
+		t.Fatalf("unterminated wildcard Ingress route block:\n%s", res.RutSource[wildStart:])
+	}
+	wildBlock := res.RutSource[wildStart : wildStart+wildEnd+2]
+	guardIdx := strings.Index(wildBlock, wantGuard)
+	wildFwdIdx := strings.Index(wildBlock, wildIngFwd)
+	globalFwdIdx := strings.Index(wildBlock, globalFwd)
+	if guardIdx < 0 || wildFwdIdx < 0 || globalFwdIdx < 0 || !(guardIdx < wildFwdIdx && wildFwdIdx < globalFwdIdx) {
+		t.Fatalf("wildcard Ingress block missing single-label guard before global fallback:\n%s", wildBlock)
+	}
+
+	// Single-label exact host (api.example.com) falls back to Ingress *.example.com.
+	singleStart := strings.Index(res.RutSource, `@host("api.example.com") route "/api" {`)
+	if singleStart < 0 {
+		t.Fatalf("missing api.example.com route block:\n%s", res.RutSource)
+	}
+	singleEnd := strings.Index(res.RutSource[singleStart:], "\n}\n")
+	singleBlock := res.RutSource[singleStart : singleStart+singleEnd+2]
+	if !strings.Contains(singleBlock, wildIngFwd) {
+		t.Fatalf("single-label exact host should fall back to Ingress wildcard:\n%s", singleBlock)
+	}
+	if strings.Contains(singleBlock, "matches(re") {
+		t.Fatalf("exact host fallback should not emit redundant wildcard regex:\n%s", singleBlock)
+	}
+
+	// Multi-label exact host (foo.bar.example.com) must NOT fall back to Ingress *.example.com.
+	multiStart := strings.Index(res.RutSource, `@host("foo.bar.example.com") route "/api" {`)
+	if multiStart < 0 {
+		t.Fatalf("missing foo.bar.example.com route block:\n%s", res.RutSource)
+	}
+	multiEnd := strings.Index(res.RutSource[multiStart:], "\n}\n")
+	multiBlock := res.RutSource[multiStart : multiStart+multiEnd+2]
+	if strings.Contains(multiBlock, wildIngFwd) {
+		t.Fatalf("multi-label exact host must not fall back to single-label Ingress wildcard:\n%s", multiBlock)
+	}
+	if !strings.Contains(multiBlock, globalFwd) {
+		t.Fatalf("multi-label exact host should still fall back to global /:\n%s", multiBlock)
+	}
+
+	// Verify the emitted single-label regex semantics.
+	re := regexp.MustCompile(pattern)
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"foo.example.com", true},
+		{"a.example.com", true},
+		{"FOO.Example.COM", true},
+		{"foo.example.com:8080", true},
+		{"foo.example.com.", true},
+		{"foo.example.com.:8080", true},
+		{"foo-1.example.com", true},
+		{strings.Repeat("a", 63) + ".example.com", true},
+		{strings.Repeat("a", 64) + ".example.com", false},
+		{"foo.bar.example.com", false},
+		{"FOO.BAR.EXAMPLE.COM:8080", false},
+		{".example.com", false},
+		{"example.com", false},
+		{"-foo.example.com", false},
+		{"foo-.example.com", false},
+		{"foo..example.com", false},
+		{"foo.example.com:", false},
+	} {
+		if got := re.MatchString(tc.host); got != tc.want {
+			t.Errorf("regex %q match %q = %v, want %v", pattern, tc.host, got, tc.want)
+		}
 	}
 }

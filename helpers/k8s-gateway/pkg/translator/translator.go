@@ -76,16 +76,17 @@ type ResolvedBackend struct {
 // ResolvedRoute is the unified sorted IR produced from both Gateway API HTTPRoutes
 // and legacy networking.k8s.io/v1 Ingress resources.
 type ResolvedRoute struct {
-	SourceKind      string                  `json:"sourceKind"` // "HTTPRoute" or "Ingress"
-	SourceNamespace string                  `json:"sourceNamespace"`
-	SourceName      string                  `json:"sourceName"`
-	Hostnames       []string                `json:"hostnames,omitempty"`
-	Method          string                  `json:"method,omitempty"`
-	PathType        string                  `json:"pathType"` // "Exact" or "PathPrefix"
-	PathValue       string                  `json:"pathValue"`
-	Headers         []model.HTTPHeaderMatch `json:"headers,omitempty"`
-	Filters         []model.HTTPRouteFilter `json:"filters,omitempty"`
-	Backends        []ResolvedBackend       `json:"backends,omitempty"`
+	SourceKind       string                  `json:"sourceKind"` // "HTTPRoute" or "Ingress"
+	SourceNamespace  string                  `json:"sourceNamespace"`
+	SourceName       string                  `json:"sourceName"`
+	IsDefaultBackend bool                    `json:"isDefaultBackend,omitempty"`
+	Hostnames        []string                `json:"hostnames,omitempty"`
+	Method           string                  `json:"method,omitempty"`
+	PathType         string                  `json:"pathType"` // "Exact" or "PathPrefix"
+	PathValue        string                  `json:"pathValue"`
+	Headers          []model.HTTPHeaderMatch `json:"headers,omitempty"`
+	Filters          []model.HTTPRouteFilter `json:"filters,omitempty"`
+	Backends         []ResolvedBackend       `json:"backends,omitempty"`
 }
 
 // BackendBinding binds a Kubernetes Service backend to a deterministic Rut upstream_id
@@ -612,12 +613,13 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				backendSet[key] = struct{}{}
 			}
 			routes = append(routes, ResolvedRoute{
-				SourceKind:      "Ingress",
-				SourceNamespace: ingNS,
-				SourceName:      ing.Metadata.Name,
-				PathType:        "PathPrefix",
-				PathValue:       "/",
-				Backends:        []ResolvedBackend{rb},
+				SourceKind:       "Ingress",
+				SourceNamespace:  ingNS,
+				SourceName:       ing.Metadata.Name,
+				IsDefaultBackend: true,
+				PathType:         "PathPrefix",
+				PathValue:        "/",
+				Backends:         []ResolvedBackend{rb},
 			})
 		}
 	}
@@ -990,6 +992,10 @@ func validateMethod(m string) (string, error) {
 }
 
 func routeLess(a, b ResolvedRoute) bool {
+	// 0. Explicit routes before Ingress defaultBackend fallbacks.
+	if a.IsDefaultBackend != b.IsDefaultBackend {
+		return !a.IsDefaultBackend
+	}
 	// 1. Exact before PathPrefix.
 	aExact := a.PathType == "Exact"
 	bExact := b.PathType == "Exact"
@@ -1013,15 +1019,15 @@ func routeLess(a, b ResolvedRoute) bool {
 			return !aWild
 		}
 	}
-	// 4. More header matches first.
-	if len(a.Headers) != len(b.Headers) {
-		return len(a.Headers) > len(b.Headers)
-	}
-	// 5. Method-specific before method-wildcard.
+	// 4. Method-specific before method-wildcard.
 	aHasMethod := a.Method != ""
 	bHasMethod := b.Method != ""
 	if aHasMethod != bHasMethod {
 		return aHasMethod
+	}
+	// 5. More header matches first.
+	if len(a.Headers) != len(b.Headers) {
+		return len(a.Headers) > len(b.Headers)
 	}
 	// 6. Stable deterministic lexicographic tie-breaks.
 	if a.PathValue != b.PathValue {
@@ -1051,6 +1057,9 @@ type scopedRoute struct {
 }
 
 func scopedRouteLess(a, b scopedRoute) bool {
+	if a.route.IsDefaultBackend != b.route.IsDefaultBackend {
+		return !a.route.IsDefaultBackend
+	}
 	if (a.route.PathType == "Exact") != (b.route.PathType == "Exact") {
 		return a.route.PathType == "Exact"
 	}
@@ -1067,14 +1076,74 @@ func scopedRouteLess(a, b scopedRoute) bool {
 		if aWild != bWild {
 			return !aWild
 		}
-	}
-	if len(a.route.Headers) != len(b.route.Headers) {
-		return len(a.route.Headers) > len(b.route.Headers)
+		if aWild && len(a.hostScope) != len(b.hostScope) {
+			return len(a.hostScope) > len(b.hostScope)
+		}
 	}
 	if (a.route.Method != "") != (b.route.Method != "") {
 		return a.route.Method != ""
 	}
+	if len(a.route.Headers) != len(b.route.Headers) {
+		return len(a.route.Headers) > len(b.route.Headers)
+	}
 	return routeLess(a.route, b.route)
+}
+
+// singleLabelMatchesWildcard reports whether an exact hostname matches a
+// single-label wildcard pattern such as "*.example.com".
+func singleLabelMatchesWildcard(host, wildcard string) bool {
+	if !strings.HasPrefix(wildcard, "*.") || strings.HasPrefix(host, "*.") {
+		return false
+	}
+	suffix := wildcard[1:] // ".example.com"
+	if len(host) <= len(suffix) || !strings.HasSuffix(host, suffix) {
+		return false
+	}
+	label := host[:len(host)-len(suffix)]
+	return label != "" && !strings.Contains(label, ".")
+}
+
+// hostScopeMatchesCandidate reports whether requests routed into groupScope
+// can also satisfy cand.hostScope.
+func hostScopeMatchesCandidate(cand scopedRoute, groupScope string) bool {
+	if cand.hostScope == groupScope || cand.hostScope == "" {
+		return true
+	}
+	if !strings.HasPrefix(cand.hostScope, "*.") {
+		return false
+	}
+	// Ingress wildcard hosts match exactly one DNS label.
+	if cand.route.SourceKind == "Ingress" {
+		return singleLabelMatchesWildcard(groupScope, cand.hostScope)
+	}
+	// Gateway API wildcard hosts match any non-empty label prefix before the suffix.
+	suffix := cand.hostScope[1:]
+	if strings.HasPrefix(groupScope, "*.") {
+		groupSuffix := groupScope[1:]
+		return len(groupSuffix) > len(suffix) && strings.HasSuffix(groupSuffix, suffix)
+	}
+	return len(groupScope) > len(suffix) && strings.HasSuffix(groupScope, suffix)
+}
+
+// singleLabelWildcardRegex builds a Vectorscan-compatible full-match regex
+// enforcing single-label DNS wildcard semantics for an Ingress host pattern.
+func singleLabelWildcardRegex(wildcard string) string {
+	suffix := strings.TrimSuffix(wildcard[1:], ".")
+	var b strings.Builder
+	b.WriteString("(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+	for i := 0; i < len(suffix); i++ {
+		ch := suffix[i]
+		if ch == '.' {
+			b.WriteString("[.]")
+		} else if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			b.WriteByte(ch)
+		} else {
+			b.WriteByte('\\')
+			b.WriteByte(ch)
+		}
+	}
+	b.WriteString("[.]?(:[0-9]+)?$")
+	return b.String()
 }
 
 // isStrictSegmentPrefix reports whether ancestor is a strict segment-boundary
@@ -1208,9 +1277,19 @@ const replacePathPrefixHelper = `func replacePathPrefix(_ path: str, _ pathOnly:
 }
 `
 
+const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
+    if query == "" {
+        path
+    } else {
+        path + "?" + query
+    }
+}
+`
+
 type rutEmitState struct {
 	needsRedirectAuthorityHelper bool
 	needsReplacePrefixHelper     bool
+	needsAppendQueryHelper       bool
 }
 
 // emitRutSource renders valid Rutlang (.rut) source matching docs/language-card.md.
@@ -1338,8 +1417,9 @@ func emitRutSource(
 			if cand.route.PathType != "PathPrefix" {
 				continue
 			}
-			// Host scope must match the group's hostScope or be global "".
-			if cand.hostScope != gk.hostScope && cand.hostScope != "" {
+			// Host scope must match the group's hostScope, a matching wildcard scope,
+			// or global "".
+			if !hostScopeMatchesCandidate(cand, gk.hostScope) {
 				continue
 			}
 			// Method-specific groups only admit matching or methodless fallbacks;
@@ -1371,7 +1451,7 @@ func emitRutSource(
 
 		unconditionalEmitted := false
 		for _, sr := range combined {
-			conds := buildRouteConditions(sr.route, gk.method)
+			conds := buildRouteConditions(sr, gk.hostScope, gk.method)
 			if len(conds) == 0 {
 				emitRouteAction(&routesBuf, "    ", sr.route, backendByID, &state)
 				unconditionalEmitted = true
@@ -1399,13 +1479,24 @@ func emitRutSource(
 		b.WriteString(replacePathPrefixHelper)
 		b.WriteString("\n")
 	}
+	if state.needsAppendQueryHelper {
+		b.WriteString(appendQueryHelper)
+		b.WriteString("\n")
+	}
 	b.WriteString(routesBuf.String())
 
 	return b.String()
 }
 
-func buildRouteConditions(r ResolvedRoute, groupMethod string) []string {
+func buildRouteConditions(sr scopedRoute, groupHostScope, groupMethod string) []string {
+	r := sr.route
 	var conds []string
+	// Enforce single-label DNS wildcard semantics for Ingress hosts when
+	// executing inside a wildcard @host scope (exact @host scopes are checked
+	// statically when selecting fallback candidates).
+	if r.SourceKind == "Ingress" && strings.HasPrefix(sr.hostScope, "*.") && strings.HasPrefix(groupHostScope, "*.") {
+		conds = append(conds, fmt.Sprintf("req.host.or(\"\").trim().matches(re%s)", strconv.Quote(singleLabelWildcardRegex(sr.hostScope))))
+	}
 	if groupMethod == "" && r.Method != "" {
 		conds = append(conds, fmt.Sprintf("req.method == %s", r.Method))
 	}
@@ -1545,7 +1636,8 @@ func emitRedirectAction(
 			if staticPath == "" {
 				staticPath = "/"
 			}
-			pathExpr = strconv.Quote(staticPath)
+			state.needsAppendQueryHelper = true
+			pathExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(staticPath))
 			isStaticPath = true
 		case "ReplacePrefixMatch":
 			plan := planPrefixReplacement(r.PathValue, rf.Path.ReplacePrefixMatch)
@@ -1578,7 +1670,7 @@ func emitRedirectAction(
 				hostPart = fmt.Sprintf("%s:%d", rf.Hostname, rf.Port)
 			}
 			if isStaticPath {
-				locExpr = strconv.Quote(scheme + "://" + hostPart + staticPath)
+				locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))
 			} else {
 				locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
 			}
@@ -1586,11 +1678,7 @@ func emitRedirectAction(
 			state.needsRedirectAuthorityHelper = true
 			fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
 			fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
-			if isStaticPath {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d%s", rf.Port, staticPath)))
-			} else {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
-			}
+			locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
 		} else {
 			fmt.Fprintf(b, "%sguard let redirectHost = req.host else { return 400 }\n", indent)
 			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
