@@ -96,8 +96,8 @@ TEST(peak_ewma, decay_weight_monotonic_and_accurate) {
     // Monotonically non-increasing across [0, 16 * tau].
     rut::i64 prev = rut::kPeakEwmaWeightScale;
     for (const auto step : ::safecpp::checked_index_range<1601>::constant<1601>()) {
-        const rut::i64 dt = step.value() * (kTau / 100);
-        const rut::i64 w = rut::peak_ewma_decay_weight(dt, kTau);
+        const auto dt = step.scaled_by<kTau / 100>();
+        const rut::i64 w = rut::peak_ewma_decay_weight(dt.value(), kTau);
         CHECK(w >= 0 && w <= rut::kPeakEwmaWeightScale);
         CHECK(w <= prev);
         prev = w;
@@ -141,15 +141,42 @@ TEST(peak_ewma, peak_jump_and_smooth_decay) {
     // Continued low RTT samples decay monotonically toward 5'000.
     rut::i64 prev_rtt = after_one_tau;
     for (const auto step : ::safecpp::checked_index_range<10>::constant<10>()) {
-        const rut::i64 now = 11'100'000 + (step.value() + 1) * 5'000'000;
+        const auto now = rut::range_constant<11'100'000>() +
+                         (step + rut::range_constant<1>()).scaled_by<5'000'000>();
         pool.on_request_start(0);
-        pool.on_request_complete(0, 5'000, now);
+        pool.on_request_complete(0, 5'000, now.value());
         const rut::i64 cur = pool.ewma_rtt_us(0);
         CHECK(cur <= prev_rtt);
         CHECK(cur >= 5'000);
         prev_rtt = cur;
     }
     CHECK(prev_rtt < 6'000);
+}
+
+// === High-throughput sub-resolution completion intervals preserve decay ===
+
+TEST(peak_ewma, high_throughput_sub_resolution_decay) {
+    rut::PeakEwmaConfig cfg{};
+    cfg.decay_window_us = 10'000'000;  // 10s
+    cfg.default_rtt_us = 10'000;
+
+    rut::PeakEwmaPool pool;
+    REQUIRE(pool.init(cfg, 1));
+
+    // Initial 100ms spike at t = 0.
+    pool.on_request_start(0);
+    pool.on_request_complete(0, 100'000, 0);
+    CHECK_EQ(pool.ewma_rtt_us(0), 100'000);
+
+    // 100,000 low-latency completions (5ms) spaced 100us apart (total 10s == 1 decay window).
+    // Expected: 100'000 * exp(-1) + 5'000 * (1 - exp(-1)) ~= 39'948us.
+    for (const auto step : ::safecpp::checked_index_range<100'000>::constant<100'000>()) {
+        const auto now = (step + rut::range_constant<1>()).scaled_by<100>();
+        pool.on_request_start(0);
+        pool.on_request_complete(0, 5'000, now.value());
+    }
+    const rut::i64 decayed = pool.ewma_rtt_us(0);
+    CHECK(decayed >= 35'000 && decayed <= 45'000);
 }
 
 // === Idle decay vs active inflight cost ===
@@ -241,9 +268,9 @@ TEST(peak_ewma, p2c_eligibility_and_weights) {
     // 1 eligible host -> always returns that host.
     const bool only_host_2[4] = {false, false, true, false};
     for (const auto step : ::safecpp::checked_index_range<32>::constant<32>()) {
-        const rut::u64 ra = step.to_u64() * 17u + 3u;
-        const rut::u64 rb = step.to_u64() * 31u + 7u;
-        CHECK_EQ(pool.select_p2c(0, ra, rb, only_host_2, nullptr), 2);
+        const auto ra = step.scaled_by<17>() + rut::range_constant<3>();
+        const auto rb = step.scaled_by<31>() + rut::range_constant<7>();
+        CHECK_EQ(pool.select_p2c(0, ra.to_u64(), rb.to_u64(), only_host_2, nullptr), 2);
     }
 
     // Eligible mask skips unhealthy/ejected hosts completely.
@@ -253,8 +280,9 @@ TEST(peak_ewma, p2c_eligibility_and_weights) {
     pool.on_request_complete(0, 5'000, 1'000);
     pool.on_request_complete(3, 20'000, 1'000);
     for (const auto step : ::safecpp::checked_index_range<32>::constant<32>()) {
+        const auto next_step = step + rut::range_constant<1>();
         const rut::i64 picked =
-            pool.select_p2c(1'000, step.to_u64(), step.to_u64() + 1u, mask_0_3, nullptr);
+            pool.select_p2c(1'000, step.to_u64(), next_step.to_u64(), mask_0_3, nullptr);
         CHECK_EQ(picked, 0);
     }
 
@@ -298,18 +326,17 @@ TEST(peak_ewma, p2c_prefers_fast_and_uncongested_backends) {
 
     rut::i64 picks[4] = {0, 0, 0, 0};
     rut::u64 rng = 0x123456789abcdef0ULL;
-    rut::i64 now = 1'000'000;
     for (const auto step : ::safecpp::checked_index_range<1000>::constant<1000>()) {
-        now += 1'000;
+        const auto now =
+            rut::range_constant<1'000'000>() + (step + rut::range_constant<1>()).scaled_by<1'000>();
         const rut::u64 ra = next_rng(rng);
         const rut::u64 rb = next_rng(rng);
-        const rut::i64 chosen = pool.select_p2c(now, ra, rb);
+        const rut::i64 chosen = pool.select_p2c(now.value(), ra, rb);
         ::safecpp::range_int<0, 4> slot;
         REQUIRE(slot.try_set(chosen));
         ++slot.at(picks);
         pool.on_request_start(chosen);
-        pool.on_request_complete(chosen, slot.at(base_rtts), now + slot.at(base_rtts));
-        (void)step;
+        pool.on_request_complete(chosen, slot.at(base_rtts), now.value() + slot.at(base_rtts));
     }
 
     // With P2C on 4 hosts, host 0 is in a random pair 50% of the time and always wins
@@ -350,7 +377,7 @@ TEST(peak_ewma, max_256_host_pool_scale) {
     // Mark every 8th host ineligible to verify mask handling at full scale.
     for (const auto h : ::safecpp::checked_index_range<rut::kMaxPeakEwmaHosts>::constant<
              rut::kMaxPeakEwmaHosts>()) {
-        h.at(eligible) = (h.value() % 8 != 0);
+        h.at(eligible) = (rut::bounded_remainder<8>(h.to_u64()).value() != 0);
         h.at(weights) = 1;
         pool.on_request_start(h.value());
         const rut::i64 rtt = (h.value() < 128) ? 1'000 : 40'000;

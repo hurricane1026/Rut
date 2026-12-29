@@ -9,36 +9,42 @@ namespace rut {
 namespace {
 
 constexpr i64 kDecayHorizonMultiple = 16;
-// Fixed-point constants scaled by kPeakEwmaWeightScale (65536):
-//   1 / ln(2) * 65536 = 94548.4648...
-//   ln(2)     * 65536 = 45426.0937...
-constexpr i64 kInvLn2Fixed = 94'548;
-constexpr i64 kLn2Fixed = 45'426;
+// Internal 30-bit fixed-point scale for exponential decay weights (2^30).
+// High precision ensures sub-millisecond completion intervals accumulate decay
+// accurately without quantization drift.
+constexpr i64 kInternalWeightScale = 1'073'741'824LL;
+constexpr i64 kInternalToPublicDivisor = kInternalWeightScale / kPeakEwmaWeightScale;
+// Sub-microsecond fixed-point scale for stored EWMA RTT (1/65536 us).
+constexpr i64 kRttSubScale = kPeakEwmaWeightScale;
+constexpr i64 kMinRttFp = kMinPeakEwmaRttUs * kRttSubScale;
+constexpr i64 kMaxRttFp = kMaxPeakEwmaRttUs * kRttSubScale;
 
-constexpr i64 kPow2Table[17] = {
-    1,
-    2,
-    4,
-    8,
-    16,
-    32,
-    64,
-    128,
-    256,
-    512,
-    1'024,
-    2'048,
-    4'096,
-    8'192,
-    16'384,
-    32'768,
-    65'536,
+// Fixed-point constants scaled by kInternalWeightScale (2^30):
+//   1 / ln(2) * 2^30 = 1549082004.96...
+//   ln(2)     * 2^30 = 744261117.95...
+constexpr i64 kInvLn2Fixed30 = 1'549'082'005LL;
+constexpr i64 kLn2Fixed30 = 744'261'118LL;
+
+constexpr i64 kPow2Table[24] = {
+    1,      2,       4,       8,       16,        32,        64,        128,
+    256,    512,     1'024,   2'048,   4'096,     8'192,     16'384,    32'768,
+    65'536, 131'072, 262'144, 524'288, 1'048'576, 2'097'152, 4'194'304, 8'388'608,
 };
 
 [[nodiscard]] constexpr i64 clamp_rtt_us(i64 rtt_us) {
     if (rtt_us < kMinPeakEwmaRttUs) return kMinPeakEwmaRttUs;
     if (rtt_us > kMaxPeakEwmaRttUs) return kMaxPeakEwmaRttUs;
     return rtt_us;
+}
+
+[[nodiscard]] constexpr i64 clamp_rtt_fp(i64 rtt_fp) {
+    if (rtt_fp < kMinRttFp) return kMinRttFp;
+    if (rtt_fp > kMaxRttFp) return kMaxRttFp;
+    return rtt_fp;
+}
+
+[[nodiscard]] constexpr i64 rtt_fp_to_us(i64 rtt_fp) {
+    return clamp_rtt_us((rtt_fp + kRttSubScale / 2) / kRttSubScale);
 }
 
 [[nodiscard]] constexpr i64 elapsed_us_clamped(i64 now_us, i64 last_update_us, i64 max_dt_us) {
@@ -48,37 +54,42 @@ constexpr i64 kPow2Table[17] = {
     return dt_us;
 }
 
-}  // namespace
-
-i64 peak_ewma_decay_weight(i64 dt_us, i64 decay_window_us) {
+[[nodiscard]] i64 decay_weight_fp30(i64 dt_us, i64 decay_window_us) {
     if (decay_window_us < kMinPeakEwmaDecayWindowUs || decay_window_us > kMaxPeakEwmaDecayWindowUs)
         return 0;
-    if (dt_us <= 0) return kPeakEwmaWeightScale;
+    if (dt_us <= 0) return kInternalWeightScale;
     const i64 horizon_us = decay_window_us * kDecayHorizonMultiple;
     if (dt_us >= horizon_us) return 0;
 
     // exp(-dt / tau) = 2^(-y), where y = (dt / tau) / ln(2).
-    // Since dt_us < 16 * 300'000'000 = 4.8e9, dt_us * kInvLn2Fixed < 4.54e14 << INT64_MAX.
-    const i64 y_fixed = (dt_us * kInvLn2Fixed) / decay_window_us;
-    const i64 whole = y_fixed / kPeakEwmaWeightScale;
-    range_int<0, 17> whole_idx;
+    const __int128_t y_fixed =
+        (static_cast<__int128_t>(dt_us) * static_cast<__int128_t>(kInvLn2Fixed30)) /
+        static_cast<__int128_t>(decay_window_us);
+    const i64 whole = static_cast<i64>(y_fixed / kInternalWeightScale);
+    range_int<0, 24> whole_idx;
     if (!whole_idx.try_set(whole)) return 0;
 
-    const i64 frac = y_fixed % kPeakEwmaWeightScale;
-    const i64 u_fp = (frac * kLn2Fixed) / kPeakEwmaWeightScale;
+    const __int128_t frac = y_fixed % kInternalWeightScale;
+    const __int128_t u_fp = (frac * kLn2Fixed30) / kInternalWeightScale;
 
     // [2/2] Pade approximation of exp(-u) on u in [0, ln(2)]:
     //   R(u) = (12 - 6u + u^2) / (12 + 6u + u^2)
     // Strictly decreasing on [0, ln(2)], R(0) = 1, R(ln(2)) ~= 0.500114 >= 0.5,
     // so dividing by 2^whole preserves monotonicity across integer boundaries.
-    constexpr i64 kScale = kPeakEwmaWeightScale;
-    constexpr i64 kTwelveScaleSq = 12 * kScale * kScale;
-    const i64 six_s_u = 6 * kScale * u_fp;
-    const i64 u_sq = u_fp * u_fp;
-    const i64 num = kTwelveScaleSq - six_s_u + u_sq;
-    const i64 den = kTwelveScaleSq + six_s_u + u_sq;
-    const i64 frac_weight = (num * kScale) / den;
+    constexpr __int128_t kScale = kInternalWeightScale;
+    constexpr __int128_t kTwelveScaleSq = 12 * kScale * kScale;
+    const __int128_t six_s_u = 6 * kScale * u_fp;
+    const __int128_t u_sq = u_fp * u_fp;
+    const __int128_t num = kTwelveScaleSq - six_s_u + u_sq;
+    const __int128_t den = kTwelveScaleSq + six_s_u + u_sq;
+    const i64 frac_weight = static_cast<i64>((num * kScale) / den);
     return frac_weight / whole_idx.at(kPow2Table);
+}
+
+}  // namespace
+
+i64 peak_ewma_decay_weight(i64 dt_us, i64 decay_window_us) {
+    return decay_weight_fp30(dt_us, decay_window_us) / kInternalToPublicDivisor;
 }
 
 bool PeakEwmaPool::init(const PeakEwmaConfig& cfg, i64 host_count) {
@@ -99,9 +110,10 @@ bool PeakEwmaPool::init(const PeakEwmaConfig& cfg, i64 host_count) {
 
     cfg_ = cfg;
     host_count_ = host_count;
+    const i64 default_fp = cfg.default_rtt_us * kRttSubScale;
     for (const auto slot : slots) {
         auto& state = slot.at(hosts_);
-        state.rtt_us = cfg.default_rtt_us;
+        state.rtt_fp = default_fp;
         state.last_update_us = 0;
         state.inflight = 0;
         state.observed = false;
@@ -112,15 +124,18 @@ bool PeakEwmaPool::init(const PeakEwmaConfig& cfg, i64 host_count) {
 
 i64 PeakEwmaPool::decayed_rtt_us(const HostState& state, i64 now_us) const {
     if (!state.observed) return cfg_.default_rtt_us;
-    if (state.inflight > 0) return state.rtt_us;
+    if (state.inflight > 0) return rtt_fp_to_us(state.rtt_fp);
 
     const i64 horizon_us = cfg_.decay_window_us * kDecayHorizonMultiple;
     const i64 dt_us = elapsed_us_clamped(now_us, state.last_update_us, horizon_us);
-    const i64 weight = peak_ewma_decay_weight(dt_us, cfg_.decay_window_us);
-    const i64 blended =
-        (weight * state.rtt_us + (kPeakEwmaWeightScale - weight) * kMinPeakEwmaRttUs) /
-        kPeakEwmaWeightScale;
-    return clamp_rtt_us(blended);
+    const i64 weight = decay_weight_fp30(dt_us, cfg_.decay_window_us);
+    const __int128_t blended =
+        (static_cast<__int128_t>(weight) * static_cast<__int128_t>(state.rtt_fp) +
+         static_cast<__int128_t>(kInternalWeightScale - weight) *
+             static_cast<__int128_t>(kMinRttFp) +
+         static_cast<__int128_t>(kInternalWeightScale / 2)) /
+        static_cast<__int128_t>(kInternalWeightScale);
+    return rtt_fp_to_us(clamp_rtt_fp(static_cast<i64>(blended)));
 }
 
 i64 PeakEwmaPool::select_p2c(
@@ -187,27 +202,39 @@ void PeakEwmaPool::on_request_complete(i64 host_idx, i64 rtt_us, i64 now_us) {
     auto& state = idx.at(hosts_);
     if (state.inflight > 0) --state.inflight;
 
-    const i64 sample_rtt = clamp_rtt_us(rtt_us);
+    const i64 sample_fp = clamp_rtt_us(rtt_us) * kRttSubScale;
     if (!state.observed) {
-        state.rtt_us = sample_rtt;
+        state.rtt_fp = sample_fp;
         state.last_update_us = now_us;
         state.observed = true;
         return;
     }
 
-    if (sample_rtt > state.rtt_us) {
+    if (sample_fp >= state.rtt_fp) {
         // Peak EWMA: immediately jump to capture latency spikes.
-        state.rtt_us = sample_rtt;
-    } else {
-        const i64 horizon_us = cfg_.decay_window_us * kDecayHorizonMultiple;
-        const i64 dt_us = elapsed_us_clamped(now_us, state.last_update_us, horizon_us);
-        const i64 weight = peak_ewma_decay_weight(dt_us, cfg_.decay_window_us);
-        const i64 blended = (weight * state.rtt_us + (kPeakEwmaWeightScale - weight) * sample_rtt) /
-                            kPeakEwmaWeightScale;
-        state.rtt_us = clamp_rtt_us(blended);
+        state.rtt_fp = sample_fp;
+        if (now_us > state.last_update_us) state.last_update_us = now_us;
+        return;
     }
 
-    if (now_us > state.last_update_us) state.last_update_us = now_us;
+    const i64 horizon_us = cfg_.decay_window_us * kDecayHorizonMultiple;
+    const i64 dt_us = elapsed_us_clamped(now_us, state.last_update_us, horizon_us);
+    const i64 weight = decay_weight_fp30(dt_us, cfg_.decay_window_us);
+    if (weight < kInternalWeightScale) {
+        const __int128_t blended =
+            (static_cast<__int128_t>(weight) * static_cast<__int128_t>(state.rtt_fp) +
+             static_cast<__int128_t>(kInternalWeightScale - weight) *
+                 static_cast<__int128_t>(sample_fp) +
+             static_cast<__int128_t>(kInternalWeightScale / 2)) /
+            static_cast<__int128_t>(kInternalWeightScale);
+        const i64 next_fp = clamp_rtt_fp(static_cast<i64>(blended));
+        // Only advance last_update_us when EWMA actually changes so sub-resolution
+        // completion intervals accumulate elapsed time instead of stalling decay.
+        if (next_fp < state.rtt_fp) {
+            state.rtt_fp = next_fp;
+            if (now_us > state.last_update_us) state.last_update_us = now_us;
+        }
+    }
 }
 
 void PeakEwmaPool::on_request_cancel(i64 host_idx) {
@@ -222,7 +249,7 @@ i64 PeakEwmaPool::ewma_rtt_us(i64 host_idx) const {
     if (!initialized_) return 0;
     range_int<0, kMaxPeakEwmaHosts> idx;
     if (!idx.try_set(host_idx) || idx.value() >= host_count_) return 0;
-    return idx.at(hosts_).rtt_us;
+    return rtt_fp_to_us(idx.at(hosts_).rtt_fp);
 }
 
 i64 PeakEwmaPool::inflight(i64 host_idx) const {

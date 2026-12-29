@@ -54,7 +54,7 @@ public:
 
 private:
     struct HostState {
-        i64 rtt_us = kDefaultPeakEwmaRttUs;
+        i64 rtt_fp = kDefaultPeakEwmaRttUs * kPeakEwmaWeightScale;
         i64 last_update_us = 0;
         i64 inflight = 0;
         bool observed = false;
