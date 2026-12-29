@@ -1094,6 +1094,125 @@ func isStrictSegmentPrefix(ancestor, child string) bool {
 	return len(child) > len(trimmed) && child[len(trimmed)] == '/'
 }
 
+// routeTrieKey normalizes a literal route path to the segment sequence used by
+// Rut's RouteTrie (dropping empty segments and trailing slashes).
+func routeTrieKey(p string) string {
+	parts := strings.Split(p, "/")
+	kept := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg != "" {
+			kept = append(kept, seg)
+		}
+	}
+	if len(kept) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(kept, "/")
+}
+
+type prefixReplacementMode int
+
+const (
+	prefixReplaceNoOp prefixReplacementMode = iota
+	prefixReplaceSingle
+	prefixReplaceSplitBoundary
+)
+
+type prefixReplacementPlan struct {
+	mode       prefixReplacementMode
+	matchTrim  string
+	matchSlash string
+	replace    string
+}
+
+// planPrefixReplacement maps Gateway API ReplacePrefixMatch semantics onto
+// raw byte-prefix stripping without introducing double slashes or dropping the
+// segment separator.
+func planPrefixReplacement(matchPrefix, replacePrefix string) prefixReplacementPlan {
+	if replacePrefix == "" {
+		replacePrefix = "/"
+	}
+	matchTrim := strings.TrimRight(matchPrefix, "/")
+	repTrim := strings.TrimRight(replacePrefix, "/")
+
+	if matchTrim == "" {
+		if repTrim == "" {
+			return prefixReplacementPlan{mode: prefixReplaceNoOp}
+		}
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSingle,
+			matchTrim:  "/",
+			matchSlash: "/",
+			replace:    repTrim + "/",
+		}
+	}
+
+	if repTrim == "" {
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSplitBoundary,
+			matchTrim:  matchTrim,
+			matchSlash: matchTrim + "/",
+			replace:    "/",
+		}
+	}
+
+	if strings.HasSuffix(replacePrefix, "/") {
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSplitBoundary,
+			matchTrim:  matchTrim,
+			matchSlash: matchTrim + "/",
+			replace:    repTrim + "/",
+		}
+	}
+
+	return prefixReplacementPlan{
+		mode:       prefixReplaceSingle,
+		matchTrim:  matchTrim,
+		matchSlash: matchTrim + "/",
+		replace:    repTrim,
+	}
+}
+
+const redirectAuthorityHostHelper = `func redirectAuthorityHost(_ rawHost: str) -> str {
+    let authority = rawHost.trim()
+    guard !authority.isEmpty else { nil }
+    if authority.hasPrefix("[") {
+        guard let closeIdx = authority.find("]") else { nil }
+        guard closeIdx > 1 else { nil }
+        let hostEnd = closeIdx + 1
+        guard !hostEnd.overflow else { nil }
+        guard let tail = authority.slice(hostEnd.value, authority.len) else { nil }
+        guard tail == "" || tail.matches(re"^:[0-9]*$") else { nil }
+        guard let host = authority.slice(0, hostEnd.value) else { nil }
+        host
+    } else {
+        if let colonIdx = authority.find(":") {
+            guard colonIdx > 0 else { nil }
+            guard let tail = authority.slice(colonIdx, authority.len) else { nil }
+            guard tail.matches(re"^:[0-9]*$") else { nil }
+            guard let host = authority.slice(0, colonIdx) else { nil }
+            host
+        } else {
+            authority
+        }
+    }
+}
+`
+
+const replacePathPrefixHelper = `func replacePathPrefix(_ path: str, _ pathOnly: str, _ matchTrim: str, _ matchSlash: str, _ replace: str) -> str {
+    if pathOnly == matchTrim {
+        replace + path.trimPrefix(matchTrim)
+    } else {
+        replace + path.trimPrefix(matchSlash)
+    }
+}
+`
+
+type rutEmitState struct {
+	needsRedirectAuthorityHelper bool
+	needsReplacePrefixHelper     bool
+}
+
 // emitRutSource renders valid Rutlang (.rut) source matching docs/language-card.md.
 func emitRutSource(
 	listenPort uint16,
@@ -1147,37 +1266,75 @@ func emitRutSource(
 		}
 	}
 
-	// Group direct rules by (hostScope, method, path) so top-level route declarations
-	// remain distinct.
+	// Detect RouteTrie nodes (hostScope, normalized path) that mix a methodless
+	// rule with at least one method-specific rule. RouteTrie::match_key prefers
+	// the method-specific slot before evaluating handler conditions, so such nodes
+	// must collapse into a single methodless handler to preserve Exact/header/
+	// path precedence across methods.
+	type routeNodeKey struct {
+		hostScope string
+		triePath  string
+	}
 	type routeGroupKey struct {
 		hostScope string
 		method    string
 		path      string
 	}
+	nodeHasAny := make(map[routeNodeKey]bool)
+	nodeHasSpecific := make(map[routeNodeKey]bool)
+	for _, sr := range expanded {
+		nk := routeNodeKey{hostScope: sr.hostScope, triePath: routeTrieKey(sr.route.PathValue)}
+		if sr.route.Method == "" {
+			nodeHasAny[nk] = true
+		} else {
+			nodeHasSpecific[nk] = true
+		}
+	}
+	collapseNode := make(map[routeNodeKey]bool)
+	for nk := range nodeHasAny {
+		if nodeHasSpecific[nk] {
+			collapseNode[nk] = true
+		}
+	}
+
 	var groupOrder []routeGroupKey
 	groups := make(map[routeGroupKey][]scopedRoute)
 	hasGlobalRootCatchAll := false
 
 	for _, sr := range expanded {
-		k := routeGroupKey{hostScope: sr.hostScope, method: sr.route.Method, path: sr.route.PathValue}
+		nk := routeNodeKey{hostScope: sr.hostScope, triePath: routeTrieKey(sr.route.PathValue)}
+		method := sr.route.Method
+		if collapseNode[nk] {
+			method = ""
+		}
+		k := routeGroupKey{hostScope: nk.hostScope, method: method, path: nk.triePath}
 		if _, exists := groups[k]; !exists {
 			groupOrder = append(groupOrder, k)
 		}
 		groups[k] = append(groups[k], sr)
-		if sr.hostScope == "" && sr.route.Method == "" && sr.route.PathValue == "/" {
+		if k.hostScope == "" && k.method == "" && k.path == "/" {
 			hasGlobalRootCatchAll = true
 		}
 	}
+
+	var routesBuf strings.Builder
+	var state rutEmitState
 
 	for _, gk := range groupOrder {
 		// Combine direct rules with all applicable less-specific ancestor prefix
 		// fallbacks so requests whose Exact/header/method guards fail still fall
 		// through to matching less-specific rules instead of returning 404.
+		nk := routeNodeKey{hostScope: gk.hostScope, triePath: gk.path}
 		direct := groups[gk]
 		combined := make([]scopedRoute, 0, len(direct))
 		combined = append(combined, direct...)
 
 		for _, cand := range expanded {
+			candTriePath := routeTrieKey(cand.route.PathValue)
+			candNode := routeNodeKey{hostScope: cand.hostScope, triePath: candTriePath}
+			if candNode == nk && (collapseNode[nk] || cand.route.Method == gk.method) {
+				continue
+			}
 			if cand.route.PathType != "PathPrefix" {
 				continue
 			}
@@ -1185,12 +1342,13 @@ func emitRutSource(
 			if cand.hostScope != gk.hostScope && cand.hostScope != "" {
 				continue
 			}
-			// Method must match the group's method or be methodless "".
-			if cand.route.Method != gk.method && cand.route.Method != "" {
+			// Method-specific groups only admit matching or methodless fallbacks;
+			// methodless (including collapsed) groups evaluate any method fallback.
+			if gk.method != "" && cand.route.Method != gk.method && cand.route.Method != "" {
 				continue
 			}
-			isAncestor := isStrictSegmentPrefix(cand.route.PathValue, gk.path)
-			isLessSpecificSamePath := cand.route.PathValue == gk.path &&
+			isAncestor := isStrictSegmentPrefix(candTriePath, gk.path)
+			isLessSpecificSamePath := candTriePath == gk.path &&
 				(cand.hostScope != gk.hostScope || cand.route.Method != gk.method)
 			if !isAncestor && !isLessSpecificSamePath {
 				continue
@@ -1203,41 +1361,54 @@ func emitRutSource(
 		})
 
 		if gk.hostScope != "" {
-			fmt.Fprintf(&b, "@host(%s) ", strconv.Quote(gk.hostScope))
+			fmt.Fprintf(&routesBuf, "@host(%s) ", strconv.Quote(gk.hostScope))
 		}
 		if gk.method != "" {
-			fmt.Fprintf(&b, "route %s %s {\n", gk.method, strconv.Quote(gk.path))
+			fmt.Fprintf(&routesBuf, "route %s %s {\n", gk.method, strconv.Quote(gk.path))
 		} else {
-			fmt.Fprintf(&b, "route %s {\n", strconv.Quote(gk.path))
+			fmt.Fprintf(&routesBuf, "route %s {\n", strconv.Quote(gk.path))
 		}
 
 		unconditionalEmitted := false
 		for _, sr := range combined {
-			conds := buildRouteConditions(sr.route)
+			conds := buildRouteConditions(sr.route, gk.method)
 			if len(conds) == 0 {
-				emitRouteAction(&b, "    ", sr.route, backendByID)
+				emitRouteAction(&routesBuf, "    ", sr.route, backendByID, &state)
 				unconditionalEmitted = true
 				break
 			}
-			fmt.Fprintf(&b, "    if %s {\n", strings.Join(conds, " && "))
-			emitRouteAction(&b, "        ", sr.route, backendByID)
-			b.WriteString("    }\n")
+			fmt.Fprintf(&routesBuf, "    if %s {\n", strings.Join(conds, " && "))
+			emitRouteAction(&routesBuf, "        ", sr.route, backendByID, &state)
+			routesBuf.WriteString("    }\n")
 		}
 		if !unconditionalEmitted {
-			b.WriteString("    return 404\n")
+			routesBuf.WriteString("    return 404\n")
 		}
-		b.WriteString("}\n")
+		routesBuf.WriteString("}\n")
 	}
 
 	if !hasGlobalRootCatchAll {
-		b.WriteString("route \"/\" { return 404 }\n")
+		routesBuf.WriteString("route \"/\" { return 404 }\n")
 	}
+
+	if state.needsRedirectAuthorityHelper {
+		b.WriteString(redirectAuthorityHostHelper)
+		b.WriteString("\n")
+	}
+	if state.needsReplacePrefixHelper {
+		b.WriteString(replacePathPrefixHelper)
+		b.WriteString("\n")
+	}
+	b.WriteString(routesBuf.String())
 
 	return b.String()
 }
 
-func buildRouteConditions(r ResolvedRoute) []string {
+func buildRouteConditions(r ResolvedRoute, groupMethod string) []string {
 	var conds []string
+	if groupMethod == "" && r.Method != "" {
+		conds = append(conds, fmt.Sprintf("req.method == %s", r.Method))
+	}
 	if r.PathType == "Exact" {
 		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.PathValue)))
 	}
@@ -1256,6 +1427,7 @@ func emitRouteAction(
 	indent string,
 	r ResolvedRoute,
 	backendByID map[uint32]BackendBinding,
+	state *rutEmitState,
 ) {
 	var redirectFilter *model.HTTPRequestRedirect
 	var rewriteFilter *model.HTTPURLRewrite
@@ -1286,7 +1458,7 @@ func emitRouteAction(
 	}
 
 	if redirectFilter != nil {
-		emitRedirectAction(b, indent, r, redirectFilter)
+		emitRedirectAction(b, indent, r, redirectFilter, state)
 		return
 	}
 
@@ -1309,18 +1481,40 @@ func emitRouteAction(
 	}
 
 	if rewriteFilter != nil && rewriteFilter.Path != nil && rewriteFilter.Path.Type == "ReplacePrefixMatch" {
-		replacePrefix := rewriteFilter.Path.ReplacePrefixMatch
-		if replacePrefix == "" {
-			replacePrefix = "/"
+		plan := planPrefixReplacement(r.PathValue, rewriteFilter.Path.ReplacePrefixMatch)
+		switch plan.mode {
+		case prefixReplaceNoOp:
+			fmt.Fprintf(b, "%sreturn forward(%s, load_balance: .roundRobin)\n", indent, be.UpstreamName)
+		case prefixReplaceSingle:
+			fmt.Fprintf(
+				b,
+				"%sreturn forward(%s, load_balance: .roundRobin, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent,
+				be.UpstreamName,
+				strconv.Quote(plan.matchTrim),
+				strconv.Quote(plan.replace),
+			)
+		case prefixReplaceSplitBoundary:
+			fmt.Fprintf(b, "%sif req.pathOnly == %s {\n", indent, strconv.Quote(plan.matchTrim))
+			fmt.Fprintf(
+				b,
+				"%s    return forward(%s, load_balance: .roundRobin, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent,
+				be.UpstreamName,
+				strconv.Quote(plan.matchTrim),
+				strconv.Quote(plan.replace),
+			)
+			fmt.Fprintf(b, "%s} else {\n", indent)
+			fmt.Fprintf(
+				b,
+				"%s    return forward(%s, load_balance: .roundRobin, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent,
+				be.UpstreamName,
+				strconv.Quote(plan.matchSlash),
+				strconv.Quote(plan.replace),
+			)
+			fmt.Fprintf(b, "%s}\n", indent)
 		}
-		fmt.Fprintf(
-			b,
-			"%sreturn forward(%s, load_balance: .roundRobin, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
-			indent,
-			be.UpstreamName,
-			strconv.Quote(r.PathValue),
-			strconv.Quote(replacePrefix),
-		)
 		return
 	}
 
@@ -1332,6 +1526,7 @@ func emitRedirectAction(
 	indent string,
 	r ResolvedRoute,
 	rf *model.HTTPRequestRedirect,
+	state *rutEmitState,
 ) {
 	status := rf.StatusCode
 	if status == 0 {
@@ -1353,11 +1548,21 @@ func emitRedirectAction(
 			pathExpr = strconv.Quote(staticPath)
 			isStaticPath = true
 		case "ReplacePrefixMatch":
-			rep := rf.Path.ReplacePrefixMatch
-			if rep == "" {
-				rep = "/"
+			plan := planPrefixReplacement(r.PathValue, rf.Path.ReplacePrefixMatch)
+			switch plan.mode {
+			case prefixReplaceNoOp:
+				pathExpr = "req.path"
+			case prefixReplaceSingle:
+				pathExpr = fmt.Sprintf("%s + req.path.trimPrefix(%s)", strconv.Quote(plan.replace), strconv.Quote(plan.matchTrim))
+			case prefixReplaceSplitBoundary:
+				state.needsReplacePrefixHelper = true
+				pathExpr = fmt.Sprintf(
+					"replacePathPrefix(req.path, req.pathOnly, %s, %s, %s)",
+					strconv.Quote(plan.matchTrim),
+					strconv.Quote(plan.matchSlash),
+					strconv.Quote(plan.replace),
+				)
 			}
-			pathExpr = fmt.Sprintf("%s + req.path.trimPrefix(%s)", strconv.Quote(rep), strconv.Quote(r.PathValue))
 		}
 	}
 
@@ -1377,17 +1582,18 @@ func emitRedirectAction(
 			} else {
 				locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
 			}
+		} else if rf.Port != 0 {
+			state.needsRedirectAuthorityHelper = true
+			fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
+			fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
+			if isStaticPath {
+				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d%s", rf.Port, staticPath)))
+			} else {
+				locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
+			}
 		} else {
 			fmt.Fprintf(b, "%sguard let redirectHost = req.host else { return 400 }\n", indent)
-			if rf.Port != 0 {
-				if isStaticPath {
-					locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d%s", rf.Port, staticPath)))
-				} else {
-					locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
-				}
-			} else {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
-			}
+			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
 		}
 	} else {
 		locExpr = pathExpr

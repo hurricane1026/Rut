@@ -1108,3 +1108,546 @@ func TestIngressNamedDefaultBackendPortResolutionAndRejection(t *testing.T) {
 		t.Fatal("expected error for unresolvable named defaultBackend port, got nil")
 	}
 }
+
+func TestMethodlessExactBeatsMethodSpecificPrefixAtSamePath(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "exact-svc", 8080, "10.6.0.1"),
+			makeEndpointSlice("default", "get-prefix-svc", 8080, "10.6.0.2"),
+			makeEndpointSlice("default", "post-root-svc", 8080, "10.6.0.3"),
+			makeEndpointSlice("default", "root-svc", 8080, "10.6.0.4"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "method-precedence", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path:   &model.HTTPPathMatch{Type: "PathPrefix", Value: "/api"},
+								Method: "GET",
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "get-prefix-svc", Port: 8080}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"},
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "exact-svc", Port: 8080}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path:   &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"},
+								Method: "POST",
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "post-root-svc", Port: 8080}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"},
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "root-svc", Port: 8080}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	// Must not emit a separate method-specific route handler that RouteTrie
+	// would prefer before evaluating the methodless Exact "/api" match.
+	if strings.Contains(res.RutSource, `route GET "/api"`) {
+		t.Fatalf("must collapse method-specific and methodless rules at /api into one handler:\n%s", res.RutSource)
+	}
+	if strings.Contains(res.RutSource, `route POST "/"`) {
+		t.Fatalf("must collapse method-specific and methodless rules at / into one handler:\n%s", res.RutSource)
+	}
+
+	apiStart := strings.Index(res.RutSource, `route "/api" {`)
+	rootStart := strings.Index(res.RutSource, `route "/" {`)
+	if apiStart < 0 || rootStart < 0 {
+		t.Fatalf("missing expected collapsed route blocks:\n%s", res.RutSource)
+	}
+	var apiBlock string
+	if apiStart < rootStart {
+		apiBlock = res.RutSource[apiStart:rootStart]
+	} else {
+		apiBlock = res.RutSource[apiStart:]
+	}
+
+	exactID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "exact-svc", Port: 8080}]
+	getPrefixID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "get-prefix-svc", Port: 8080}]
+	postRootID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "post-root-svc", Port: 8080}]
+	rootID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "root-svc", Port: 8080}]
+
+	exactClause := `if req.pathOnly == "/api" {`
+	getClause := `if req.method == GET {`
+	postClause := `if req.method == POST {`
+	exactIdx := strings.Index(apiBlock, exactClause)
+	getIdx := strings.Index(apiBlock, getClause)
+	postIdx := strings.Index(apiBlock, postClause)
+	exactFwd := "return forward(svc_" + itoaUint32(exactID) + ", load_balance: .roundRobin)"
+	getFwd := "return forward(svc_" + itoaUint32(getPrefixID) + ", load_balance: .roundRobin)"
+	postFwd := "return forward(svc_" + itoaUint32(postRootID) + ", load_balance: .roundRobin)"
+	rootFwd := "return forward(svc_" + itoaUint32(rootID) + ", load_balance: .roundRobin)"
+
+	if exactIdx < 0 || getIdx < 0 || postIdx < 0 {
+		t.Fatalf("collapsed /api block missing expected conditions:\n%s", apiBlock)
+	}
+	if !(exactIdx < getIdx && getIdx < postIdx) {
+		t.Fatalf("expected Exact before GET prefix before POST root fallback:\n%s", apiBlock)
+	}
+	for _, want := range []string{exactFwd, getFwd, postFwd, rootFwd} {
+		if !strings.Contains(apiBlock, want) {
+			t.Fatalf("collapsed /api block missing %q:\n%s", want, apiBlock)
+		}
+	}
+	if strings.Count(apiBlock, getFwd) != 1 {
+		t.Fatalf("GET prefix rule must not be duplicated in collapsed /api block:\n%s", apiBlock)
+	}
+}
+
+func TestMethodlessExactTrailingSlashCollapsesWithPrefix(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "exact-svc", 8080, "10.6.1.1"),
+			makeEndpointSlice("default", "get-prefix-svc", 8080, "10.6.1.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "trailing-slash-collapse", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path:   &model.HTTPPathMatch{Type: "PathPrefix", Value: "/api"},
+								Method: "GET",
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "get-prefix-svc", Port: 8080}},
+						},
+						{
+							Matches: []model.HTTPRouteMatch{{
+								Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api/"},
+							}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "exact-svc", Port: 8080}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if strings.Contains(res.RutSource, `route GET "/api"`) {
+		t.Fatalf("expected trailing-slash Exact /api/ and GET PathPrefix /api to collapse:\n%s", res.RutSource)
+	}
+	exactIdx := strings.Index(res.RutSource, `if req.pathOnly == "/api/" {`)
+	getIdx := strings.Index(res.RutSource, `if req.method == GET {`)
+	if exactIdx < 0 || getIdx < 0 || exactIdx > getIdx {
+		t.Fatalf("expected Exact /api/ condition before GET prefix condition:\n%s", res.RutSource)
+	}
+}
+
+func TestRequestRedirectPortOnlyReplacesExistingAuthorityPort(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "port-redirect", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/app"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme:     "https",
+								Port:       8443,
+								StatusCode: 302,
+							},
+						}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "port-redirect-static", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/home"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme: "https",
+								Port:   8443,
+								Path: &model.HTTPPathModifier{
+									Type:            "ReplaceFullPath",
+									ReplaceFullPath: "/v2/home",
+								},
+							},
+						}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "scheme-only-redirect", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/plain"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme: "https",
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	for _, want := range []string{
+		`func redirectAuthorityHost(_ rawHost: str) -> str {`,
+		`authority.hasPrefix("[")`,
+		`authority.find("]")`,
+		`let hostEnd = closeIdx + 1`,
+		`guard !hostEnd.overflow else { nil }`,
+		`guard tail == "" || tail.matches(re"^:[0-9]*$") else { nil }`,
+		`authority.find(":")`,
+		`guard let rawRedirectHost = req.host else { return 400 }`,
+		`guard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }`,
+		`resp.set("Location", "https://" + redirectHost + ":8443" + req.path)`,
+		`resp.set("Location", "https://" + redirectHost + ":8443/v2/home")`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
+		}
+	}
+
+	// Ensure the scheme-only redirect still preserves req.host verbatim without stripping its port.
+	plainIdx := strings.Index(res.RutSource, `route "/plain" {`)
+	if plainIdx < 0 {
+		t.Fatalf("missing /plain route:\n%s", res.RutSource)
+	}
+	plainRelEnd := strings.Index(res.RutSource[plainIdx:], "\n}\n")
+	if plainRelEnd < 0 {
+		t.Fatalf("unterminated /plain route:\n%s", res.RutSource[plainIdx:])
+	}
+	plainBlock := res.RutSource[plainIdx : plainIdx+plainRelEnd+2]
+	if strings.Contains(plainBlock, "redirectAuthorityHost") {
+		t.Fatalf("scheme-only redirect without port must not strip incoming Host port:\n%s", plainBlock)
+	}
+
+	// Validate the exact authority-parsing semantics represented by redirectAuthorityHost.
+	cases := []struct {
+		rawHost string
+		want    string
+		ok      bool
+	}{
+		{rawHost: "example.com:8080", want: "example.com", ok: true},
+		{rawHost: "example.com", want: "example.com", ok: true},
+		{rawHost: "example.com:", want: "example.com", ok: true},
+		{rawHost: "[::1]:8080", want: "[::1]", ok: true},
+		{rawHost: "[::1]", want: "[::1]", ok: true},
+		{rawHost: "[2001:db8::1]:443", want: "[2001:db8::1]", ok: true},
+		{rawHost: "[::1]:", want: "[::1]", ok: true},
+		{rawHost: "", ok: false},
+		{rawHost: "   ", ok: false},
+		{rawHost: ":8080", ok: false},
+		{rawHost: "[]", ok: false},
+		{rawHost: "[::1", ok: false},
+		{rawHost: "[::1]extra", ok: false},
+		{rawHost: "example.com:80:90", ok: false},
+		{rawHost: "example.com:abc", ok: false},
+		{rawHost: "[::1]:abc", ok: false},
+	}
+	for _, tc := range cases {
+		got, ok := evalRedirectAuthorityHostModel(tc.rawHost)
+		if ok != tc.ok || got != tc.want {
+			t.Errorf("evalRedirectAuthorityHostModel(%q) = (%q, %v), want (%q, %v)", tc.rawHost, got, ok, tc.want, tc.ok)
+		}
+		if ok {
+			gotLoc := "https://" + got + ":8443/app/items?a=1"
+			if tc.rawHost == "example.com:8080" && gotLoc != "https://example.com:8443/app/items?a=1" {
+				t.Errorf("unexpected Location for %q: %q", tc.rawHost, gotLoc)
+			}
+			if tc.rawHost == "[::1]:8080" && gotLoc != "https://[::1]:8443/app/items?a=1" {
+				t.Errorf("unexpected Location for %q: %q", tc.rawHost, gotLoc)
+			}
+		}
+	}
+}
+
+func TestURLRewriteReplacePrefixMatchSegmentBoundaries(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc", 8080, "10.7.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "strip-to-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/strip"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "URLRewrite",
+							URLRewrite: &model.HTTPURLRewrite{
+								Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/"},
+							},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "trailing-slash-to-v2", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/trim/"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "URLRewrite",
+							URLRewrite: &model.HTTPURLRewrite{
+								Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/v2"},
+							},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "root-to-v2", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "URLRewrite",
+							URLRewrite: &model.HTTPURLRewrite{
+								Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/v2"},
+							},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	for _, want := range []string{
+		`if req.pathOnly == "/strip" {`,
+		`target_transform: { strip_prefix: "/strip", replace_prefix: "/", mode: .rawPrefix }`,
+		`target_transform: { strip_prefix: "/strip/", replace_prefix: "/", mode: .rawPrefix }`,
+		`target_transform: { strip_prefix: "/trim", replace_prefix: "/v2", mode: .rawPrefix }`,
+		`target_transform: { strip_prefix: "/", replace_prefix: "/v2/", mode: .rawPrefix }`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
+		}
+	}
+
+	// Verify Gateway API segment-boundary replacement outcomes across all plans.
+	cases := []struct {
+		match   string
+		replace string
+		target  string
+		want    string
+	}{
+		{match: "/strip", replace: "/", target: "/strip", want: "/"},
+		{match: "/strip", replace: "/", target: "/strip?a=1", want: "/?a=1"},
+		{match: "/strip", replace: "/", target: "/strip/", want: "/"},
+		{match: "/strip", replace: "/", target: "/strip/users", want: "/users"},
+		{match: "/strip", replace: "/", target: "/strip/users?a=1", want: "/users?a=1"},
+		{match: "/strip/", replace: "/v2", target: "/strip/users", want: "/v2/users"},
+		{match: "/strip/", replace: "/v2", target: "/strip/", want: "/v2/"},
+		{match: "/strip/", replace: "/v2", target: "/strip", want: "/v2"},
+		{match: "/strip", replace: "/v2/", target: "/strip", want: "/v2/"},
+		{match: "/strip", replace: "/v2/", target: "/strip/", want: "/v2/"},
+		{match: "/strip", replace: "/v2/", target: "/strip/users", want: "/v2/users"},
+		{match: "/", replace: "/v2", target: "/", want: "/v2/"},
+		{match: "/", replace: "/v2", target: "/users", want: "/v2/users"},
+		{match: "/", replace: "/", target: "/users", want: "/users"},
+	}
+	for _, tc := range cases {
+		got := applyPrefixPlanModel(tc.match, tc.replace, tc.target)
+		if got != tc.want {
+			t.Errorf("applyPrefixPlanModel(%q, %q, %q) = %q, want %q", tc.match, tc.replace, tc.target, got, tc.want)
+		}
+	}
+
+	// Root "/" -> "/" rewrite must emit a plain forward without target_transform.
+	noopSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.7.0.2")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "noop-rewrite", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{
+					Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+					Filters: []model.HTTPRouteFilter{{
+						Type: "URLRewrite",
+						URLRewrite: &model.HTTPURLRewrite{
+							Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/"},
+						},
+					}},
+					BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+				}},
+			},
+		}},
+	}
+	noopRes, err := Translate(noopSnap)
+	if err != nil {
+		t.Fatalf("Translate(noop) failed: %v", err)
+	}
+	if strings.Contains(noopRes.RutSource, "target_transform") {
+		t.Fatalf("root '/' -> '/' rewrite should emit no-op forward:\n%s", noopRes.RutSource)
+	}
+}
+
+func TestRequestRedirectReplacePrefixMatchSegmentBoundaries(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "redir-strip", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/strip"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme: "https",
+								Port:   8443,
+								Path: &model.HTTPPathModifier{
+									Type:               "ReplacePrefixMatch",
+									ReplacePrefixMatch: "/",
+								},
+							},
+						}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "redir-trim", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/trim/"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme: "https",
+								Path: &model.HTTPPathModifier{
+									Type:               "ReplacePrefixMatch",
+									ReplacePrefixMatch: "/v2",
+								},
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	for _, want := range []string{
+		`func redirectAuthorityHost(_ rawHost: str) -> str {`,
+		`func replacePathPrefix(_ path: str, _ pathOnly: str, _ matchTrim: str, _ matchSlash: str, _ replace: str) -> str {`,
+		`resp.set("Location", "https://" + redirectHost + ":8443" + replacePathPrefix(req.path, req.pathOnly, "/strip", "/strip/", "/"))`,
+		`resp.set("Location", "https://" + redirectHost + "/v2" + req.path.trimPrefix("/trim"))`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
+		}
+	}
+}
+
+func itoaUint32(v uint32) string {
+	if v == 0 {
+		return "0"
+	}
+	var buf [10]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(buf[i:])
+}
+
+// evalRedirectAuthorityHostModel mirrors the emitted Rutlang redirectAuthorityHost helper.
+func evalRedirectAuthorityHostModel(rawHost string) (string, bool) {
+	authority := strings.Trim(rawHost, " \t\n\v\f\r")
+	if authority == "" {
+		return "", false
+	}
+	isPortTail := func(s string) bool {
+		if len(s) == 0 || s[0] != ':' {
+			return false
+		}
+		for i := 1; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	if strings.HasPrefix(authority, "[") {
+		closeIdx := strings.IndexByte(authority, ']')
+		if closeIdx <= 1 {
+			return "", false
+		}
+		hostEnd := closeIdx + 1
+		tail := authority[hostEnd:]
+		if tail != "" && !isPortTail(tail) {
+			return "", false
+		}
+		return authority[:hostEnd], true
+	}
+	if colonIdx := strings.IndexByte(authority, ':'); colonIdx >= 0 {
+		if colonIdx == 0 {
+			return "", false
+		}
+		if !isPortTail(authority[colonIdx:]) {
+			return "", false
+		}
+		return authority[:colonIdx], true
+	}
+	return authority, true
+}
+
+// applyPrefixPlanModel mirrors the emitted Rutlang rawPrefix rewrite execution.
+func applyPrefixPlanModel(matchPrefix, replacePrefix, target string) string {
+	pathOnly := target
+	if q := strings.IndexByte(target, '?'); q >= 0 {
+		pathOnly = target[:q]
+	}
+	plan := planPrefixReplacement(matchPrefix, replacePrefix)
+	switch plan.mode {
+	case prefixReplaceNoOp:
+		return target
+	case prefixReplaceSingle:
+		return plan.replace + strings.TrimPrefix(target, plan.matchTrim)
+	case prefixReplaceSplitBoundary:
+		if pathOnly == plan.matchTrim {
+			return plan.replace + strings.TrimPrefix(target, plan.matchTrim)
+		}
+		return plan.replace + strings.TrimPrefix(target, plan.matchSlash)
+	default:
+		return target
+	}
+}
