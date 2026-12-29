@@ -3,6 +3,7 @@
 #include "rut/runtime/spiffe.h"
 #include "test.h"
 
+#include <fcntl.h>
 #include <openssl/asn1.h>
 #include <openssl/ec.h>
 #include <openssl/err.h>
@@ -114,6 +115,11 @@ namespace {
     return cert;
 }
 
+[[nodiscard]] bool set_nonblocking(int fd) {
+    const int kFlags = fcntl(fd, F_GETFL, 0);
+    return kFlags >= 0 && fcntl(fd, F_SETFL, kFlags | O_NONBLOCK) == 0;
+}
+
 [[nodiscard]] bool drive_handshake(SSL* server_ssl, SSL* client_ssl) {
     constexpr i64 kMaxSteps = 256;
     const auto steps = checked_index_range<kMaxSteps>::constant<kMaxSteps>();
@@ -190,7 +196,8 @@ struct MtlsFixture {
                         SSL_CTX_use_PrivateKey(server_ctx, server_key) == 1 &&
                         X509_STORE_add_cert(SSL_CTX_get_cert_store(server_ctx), ca_cert) == 1 &&
                         X509_STORE_add_cert(SSL_CTX_get_cert_store(client_ctx), ca_cert) == 1 &&
-                        socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0;
+                        socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0 && set_nonblocking(fds[0]) &&
+                        set_nonblocking(fds[1]);
 
         if (setup_ok) {
             SSL_CTX_set_verify(server_ctx, server_verify_mode, nullptr);
