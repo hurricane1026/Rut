@@ -68,8 +68,8 @@ TEST(outlier_detection, policy_validation_fail_closed) {
     CHECK_FALSE(pool.record_success(0, 1000));
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1000));
     CHECK_FALSE(pool.is_ejected(0, 1000));
-    CHECK_EQ(pool.ejected_count(1000), i64{0});
-    CHECK_EQ(pool.healthy_count(1000), i64{0});
+    CHECK_EQ(pool.ejected_count(1000), 0);
+    CHECK_EQ(pool.healthy_count(1000), 0);
     CHECK(pool.host_state(0) == nullptr);
 }
 
@@ -83,8 +83,8 @@ TEST(outlier_detection, consecutive_5xx_backoff_unejection_and_recovery) {
 
     OutlierPool pool{};
     REQUIRE(pool.init(policy, 4));
-    CHECK_EQ(pool.host_count(), i64{4});
-    CHECK_EQ(pool.healthy_count(1000), i64{4});
+    CHECK_EQ(pool.host_count(), 4);
+    CHECK_EQ(pool.healthy_count(1000), 4);
 
     // Two 5xx errors do not eject; a success resets the streak.
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1000));
@@ -92,7 +92,7 @@ TEST(outlier_detection, consecutive_5xx_backoff_unejection_and_recovery) {
     REQUIRE(pool.record_success(0, 1020));
     const OutlierHostState* st = pool.host_state(0);
     REQUIRE(st != nullptr);
-    CHECK_EQ(st->consecutive_5xx_count, i64{0});
+    CHECK_EQ(st->consecutive_5xx_count, 0);
     CHECK_FALSE(pool.is_ejected(0, 1020));
 
     // Three consecutive 5xx errors trigger 1st ejection: duration = base * 1 = 10000ms.
@@ -102,24 +102,24 @@ TEST(outlier_detection, consecutive_5xx_backoff_unejection_and_recovery) {
     CHECK(pool.is_ejected(0, 2020));
     CHECK(pool.is_ejected(0, 12019));
     CHECK_FALSE(pool.is_ejected(0, 12020));
-    CHECK_EQ(pool.ejected_count(12019), i64{1});
-    CHECK_EQ(pool.healthy_count(12019), i64{3});
-    CHECK_EQ(pool.ejected_count(12020), i64{0});
-    CHECK_EQ(pool.healthy_count(12020), i64{4});
-    CHECK_EQ(st->ejection_multiplier, i64{1});
-    CHECK_EQ(st->ejected_until_ms, i64{12020});
+    CHECK_EQ(pool.ejected_count(12019), 1);
+    CHECK_EQ(pool.healthy_count(12019), 3);
+    CHECK_EQ(pool.ejected_count(12020), 0);
+    CHECK_EQ(pool.healthy_count(12020), 4);
+    CHECK_EQ(st->ejection_multiplier, 1);
+    CHECK_EQ(st->ejected_until_ms, 12020);
 
     // Sweep transitions expired host cleanly without resetting multiplier.
-    CHECK_EQ(pool.sweep_expired(12020), i64{1});
+    CHECK_EQ(pool.sweep_expired(12020), 1);
     CHECK_FALSE(st->ejected);
-    CHECK_EQ(st->ejection_multiplier, i64{1});
+    CHECK_EQ(st->ejection_multiplier, 1);
 
     // Immediate re-failure triggers 2nd ejection: duration = base * 2 = 20000ms.
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 13000));
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 13010));
     CHECK(pool.record_error(0, OutlierErrorKind::Http5xx, 13020));
-    CHECK_EQ(st->ejection_multiplier, i64{2});
-    CHECK_EQ(st->ejected_until_ms, i64{33020});
+    CHECK_EQ(st->ejection_multiplier, 2);
+    CHECK_EQ(st->ejected_until_ms, 33020);
     CHECK(pool.is_ejected(0, 33019));
     CHECK_FALSE(pool.is_ejected(0, 33020));
 
@@ -127,20 +127,20 @@ TEST(outlier_detection, consecutive_5xx_backoff_unejection_and_recovery) {
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 34000));
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 34010));
     CHECK(pool.record_error(0, OutlierErrorKind::Http5xx, 34020));
-    CHECK_EQ(st->ejection_multiplier, i64{3});
-    CHECK_EQ(st->ejected_until_ms, i64{59020});
+    CHECK_EQ(st->ejection_multiplier, 3);
+    CHECK_EQ(st->ejected_until_ms, 59020);
 
     // Healthy recovery after unejection decays multiplier back to 0.
     REQUIRE(pool.record_success(0, 60000));
     CHECK_FALSE(st->ejected);
-    CHECK_EQ(st->ejection_multiplier, i64{2});
+    CHECK_EQ(st->ejection_multiplier, 2);
     REQUIRE(pool.record_success(0, 60010));
-    CHECK_EQ(st->ejection_multiplier, i64{1});
+    CHECK_EQ(st->ejection_multiplier, 1);
     REQUIRE(pool.record_success(0, 60020));
-    CHECK_EQ(st->ejection_multiplier, i64{0});
+    CHECK_EQ(st->ejection_multiplier, 0);
     // Additional successes never underflow multiplier.
     REQUIRE(pool.record_success(0, 60030));
-    CHECK_EQ(st->ejection_multiplier, i64{0});
+    CHECK_EQ(st->ejection_multiplier, 0);
 }
 
 TEST(outlier_detection, gateway_failure_and_split_origin_errors) {
@@ -193,8 +193,8 @@ TEST(outlier_detection, gateway_failure_and_split_origin_errors) {
     CHECK_FALSE(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1020));
     const OutlierHostState* local_st = pool.host_state(1);
     REQUIRE(local_st != nullptr);
-    CHECK_EQ(local_st->consecutive_5xx_count, i64{0});
-    CHECK_EQ(local_st->consecutive_gateway_count, i64{3});
+    CHECK_EQ(local_st->consecutive_5xx_count, 0);
+    CHECK_EQ(local_st->consecutive_gateway_count, 3);
     CHECK_FALSE(pool.is_ejected(1, 1020));
 
     // 4th and 5th LocalOriginFailure eject host 1 via consecutive_gateway_failure (5).
@@ -213,34 +213,34 @@ TEST(outlier_detection, max_ejection_percent_cap_and_envoy_minimum_rule) {
 
     OutlierPool pool{};
     REQUIRE(pool.init(policy, 10));
-    CHECK_EQ(pool.max_ejection_limit(), i64{2});
+    CHECK_EQ(pool.max_ejection_limit(), 2);
 
     // Eject host 0 and host 1.
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1000));
     CHECK(pool.record_error(0, OutlierErrorKind::Http5xx, 1001));
     CHECK_FALSE(pool.record_error(1, OutlierErrorKind::Http5xx, 1002));
     CHECK(pool.record_error(1, OutlierErrorKind::Http5xx, 1003));
-    CHECK_EQ(pool.ejected_count(1003), i64{2});
-    CHECK_EQ(pool.healthy_count(1003), i64{8});
+    CHECK_EQ(pool.ejected_count(1003), 2);
+    CHECK_EQ(pool.healthy_count(1003), 8);
 
     // Host 2 fails consecutively, but cap (2) prevents ejection.
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1004));
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1005));
     CHECK_FALSE(pool.is_ejected(2, 1005));
-    CHECK_EQ(pool.ejected_count(1005), i64{2});
+    CHECK_EQ(pool.ejected_count(1005), 2);
 
     // Once host 0's ejection expires at 11001, host 2 can be ejected on its next error.
     CHECK(pool.record_error(2, OutlierErrorKind::Http5xx, 11001));
     CHECK_FALSE(pool.is_ejected(0, 11001));
     CHECK(pool.is_ejected(1, 11001));
     CHECK(pool.is_ejected(2, 11001));
-    CHECK_EQ(pool.ejected_count(11001), i64{2});
+    CHECK_EQ(pool.ejected_count(11001), 2);
 
     // 0% cap -> never ejects any host.
     OutlierPolicy zero_cap = policy;
     zero_cap.max_ejection_percent = 0;
     REQUIRE(pool.init(zero_cap, 10));
-    CHECK_EQ(pool.max_ejection_limit(), i64{0});
+    CHECK_EQ(pool.max_ejection_limit(), 0);
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1000));
     CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1001));
     CHECK_FALSE(pool.is_ejected(0, 1001));
@@ -249,13 +249,13 @@ TEST(outlier_detection, max_ejection_percent_cap_and_envoy_minimum_rule) {
     OutlierPolicy small_pool = policy;
     small_pool.max_ejection_percent = 10;
     REQUIRE(pool.init(small_pool, 5));
-    CHECK_EQ(pool.max_ejection_limit(), i64{1});
+    CHECK_EQ(pool.max_ejection_limit(), 1);
     // Single-host pool at 10% -> 0 (never ejects sole host unless percent == 100).
     REQUIRE(pool.init(small_pool, 1));
-    CHECK_EQ(pool.max_ejection_limit(), i64{0});
+    CHECK_EQ(pool.max_ejection_limit(), 0);
     small_pool.max_ejection_percent = 100;
     REQUIRE(pool.init(small_pool, 1));
-    CHECK_EQ(pool.max_ejection_limit(), i64{1});
+    CHECK_EQ(pool.max_ejection_limit(), 1);
 }
 
 TEST(outlier_detection, full_256_host_pool_scale) {
@@ -268,22 +268,23 @@ TEST(outlier_detection, full_256_host_pool_scale) {
     OutlierPool pool{};
     REQUIRE(pool.init(policy, kMaxOutlierHosts));
     CHECK_EQ(pool.host_count(), kMaxOutlierHosts);
-    CHECK_EQ(pool.max_ejection_limit(), i64{25});
+    CHECK_EQ(pool.max_ejection_limit(), 25);
 
     // Trigger 2 errors on every host; only the first 25 should be ejected.
+    constexpr i64 kStepOne = 1;
     i64 newly_ejected = 0;
     for (const auto kIdx : checked_index_range<kMaxOutlierHosts>::constant<kMaxOutlierHosts>()) {
         CHECK_FALSE(pool.record_error(kIdx.value(), OutlierErrorKind::Http5xx, 1000));
         if (pool.record_error(kIdx.value(), OutlierErrorKind::Http5xx, 1001)) {
             i64 next = 0;
-            REQUIRE(try_sum(newly_ejected, i64{1}, &next));
+            REQUIRE(try_sum(newly_ejected, kStepOne, &next));
             newly_ejected = next;
         }
     }
 
-    CHECK_EQ(newly_ejected, i64{25});
-    CHECK_EQ(pool.ejected_count(1001), i64{25});
-    CHECK_EQ(pool.healthy_count(1001), i64{231});
+    CHECK_EQ(newly_ejected, 25);
+    CHECK_EQ(pool.ejected_count(1001), 25);
+    CHECK_EQ(pool.healthy_count(1001), 231);
 
     // Verify first 25 are ejected and remaining 231 remain healthy.
     for (const auto kIdx : checked_index_range<kMaxOutlierHosts>::constant<kMaxOutlierHosts>()) {
@@ -295,8 +296,8 @@ TEST(outlier_detection, full_256_host_pool_scale) {
     }
 
     // After 5000ms all 25 expire cleanly.
-    CHECK_EQ(pool.sweep_expired(6001), i64{25});
-    CHECK_EQ(pool.ejected_count(6001), i64{0});
+    CHECK_EQ(pool.sweep_expired(6001), 25);
+    CHECK_EQ(pool.ejected_count(6001), 0);
     CHECK_EQ(pool.healthy_count(6001), kMaxOutlierHosts);
 }
 
@@ -347,8 +348,8 @@ TEST(outlier_detection, retry_budget_validation_and_storm_protection) {
     // Underflow guards when already at zero.
     budget.end_request();
     budget.release_retry();
-    CHECK_EQ(budget.stats().active_requests, i64{0});
-    CHECK_EQ(budget.stats().active_retries, i64{0});
+    CHECK_EQ(budget.stats().active_requests, 0);
+    CHECK_EQ(budget.stats().active_retries, 0);
 
     // Low traffic: min_retry_concurrency = 3 allows 3 concurrent retries even with 1 request.
     budget.begin_request();
@@ -356,9 +357,9 @@ TEST(outlier_detection, retry_budget_validation_and_storm_protection) {
     CHECK(budget.try_acquire_retry());
     CHECK(budget.try_acquire_retry());
     CHECK_FALSE(budget.try_acquire_retry());
-    CHECK_EQ(budget.stats().active_retries, i64{3});
-    CHECK_EQ(budget.stats().retries_allowed_total, i64{3});
-    CHECK_EQ(budget.stats().retries_rejected_total, i64{1});
+    CHECK_EQ(budget.stats().active_retries, 3);
+    CHECK_EQ(budget.stats().retries_allowed_total, 3);
+    CHECK_EQ(budget.stats().retries_rejected_total, 1);
 
     // Release restores capacity.
     budget.release_retry();
@@ -366,29 +367,26 @@ TEST(outlier_detection, retry_budget_validation_and_storm_protection) {
     CHECK_FALSE(budget.try_acquire_retry());
 
     // Release all retries and request.
-    for (const auto kStep : checked_index_range<4>::constant<4>()) {
-        (void)kStep;
+    for ([[maybe_unused]] const auto kStep : checked_index_range<4>::constant<4>()) {
         budget.release_retry();
     }
     budget.end_request();
     budget.end_request();  // Extra end_request must not underflow.
-    CHECK_EQ(budget.stats().active_requests, i64{0});
-    CHECK_EQ(budget.stats().active_retries, i64{0});
+    CHECK_EQ(budget.stats().active_requests, 0);
+    CHECK_EQ(budget.stats().active_retries, 0);
 
     // High traffic: 100 active requests at 20% budget allows 20 concurrent retries.
-    for (const auto kReq : checked_index_range<100>::constant<100>()) {
-        (void)kReq;
+    for ([[maybe_unused]] const auto kReq : checked_index_range<100>::constant<100>()) {
         budget.begin_request();
     }
-    CHECK_EQ(budget.stats().active_requests, i64{100});
+    CHECK_EQ(budget.stats().active_requests, 100);
 
-    for (const auto kRetry : checked_index_range<20>::constant<20>()) {
-        (void)kRetry;
+    for ([[maybe_unused]] const auto kRetry : checked_index_range<20>::constant<20>()) {
         CHECK(budget.try_acquire_retry());
     }
     // 21st concurrent retry exceeds 20% ceiling and is rejected.
     CHECK_FALSE(budget.try_acquire_retry());
-    CHECK_EQ(budget.stats().active_retries, i64{20});
+    CHECK_EQ(budget.stats().active_retries, 20);
 
     // Releasing one retry allows exactly one more.
     budget.release_retry();
@@ -402,8 +400,8 @@ TEST(outlier_detection, retry_budget_validation_and_storm_protection) {
     REQUIRE(budget.init(strict));
     budget.begin_request();
     CHECK_FALSE(budget.try_acquire_retry());
-    CHECK_EQ(budget.stats().retries_allowed_total, i64{0});
-    CHECK_EQ(budget.stats().retries_rejected_total, i64{1});
+    CHECK_EQ(budget.stats().retries_allowed_total, 0);
+    CHECK_EQ(budget.stats().retries_rejected_total, 1);
 }
 
 }  // namespace

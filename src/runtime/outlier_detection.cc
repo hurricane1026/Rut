@@ -4,9 +4,12 @@ namespace rut {
 
 namespace {
 
+constexpr i64 kStepOne = 1;
+constexpr i64 kPercentScale = 100;
+
 constexpr void saturating_increment(i64* counter) noexcept {
     i64 next = 0;
-    if (try_sum(*counter, i64{1}, &next)) {
+    if (try_sum(*counter, kStepOne, &next)) {
         *counter = next;
     }
 }
@@ -14,7 +17,7 @@ constexpr void saturating_increment(i64* counter) noexcept {
 constexpr void bounded_increment(i64* counter, i64 cap) noexcept {
     if (*counter < cap) {
         i64 next = 0;
-        if (try_sum(*counter, i64{1}, &next)) {
+        if (try_sum(*counter, kStepOne, &next)) {
             *counter = next;
         }
     }
@@ -83,7 +86,7 @@ bool OutlierPool::record_success(i64 host_idx, i64 now_ms) noexcept {
 
     if (!host.ejected && host.ejection_multiplier > 0) {
         i64 decayed = 0;
-        if (try_difference(host.ejection_multiplier, i64{1}, &decayed)) {
+        if (try_difference(host.ejection_multiplier, kStepOne, &decayed)) {
             host.ejection_multiplier = decayed;
         }
     }
@@ -95,7 +98,7 @@ bool OutlierPool::record_error(i64 host_idx, OutlierErrorKind kind, i64 now_ms) 
     if (now_ms < 0 || !resolve_host(host_idx, &idx)) return false;
 
     // Expire elapsed ejections first so recovered slots do not block new ejections.
-    (void)sweep_expired(now_ms);
+    [[maybe_unused]] const i64 kExpired = sweep_expired(now_ms);
 
     OutlierHostState& host = idx.at(hosts_);
     if (host.ejected && now_ms < host.ejected_until_ms) {
@@ -214,7 +217,7 @@ void RetryBudget::begin_request() noexcept {
 void RetryBudget::end_request() noexcept {
     if (!initialized_ || stats_.active_requests <= 0) return;
     i64 next = 0;
-    if (try_difference(stats_.active_requests, i64{1}, &next)) {
+    if (try_difference(stats_.active_requests, kStepOne, &next)) {
         stats_.active_requests = next;
     }
 }
@@ -226,7 +229,7 @@ bool RetryBudget::try_acquire_retry() noexcept {
     if (!allowed && policy_.budget_percent > 0 && stats_.active_requests > 0) {
         i64 retry_scaled = 0;
         i64 request_scaled = 0;
-        const bool retry_ok = try_product(stats_.active_retries, i64{100}, &retry_scaled);
+        const bool retry_ok = try_product(stats_.active_retries, kPercentScale, &retry_scaled);
         const bool request_ok =
             try_product(stats_.active_requests, policy_.budget_percent, &request_scaled);
         if (retry_ok && request_ok) {
@@ -241,7 +244,7 @@ bool RetryBudget::try_acquire_retry() noexcept {
 
     if (allowed) {
         i64 next_active = 0;
-        if (try_sum(stats_.active_retries, i64{1}, &next_active)) {
+        if (try_sum(stats_.active_retries, kStepOne, &next_active)) {
             stats_.active_retries = next_active;
             saturating_increment(&stats_.retries_allowed_total);
             return true;
@@ -255,7 +258,7 @@ bool RetryBudget::try_acquire_retry() noexcept {
 void RetryBudget::release_retry() noexcept {
     if (!initialized_ || stats_.active_retries <= 0) return;
     i64 next = 0;
-    if (try_difference(stats_.active_retries, i64{1}, &next)) {
+    if (try_difference(stats_.active_retries, kStepOne, &next)) {
         stats_.active_retries = next;
     }
 }
