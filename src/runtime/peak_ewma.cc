@@ -165,13 +165,18 @@ i64 PeakEwmaPool::select_p2c(
     const u64 count_u64 = count_ge2.to_u64();
     const u64 count_minus_1_u64 = (count_ge2 - range_constant<1>()).to_u64();
 
-    const u64 pos_a_u64 = rand_a % count_u64;
-    const u64 offset_u64 = (rand_b % count_minus_1_u64) + 1u;
-    const u64 pos_b_u64 = (pos_a_u64 + offset_u64) % count_u64;
-
     range_int<0, kMaxPeakEwmaHosts> pos_a;
+    range_int<0, kMaxPeakEwmaHosts> offset_minus_1;
+    if (!pos_a.try_set(rand_a % count_u64) || !offset_minus_1.try_set(rand_b % count_minus_1_u64))
+        return -1;
+
+    const auto sum = pos_a + offset_minus_1 + range_constant<1>();
     range_int<0, kMaxPeakEwmaHosts> pos_b;
-    if (!pos_a.try_set(pos_a_u64) || !pos_b.try_set(pos_b_u64)) return -1;
+    if (sum.value() >= count_ge2.value()) {
+        if (!pos_b.try_set((sum - count_ge2).value())) return -1;
+    } else {
+        if (!pos_b.try_set(sum.value())) return -1;
+    }
 
     const auto host_a = pos_a.at(eligible_hosts);
     const auto host_b = pos_b.at(eligible_hosts);
