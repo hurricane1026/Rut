@@ -96,8 +96,13 @@ be confused with wire opcodes or arbitrary integers.
 A message is one complete reassembled, decoded Text or Binary payload. `text`
 is a byte view even for Binary input; Binary does not imply UTF-8. `payload`
 preserves arbitrary bytes, including empty payloads and NUL. Received Text is
-validated as UTF-8 before application dispatch. Ping/Pong and Close bypass the
-message callback.
+validated incrementally as decoded bytes are consumed, including decompressed
+bytes. An unrecoverable invalid sequence stops inspection before the remaining
+fragments arrive; an incomplete valid prefix is rejected only if the message
+ends before it is completed. This applies independently in both directions.
+The callback still receives only complete validated messages, and this does not
+guarantee a particular WebSocket close code on malformed input. Ping/Pong and
+Close bypass the message callback.
 
 Connection facts describe the downstream client in both message directions. The
 port is in host order. `subprotocol` reports the actual selected token, including
