@@ -209,7 +209,7 @@ func TestHTTPRouteOrderingAndReferenceGrant(t *testing.T) {
 	for _, want := range []string{
 		"listen :8080",
 		`@host("api.example.com") route POST "/api/auth"`,
-		`req.path == "/api/auth"`,
+		`req.pathOnly == "/api/auth"`,
 		`req.header("X-Tenant") != nil && req.header("X-Tenant").or("") == "acme"`,
 		`req.set("X-Gateway", "rut")`,
 		`req.remove("X-Internal")`,
@@ -283,7 +283,7 @@ func TestListenerAllowedRoutesNamespaces(t *testing.T) {
 				Metadata: model.ObjectMeta{Name: "gw-all", Namespace: "infra"},
 				Spec: model.GatewaySpec{
 					Listeners: []model.Listener{{
-						Name: "http", Port: 8081, Protocol: "HTTP",
+						Name: "http", Port: 8080, Protocol: "HTTP",
 						AllowedRoutes: &model.AllowedRoutes{Namespaces: &model.RouteNamespaces{From: "All"}},
 					}},
 				},
@@ -292,7 +292,7 @@ func TestListenerAllowedRoutesNamespaces(t *testing.T) {
 				Metadata: model.ObjectMeta{Name: "gw-selector", Namespace: "infra"},
 				Spec: model.GatewaySpec{
 					Listeners: []model.Listener{{
-						Name: "http", Port: 8082, Protocol: "HTTP",
+						Name: "http", Port: 8080, Protocol: "HTTP",
 						AllowedRoutes: &model.AllowedRoutes{Namespaces: &model.RouteNamespaces{From: "Selector"}},
 					}},
 				},
@@ -448,7 +448,7 @@ func TestExactPathPreservesLessSpecificPrefixFallback(t *testing.T) {
 		t.Fatalf("missing expected route blocks:\n%s", res.RutSource)
 	}
 	apiBlock := res.RutSource[apiBlockIdx:rootBlockIdx]
-	if !strings.Contains(apiBlock, `if req.path == "/api"`) ||
+	if !strings.Contains(apiBlock, `if req.pathOnly == "/api"`) ||
 		!strings.Contains(apiBlock, `return forward(svc_1, load_balance: .roundRobin)`) ||
 		!strings.Contains(apiBlock, `return forward(svc_2, load_balance: .roundRobin)`) {
 		t.Fatalf("route \"/api\" did not preserve less-specific fallback:\n%s", apiBlock)
@@ -800,5 +800,311 @@ func TestIngressV1TranslationAndDeterminism(t *testing.T) {
 	if !strings.Contains(resA.RutSource, `@host("app.example.com") route "/api/v2"`) ||
 		!strings.Contains(resA.RutSource, `@host("admin.example.com") route "/api/v2"`) {
 		t.Fatalf("expected @host scoped routes, got:\n%s", resA.RutSource)
+	}
+}
+
+func TestListenerHostnameIntersectionAndRejection(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{
+			{
+				Metadata: model.ObjectMeta{Name: "gw", Namespace: "prod"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{
+						{Name: "wild", Port: 8080, Protocol: "HTTP", Hostname: "*.example.com"},
+					},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				// Empty route hostnames -> inherits listener's "*.example.com".
+				Metadata: model.ObjectMeta{Name: "inherit-host", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "gw"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/inherit"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				// Disjoint hostname -> rejected with NoMatchingListenerHostname and excluded.
+				Metadata: model.ObjectMeta{Name: "disjoint-host", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "gw"}},
+					Hostnames:  []string{"other.org"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/disjoint"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				// Specific hostname intersecting wildcard -> narrowed to "api.example.com".
+				Metadata: model.ObjectMeta{Name: "narrow-host", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "gw"}},
+					Hostnames:  []string{"api.example.com", "other.org"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/narrow"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	byName := make(map[string]HTTPRouteStatus)
+	for _, st := range res.HTTPRouteStatuses {
+		byName[st.Name] = st
+	}
+	if !byName["inherit-host"].Accepted || !byName["narrow-host"].Accepted {
+		t.Fatalf("expected inherit-host and narrow-host accepted, got %+v", byName)
+	}
+	if byName["disjoint-host"].Accepted || byName["disjoint-host"].Reason != ReasonNoMatchingListenerHostname {
+		t.Fatalf("expected disjoint-host NoMatchingListenerHostname, got %+v", byName["disjoint-host"])
+	}
+	if !strings.Contains(res.RutSource, `@host("*.example.com") route "/inherit"`) {
+		t.Fatalf("expected inherited listener hostname in .rut:\n%s", res.RutSource)
+	}
+	if !strings.Contains(res.RutSource, `@host("api.example.com") route "/narrow"`) {
+		t.Fatalf("expected narrowed hostname in .rut:\n%s", res.RutSource)
+	}
+	if strings.Contains(res.RutSource, "other.org") || strings.Contains(res.RutSource, "/disjoint") {
+		t.Fatalf("disjoint hostname leaked into .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestRejectAdditionalDistinctHTTPListenerPorts(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{
+			{
+				Metadata: model.ObjectMeta{Name: "multi-port-gw", Namespace: "prod"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{
+						{Name: "http-primary", Port: 8080, Protocol: "HTTP"},
+						{Name: "http-secondary", Port: 8081, Protocol: "HTTP"},
+					},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "secondary-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "multi-port-gw", SectionName: "http-secondary"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/sec"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	gw := res.GatewayStatuses[0]
+	if !gw.Listeners[0].Accepted || gw.Listeners[1].Accepted || gw.Listeners[1].Reason != ReasonUnsupportedValue {
+		t.Fatalf("expected listener 0 accepted and listener 1 UnsupportedValue, got %+v", gw.Listeners)
+	}
+	if res.HTTPRouteStatuses[0].Accepted {
+		t.Fatalf("route attached to rejected secondary listener port: %+v", res.HTTPRouteStatuses[0])
+	}
+	if strings.Contains(res.RutSource, "/sec") {
+		t.Fatalf("secondary-port route leaked into .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestURLRewriteRejectsUnsupportedFields(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "rewrite-host", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/h"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:       "URLRewrite",
+							URLRewrite: &model.HTTPURLRewrite{Hostname: "backend.internal"},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "rewrite-full-path", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/f"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "URLRewrite",
+							URLRewrite: &model.HTTPURLRewrite{
+								Path: &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "/new"},
+							},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	for _, st := range res.HTTPRouteStatuses {
+		if st.ResolvedRefs || st.Reason != ReasonUnsupportedValue {
+			t.Fatalf("expected %s UnsupportedValue, got %+v", st.Name, st)
+		}
+	}
+	if len(res.Routes) != 0 {
+		t.Fatalf("expected 0 emitted routes for unsupported URLRewrite filters, got %d", len(res.Routes))
+	}
+}
+
+func TestRequestRedirectReplaceFullPathHonorsHostnameAndPort(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "full-redirect", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme:     "https",
+								Hostname:   "new.example.com",
+								Port:       8443,
+								StatusCode: 301,
+								Path: &model.HTTPPathModifier{
+									Type:            "ReplaceFullPath",
+									ReplaceFullPath: "/v2/home",
+								},
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	want := `resp.set("Location", "https://new.example.com:8443/v2/home")`
+	if !strings.Contains(res.RutSource, want) {
+		t.Fatalf("expected %q in .rut:\n%s", want, res.RutSource)
+	}
+}
+
+func TestRejectUnsupportedHeaderMatchType(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "regex-hdr", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/re"},
+							Headers: []model.HTTPHeaderMatch{{Type: "RegularExpression", Name: "X-Env", Value: "prod-.*"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	if _, err := Translate(snap); err == nil {
+		t.Fatal("expected error for RegularExpression header match type, got nil")
+	}
+}
+
+func TestIngressNamedDefaultBackendPortResolutionAndRejection(t *testing.T) {
+	// Resolvable named defaultBackend port via Services.
+	snapOK := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{
+				Metadata: model.ObjectMeta{Name: "fallback-svc", Namespace: "web"},
+				Spec: model.ServiceSpec{
+					Ports: []model.ServicePort{{Name: "http", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}}},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			{
+				Metadata: model.ObjectMeta{
+					Name:      "fallback-svc-slice",
+					Namespace: "web",
+					Labels:    map[string]string{ServiceNameLabel: "fallback-svc"},
+				},
+				AddressType: "IPv4",
+				Ports:       []model.EndpointPort{{Name: "http", Port: 8080}},
+				Endpoints:   []model.Endpoint{{Addresses: []string{"10.9.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+			},
+		},
+		Ingresses: []model.Ingress{
+			{
+				Metadata: model.ObjectMeta{Name: "default-ing", Namespace: "web"},
+				Spec: model.IngressSpec{
+					DefaultBackend: &model.IngressBackend{
+						Service: &model.IngressServiceBackend{
+							Name: "fallback-svc",
+							Port: model.ServiceBackendPort{Name: "http"},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snapOK)
+	if err != nil {
+		t.Fatalf("Translate(snapOK) failed: %v", err)
+	}
+	if len(res.Routes) != 1 || !strings.Contains(res.RutSource, `return forward(svc_1, load_balance: .roundRobin)`) {
+		t.Fatalf("expected resolved named defaultBackend route, got:\n%s", res.RutSource)
+	}
+
+	// Unresolvable named defaultBackend port must fail closed.
+	snapBad := &model.ClusterSnapshot{
+		Ingresses: []model.Ingress{
+			{
+				Metadata: model.ObjectMeta{Name: "bad-default-ing", Namespace: "web"},
+				Spec: model.IngressSpec{
+					DefaultBackend: &model.IngressBackend{
+						Service: &model.IngressServiceBackend{
+							Name: "missing-svc",
+							Port: model.ServiceBackendPort{Name: "unknown-port"},
+						},
+					},
+				},
+			},
+		},
+	}
+	if _, err := Translate(snapBad); err == nil {
+		t.Fatal("expected error for unresolvable named defaultBackend port, got nil")
 	}
 }

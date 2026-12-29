@@ -15,14 +15,15 @@ const (
 	GatewayAPIGroup  = "gateway.networking.k8s.io"
 	ServiceNameLabel = "kubernetes.io/service-name"
 
-	ReasonAccepted              = "Accepted"
-	ReasonResolvedRefs          = "ResolvedRefs"
-	ReasonRefNotPermitted       = "RefNotPermitted"
-	ReasonBackendNotFound       = "BackendNotFound"
-	ReasonNoMatchingParent      = "NoMatchingParent"
-	ReasonNotAllowedByListeners = "NotAllowedByListeners"
-	ReasonUnsupportedProtocol   = "UnsupportedProtocol"
-	ReasonUnsupportedValue      = "UnsupportedValue"
+	ReasonAccepted                   = "Accepted"
+	ReasonResolvedRefs               = "ResolvedRefs"
+	ReasonRefNotPermitted            = "RefNotPermitted"
+	ReasonBackendNotFound            = "BackendNotFound"
+	ReasonNoMatchingParent           = "NoMatchingParent"
+	ReasonNotAllowedByListeners      = "NotAllowedByListeners"
+	ReasonNoMatchingListenerHostname = "NoMatchingListenerHostname"
+	ReasonUnsupportedProtocol        = "UnsupportedProtocol"
+	ReasonUnsupportedValue           = "UnsupportedValue"
 )
 
 // Condition mirrors standard Kubernetes status conditions.
@@ -163,6 +164,10 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				lAccepted = false
 				lReason = ReasonUnsupportedValue
 				lMsg = "listener port must be > 0"
+			} else if listenPortSet && l.Port != listenPort {
+				lAccepted = false
+				lReason = ReasonUnsupportedValue
+				lMsg = fmt.Sprintf("multiple distinct HTTP listener ports (%d != %d) are unsupported by single-listener .rut output", l.Port, listenPort)
 			}
 			st.Listeners[j] = ListenerStatus{
 				Name:     l.Name,
@@ -223,10 +228,15 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		acceptedReason := ReasonAccepted
 		acceptedMsg := ""
 
-		// Validate parentRefs and listener AllowedRoutes / protocol acceptance when Gateways are present.
+		// Validate parentRefs, listener protocol/port, AllowedRoutes, and hostname intersection when Gateways are present.
+		hostnames := canonicalHostnames(hr.Spec.Hostnames)
 		if len(hr.Spec.ParentRefs) > 0 && len(snap.Gateways) > 0 {
 			foundParent := false
-			attachedAny := false
+			allowedByAnyListener := false
+			matchedAnyHostname := false
+			attachedHasWildcard := false
+			effectiveHostSet := make(map[string]struct{})
+
 			for _, pref := range hr.Spec.ParentRefs {
 				if pref.Kind != "" && pref.Kind != "Gateway" {
 					continue
@@ -258,18 +268,43 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 					if !listenerAllowsNamespace(gw.Spec.Listeners[li], parentNS, routeNS) {
 						continue
 					}
+					allowedByAnyListener = true
+					eff, hostOK := intersectHostnames(gw.Spec.Listeners[li].Hostname, hostnames)
+					if !hostOK {
+						continue
+					}
+					matchedAnyHostname = true
+					if len(eff) == 0 {
+						attachedHasWildcard = true
+					} else {
+						for _, h := range eff {
+							effectiveHostSet[h] = struct{}{}
+						}
+					}
 					ls.AttachedRoutes++
-					attachedAny = true
 				}
 			}
 			if !foundParent {
 				accepted = false
 				acceptedReason = ReasonNoMatchingParent
 				acceptedMsg = "no matching Gateway found for parentRefs"
-			} else if !attachedAny {
+			} else if !allowedByAnyListener {
 				accepted = false
 				acceptedReason = ReasonNotAllowedByListeners
 				acceptedMsg = "no accepted Gateway listener permits this HTTPRoute"
+			} else if !matchedAnyHostname {
+				accepted = false
+				acceptedReason = ReasonNoMatchingListenerHostname
+				acceptedMsg = "no Gateway listener hostname intersects with HTTPRoute hostnames"
+			} else if attachedHasWildcard {
+				hostnames = nil
+			} else {
+				effectiveHosts := make([]string, 0, len(effectiveHostSet))
+				for h := range effectiveHostSet {
+					effectiveHosts = append(effectiveHosts, h)
+				}
+				sort.Strings(effectiveHosts)
+				hostnames = effectiveHosts
 			}
 		}
 
@@ -301,9 +336,14 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		resolvedRefs := true
 		refReason := ReasonResolvedRefs
 		refMsg := ""
-		hostnames := canonicalHostnames(hr.Spec.Hostnames)
 
 		for _, rule := range hr.Spec.Rules {
+			if errMsg := validateRuleFilters(rule.Filters); errMsg != "" {
+				resolvedRefs = false
+				refReason = ReasonUnsupportedValue
+				refMsg = errMsg
+				continue
+			}
 			hasRedirect := ruleHasRedirectFilter(rule.Filters)
 
 			// Filter out weight==0 backends and validate weights.
@@ -435,6 +475,11 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 					return nil, fmt.Errorf("httpRoute %s/%s: %w", routeNS, hr.Metadata.Name, err)
 				}
 				headers := append([]model.HTTPHeaderMatch(nil), m.Headers...)
+				for _, h := range headers {
+					if h.Type != "" && h.Type != "Exact" {
+						return nil, fmt.Errorf("httpRoute %s/%s: unsupported header match type %q for header %q", routeNS, hr.Metadata.Name, h.Type, h.Name)
+					}
+				}
 				sort.Slice(headers, func(i, j int) bool {
 					if headers[i].Name != headers[j].Name {
 						return headers[i].Name < headers[j].Name
@@ -539,27 +584,41 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		}
 		if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
 			svc := ing.Spec.DefaultBackend.Service
-			if svc.Port.Number > 0 {
-				key := model.BackendKey{
-					Namespace: ingNS,
-					Service:   svc.Name,
-					Port:      svc.Port.Number,
+			portNum := svc.Port.Number
+			if portNum == 0 {
+				if svc.Port.Name != "" {
+					if svcObj := servicesByKey[svcKey{ns: ingNS, svc: svc.Name}]; svcObj != nil {
+						for _, sp := range svcObj.Spec.Ports {
+							if sp.Name == svc.Port.Name && sp.Port > 0 {
+								portNum = sp.Port
+								break
+							}
+						}
+					}
 				}
-				rb := ResolvedBackend{Key: key, Weight: 1}
-				if !backendExists(slicesBySvc, servicesByKey, key) {
-					rb.RefError = ReasonBackendNotFound
-				} else {
-					backendSet[key] = struct{}{}
+				if portNum == 0 {
+					return nil, fmt.Errorf("ingress %s/%s: defaultBackend service %q port %q could not be resolved", ingNS, ing.Metadata.Name, svc.Name, svc.Port.Name)
 				}
-				routes = append(routes, ResolvedRoute{
-					SourceKind:      "Ingress",
-					SourceNamespace: ingNS,
-					SourceName:      ing.Metadata.Name,
-					PathType:        "PathPrefix",
-					PathValue:       "/",
-					Backends:        []ResolvedBackend{rb},
-				})
 			}
+			key := model.BackendKey{
+				Namespace: ingNS,
+				Service:   svc.Name,
+				Port:      portNum,
+			}
+			rb := ResolvedBackend{Key: key, Weight: 1}
+			if !backendExists(slicesBySvc, servicesByKey, key) {
+				rb.RefError = ReasonBackendNotFound
+			} else {
+				backendSet[key] = struct{}{}
+			}
+			routes = append(routes, ResolvedRoute{
+				SourceKind:      "Ingress",
+				SourceNamespace: ingNS,
+				SourceName:      ing.Metadata.Name,
+				PathType:        "PathPrefix",
+				PathValue:       "/",
+				Backends:        []ResolvedBackend{rb},
+			})
 		}
 	}
 
@@ -658,6 +717,87 @@ func ruleHasRedirectFilter(filters []model.HTTPRouteFilter) bool {
 		}
 	}
 	return false
+}
+
+func validateRuleFilters(filters []model.HTTPRouteFilter) string {
+	for _, f := range filters {
+		if f.Type == "URLRewrite" {
+			if f.URLRewrite == nil {
+				return "URLRewrite filter missing urlRewrite configuration"
+			}
+			if f.URLRewrite.Hostname != "" {
+				return fmt.Sprintf("URLRewrite hostname rewrite (%q) is unsupported", f.URLRewrite.Hostname)
+			}
+			if f.URLRewrite.Path != nil && f.URLRewrite.Path.Type != "ReplacePrefixMatch" {
+				return fmt.Sprintf("URLRewrite path type %q is unsupported (only ReplacePrefixMatch is supported)", f.URLRewrite.Path.Type)
+			}
+		}
+	}
+	return ""
+}
+
+// intersectHostnames computes the Gateway API hostname intersection between a
+// listener's Hostname and an HTTPRoute's canonical Hostnames.
+func intersectHostnames(listenerHost string, routeHosts []string) ([]string, bool) {
+	lh := strings.ToLower(strings.TrimSpace(listenerHost))
+	if lh == "" {
+		return routeHosts, true
+	}
+	if len(routeHosts) == 0 {
+		return []string{lh}, true
+	}
+	set := make(map[string]struct{})
+	for _, rh := range routeHosts {
+		if inter, ok := intersectSingleHostname(lh, rh); ok {
+			set[inter] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(set))
+	for h := range set {
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out, true
+}
+
+func intersectSingleHostname(a, b string) (string, bool) {
+	aWild := strings.HasPrefix(a, "*.")
+	bWild := strings.HasPrefix(b, "*.")
+	switch {
+	case !aWild && !bWild:
+		if a == b {
+			return a, true
+		}
+		return "", false
+	case aWild && !bWild:
+		suffix := a[1:] // ".example.com"
+		if strings.HasSuffix(b, suffix) && len(b) > len(suffix) {
+			return b, true
+		}
+		return "", false
+	case !aWild && bWild:
+		suffix := b[1:]
+		if strings.HasSuffix(a, suffix) && len(a) > len(suffix) {
+			return a, true
+		}
+		return "", false
+	default: // both wildcards
+		if a == b {
+			return a, true
+		}
+		aSuffix := a[1:]
+		bSuffix := b[1:]
+		if strings.HasSuffix(aSuffix, bSuffix) {
+			return a, true
+		}
+		if strings.HasSuffix(bSuffix, aSuffix) {
+			return b, true
+		}
+		return "", false
+	}
 }
 
 func indexEndpointSlices(slices []model.EndpointSlice) map[svcKey][]model.EndpointSlice {
@@ -1099,7 +1239,7 @@ func emitRutSource(
 func buildRouteConditions(r ResolvedRoute) []string {
 	var conds []string
 	if r.PathType == "Exact" {
-		conds = append(conds, fmt.Sprintf("req.path == %s", strconv.Quote(r.PathValue)))
+		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.PathValue)))
 	}
 	// Check header presence explicitly before value comparison so missing headers
 	// never match empty-value header rules.
@@ -1198,34 +1338,27 @@ func emitRedirectAction(
 		status = 302
 	}
 
-	// Only use Rut's static redirect({...}) form when ReplaceFullPath is explicitly configured.
-	if rf.Path != nil && rf.Path.Type == "ReplaceFullPath" && rf.Path.ReplaceFullPath != "" {
-		scheme := ".http"
-		if strings.EqualFold(rf.Scheme, "https") {
-			scheme = ".https"
-		}
-		reason := "Found"
-		if status == 301 {
-			reason = "Moved Permanently"
-		}
-		fmt.Fprintf(b, "%sreturn redirect({\n", indent)
-		fmt.Fprintf(b, "%s    scheme: %s, authority: .requestHost, port: .actualListener,\n", indent, scheme)
-		fmt.Fprintf(b, "%s    path: .static, query: .preserveRaw, date: .current, connection: .close,\n", indent)
-		fmt.Fprintf(b, "%s    status: %d, reason: %s, server: \"rut\",\n", indent, status, strconv.Quote(reason))
-		fmt.Fprintf(b, "%s    content_type: \"text/plain\", target_path: %s, body: b\"\"\n", indent, strconv.Quote(rf.Path.ReplaceFullPath))
-		fmt.Fprintf(b, "%s})\n", indent)
-		return
-	}
-
-	// Preserve the incoming request path (or rewrite only its matched prefix) via
-	// Rut's response builder and Location header.
+	// Compute the path portion: ReplaceFullPath (literal), ReplacePrefixMatch,
+	// or preserve incoming req.path.
 	pathExpr := "req.path"
-	if rf.Path != nil && rf.Path.Type == "ReplacePrefixMatch" {
-		rep := rf.Path.ReplacePrefixMatch
-		if rep == "" {
-			rep = "/"
+	staticPath := ""
+	isStaticPath := false
+	if rf.Path != nil {
+		switch rf.Path.Type {
+		case "ReplaceFullPath":
+			staticPath = rf.Path.ReplaceFullPath
+			if staticPath == "" {
+				staticPath = "/"
+			}
+			pathExpr = strconv.Quote(staticPath)
+			isStaticPath = true
+		case "ReplacePrefixMatch":
+			rep := rf.Path.ReplacePrefixMatch
+			if rep == "" {
+				rep = "/"
+			}
+			pathExpr = fmt.Sprintf("%s + req.path.trimPrefix(%s)", strconv.Quote(rep), strconv.Quote(r.PathValue))
 		}
-		pathExpr = fmt.Sprintf("%s + req.path.trimPrefix(%s)", strconv.Quote(rep), strconv.Quote(r.PathValue))
 	}
 
 	var locExpr string
@@ -1239,11 +1372,19 @@ func emitRedirectAction(
 			if rf.Port != 0 {
 				hostPart = fmt.Sprintf("%s:%d", rf.Hostname, rf.Port)
 			}
-			locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
+			if isStaticPath {
+				locExpr = strconv.Quote(scheme + "://" + hostPart + staticPath)
+			} else {
+				locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
+			}
 		} else {
 			fmt.Fprintf(b, "%sguard let redirectHost = req.host else { return 400 }\n", indent)
 			if rf.Port != 0 {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
+				if isStaticPath {
+					locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d%s", rf.Port, staticPath)))
+				} else {
+					locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(fmt.Sprintf(":%d", rf.Port)), pathExpr)
+				}
 			} else {
 				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
 			}
