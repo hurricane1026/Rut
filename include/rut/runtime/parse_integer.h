@@ -9,7 +9,7 @@ namespace integer_detail {
 
 // Each caller proves that the complete word is inside the supplied view.
 [[nodiscard]] inline bool digits8(const char* data, u32* result) {
-    u64 word;
+    u64 word = 0;
     __builtin_memcpy(&word, data, sizeof(word));
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     word = __builtin_bswap64(word);
@@ -35,6 +35,7 @@ namespace integer_detail {
 
 [[nodiscard]] inline bool digits4(const char* data, u32* result) {
     u32 word;
+    word = 0;
     __builtin_memcpy(&word, data, sizeof(word));
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     word = __builtin_bswap32(word);
@@ -89,7 +90,7 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
     if (length >= 8) {
         if (*data == '0') {
             while (length >= 8) {
-                u64 zeros;
+                u64 zeros = 0;
                 __builtin_memcpy(&zeros, data, sizeof(zeros));
                 if (zeros != 0x3030303030303030ULL) break;
                 data += 8;
@@ -103,7 +104,7 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
         if (length > (Wide ? 19LL : 10LL)) return false;
         if constexpr (Digits::kBlock16) {
             if (length >= 16) {
-                u64 block;
+                u64 block = 0;
                 if (!Digits::read16(data, &block)) return false;
                 number = block;
                 data += 16;
@@ -112,6 +113,7 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
         }
         while (length >= 8) {
             u32 block;
+            block = 0;
             if (!Digits::read8(data, &block)) return false;
             number =
                 (ModularBits<u64>{number} * ModularBits<u64>{100000000} + ModularBits<u64>{block})
@@ -121,6 +123,7 @@ template <bool Wide, class Digits = integer_detail::PortableDigits>
         }
         if (length >= 4) {
             u32 block;
+            block = 0;
             if (!integer_detail::digits4(data, &block)) return false;
             number = (ModularBits<u64>{number} * ModularBits<u64>{10000} + ModularBits<u64>{block})
                          .bits();

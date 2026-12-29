@@ -75,6 +75,7 @@ WsDeflateStatus inflate_bytes(
         const u32 kBeforeOutput = stream.avail_out;
         const int kStatus = inflate(&stream, Z_BLOCK);
         u32 produced;
+        produced = 0;
         if (!(range_int{kBeforeOutput} - range_int{stream.avail_out}).to(&produced))
             return WsDeflateStatus::Error;
         if (kAtLimit && produced != 0) return WsDeflateStatus::Limit;

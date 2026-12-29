@@ -95,7 +95,7 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     static_assert(kMethodSlots <= 16);
     range_int<0, kMethodSlots> bounded_slot;
     if (!bounded_slot.try_set(slot)) return false;
-    u16 method_bit;
+    u16 method_bit = 0;
     if (!range_int{bit_mask_at<unsigned>(bounded_slot)}.to(&method_bit)) return false;
 
     FixedVec<Str, kMaxPathSegments> segs{};
@@ -415,6 +415,8 @@ u16 RouteTrie::match_key(Str path,
             if (kLiteral != TrieNode::kInvalidNodeIdx) {
                 u32 depth;
                 u32 static_segments;
+                depth = 0;
+                static_segments = 0;
                 if (!(range_int{frame.depth} + range_int<1, 2>{}).to(&depth) ||
                     !(range_int{frame.static_segments} + range_int<1, 2>{}).to(&static_segments))
                     return TrieNode::kInvalidRoute;
@@ -440,6 +442,7 @@ u16 RouteTrie::match_key(Str path,
             const u16 kChild = child_index.at(node.children.data);
             if ((nodes[kChild].children.method_mask & kEligibleMethods) == 0) continue;
             u32 depth;
+            depth = 0;
             if (!(range_int{frame.depth} + range_int<1, 2>{}).to(&depth))
                 return TrieNode::kInvalidRoute;
             [[maybe_unused]] const bool kOk =

@@ -57,7 +57,7 @@ namespace rut {
     } else {  // len7 == 127
         if (len < 10) return ParseStatus::Incomplete;
         // §5.2: the most significant bit of a 64-bit length MUST be 0.
-        u64 wire_length;
+        u64 wire_length = 0;
         __builtin_memcpy(&wire_length, buf + 2, sizeof(wire_length));
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
         wire_length = __builtin_bswap64(wire_length);

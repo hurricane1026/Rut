@@ -809,7 +809,7 @@ struct Document {
             if (!node_cursor(current.index.value(), object) || !object.has_value) return kNone;
             const Node& object_node = nodes[object.index.index()];
             if (object_node.kind == Kind::Array) {
-                i64 n;
+                i64 n = 0;
                 if (!index(key, &n)) return kNone;
                 const i64 child = at(current.index.value(), n);
                 if (!node_cursor(child, current) || !current.has_value) return kNone;

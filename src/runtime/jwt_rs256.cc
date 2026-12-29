@@ -111,6 +111,7 @@ struct Publication {
         const uint8_t* canonical_id = nullptr;
         u32 canonical_len = 0;
         u32 physical_kid_length;
+        physical_kid_length = 0;
         if (!range_int{kid_length}.to(&physical_kid_length)) return false;
         auto* selected = rut_crypto_rsa_verifier_set_select_id_v1(
             reinterpret_cast<rut_crypto_rsa_verifier_set_v1*>(keys),
@@ -131,6 +132,8 @@ struct Publication {
         return false;
     u32 physical_signature_length;
     u32 physical_message_length;
+    physical_signature_length = 0;
+    physical_message_length = 0;
     if (!range_int{length}.to(&physical_signature_length) ||
         !range_int{second}.to(&physical_message_length) ||
         !rut_crypto_rsa_verify_sha256_v1(reinterpret_cast<rut_crypto_rsa_verifier_v1*>(verifier),

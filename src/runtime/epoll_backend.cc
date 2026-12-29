@@ -1395,8 +1395,10 @@ void EpollBackend::cancel_accept() {
             if (!batch_count.try_set(harvested)) RUT_TRAP("epoll ready batch exceeds capacity");
             for (ReadyIndex i;;) {
                 u32 cid;
-                IoEventType t;
+                cid = 0;
+                IoEventType t{};
                 u32 episode;
+                episode = 0;
                 i.at(ready_slot) = kNoReadySlot;
                 if (decode_data(i.at(ready).data.u64, cid, t, episode) &&
                     t != IoEventType::L4Ready && cid < connection_capacity) {
@@ -1434,7 +1436,8 @@ void EpollBackend::cancel_accept() {
 
     for (const auto& ep_event : ep_events) {
         u32 conn_id;
-        IoEventType type;
+        conn_id = 0;
+        IoEventType type{};
         u32 upstream_episode = 0;
         if (!decode_data(ep_event.data.u64, conn_id, type, upstream_episode)) continue;
         if (type == IoEventType::L4Ready) {

@@ -44,7 +44,7 @@ int base64_value(char c) {
         if (id.ptr[i.index()] < 0x21 || id.ptr[i.index()] > 0x7e || id.ptr[i.index()] == '.')
             return false;
     if (timestamp.ptr[0] < '1' || timestamp.ptr[0] > '9') return false;
-    i64 parsed_seconds;
+    i64 parsed_seconds = 0;
     range_int<1> seconds;
     if (!parse_integer64(timestamp, &parsed_seconds) || !seconds.try_set(parsed_seconds))
         return false;

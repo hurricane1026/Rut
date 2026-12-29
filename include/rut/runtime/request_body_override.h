@@ -57,8 +57,8 @@ using ParserSize = range_int<0, __int128_t{UINT32_MAX} + 1>;
         return false;
     ParserSize old_total, old_header_end;
     if (!old_total.try_set(*total) || !old_header_end.try_set(*header_end)) return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(data, old_total.to<decltype(HttpParser::header_end)>(), &request) !=

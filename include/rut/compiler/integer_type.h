@@ -67,13 +67,13 @@ struct WideIntegerBits {
         constexpr __int128 kWordScale = pow2(64u);
         const auto magnitude = bounded_remainder<kHighSignBit>(high);
         const __int128 kHi = magnitude.value();
-        __int128 upper;
+        __int128 upper = 0;
         if (!try_product(kHi, kWordScale, &upper)) RUT_TRAP("wide integer upper word overflow");
         constexpr __int128 kInt128Half = pow2(62u) * kWordScale;
         constexpr __int128 kInt128Min = -kInt128Half - kInt128Half;
         if (high >= kHighSignBit && !try_sum(kInt128Min, upper, &upper))
             RUT_TRAP("wide integer sign adjustment overflow");
-        __int128 result;
+        __int128 result = 0;
         if (!try_sum(upper, kLo, &result)) RUT_TRAP("wide integer lower word overflow");
         return result;
     }

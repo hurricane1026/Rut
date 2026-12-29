@@ -546,6 +546,7 @@ void dyn_clear(DynamicTable& d) {
     constexpr i64 kByteCap = DynamicTable::kByteCap;
     range_int<0, kByteCap + 1> next_used;
     u32 next_size;
+    next_size = 0;
     if (!next_used.try_set((range_int(d.byte_used) - payload).value()) ||
         !(range_int(d.table_size) - cost).to(&next_size))
         return false;

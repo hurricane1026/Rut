@@ -6068,7 +6068,7 @@ template <typename Predicate>
     if (!out.init(mir.functions.len == 0 ? 1 : mir.functions.len, struct_cap.value()))
         return frontend_error(FrontendError::OutOfMemory);
 
-    rir::Builder b;
+    rir::Builder b{};
     b.init(&out.module);
 
     // Carry upstream declarations (name + optional address) verbatim

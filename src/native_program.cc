@@ -818,7 +818,7 @@ void NativeProgram::destroy() {
         const auto& r = regexes[i.index()];
         const auto database_offset = r.database_offset;
         const auto blob_size = h.size;
-        decltype(h.size) remaining;
+        decltype(h.size) remaining = 0;
         if (!memchr(r.symbol, '\0', sizeof(r.symbol)) || database_offset >= blob_size ||
             !try_difference(blob_size, database_offset, &remaining) || r.database_size > remaining)
             return fail("invalid native regex record");

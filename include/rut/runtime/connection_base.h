@@ -722,7 +722,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         if (req_initial_send_len <= 0 || req_initial_send_len > range_int{recv_buf.len()}.value() ||
             req_initial_send_len > send_buf.capacity())
             return false;
-        decltype(req_header_end) initial_len;
+        decltype(req_header_end) initial_len = 0;
         if (!range_int{req_initial_send_len}.to(&initial_len)) return false;
         const u8* old_base = recv_buf.data();
         send_buf.reset();

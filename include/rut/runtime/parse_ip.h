@@ -44,6 +44,7 @@ inline bool parse_ipv4_address(Str text, u32& output) {
         }
     } while (part.try_set((part + kOne).value()));
     u32 result;
+    result = 0;
     __builtin_memcpy(&result, octets, sizeof(result));
     output = result;
     return true;
@@ -107,7 +108,7 @@ inline bool ipv4_in_cidr(u32 ip_net, Str cidr) {
     if (!bounded_prefix.try_set(prefix)) return false;
     const auto shift = range_constant<32>() - bounded_prefix;
     constexpr decltype(net_ip_net) kOne = 1;
-    decltype(net_ip_net) host_mask;
+    decltype(net_ip_net) host_mask = 0;
     if (!try_difference(bit_mask_at<decltype(net_ip_net)>(shift), kOne, &host_mask)) return false;
     const auto mask = ~host_mask;
     return (ip_host & mask) == (net_host & mask);

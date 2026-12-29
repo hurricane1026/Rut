@@ -54,7 +54,7 @@ bool append_positive_integer(json::Writer& output, i64 value) {
 [[nodiscard]] bool base64url_encode(
     const u8* input, i64 input_length, char* output, i64 capacity, i64* length) {
     *length = 0;
-    decltype(rut_crypto_span_v1::len) physical_input_length, physical_capacity;
+    decltype(rut_crypto_span_v1::len) physical_input_length = 0, physical_capacity = 0;
     if (!range_int{input_length}.to(&physical_input_length) ||
         !range_int{capacity}.to(&physical_capacity))
         return false;
@@ -96,7 +96,7 @@ bool issue(Str key,
            u32 capacity,
            u32& output_len) {
     output_len = 0;
-    i64 expiration;
+    i64 expiration = 0;
     if (!key.ptr || key.len.value() < 32 ||
         key.len.value() > range_constant<kMaxJwtHs256KeyBytes>().value() ||
         !valid_claim_string(subject) || !valid_claim_string(issuer) ||

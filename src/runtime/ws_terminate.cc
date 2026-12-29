@@ -810,7 +810,7 @@ bool ws_valid_close_reason(Str reason) {
 }
 
 bool WsClosePayload::assign(u16 status, Str text) {
-    u8 length;
+    u8 length = 0;
     if ((!ws_valid_close_code(status) && status != 1005) || (status == 1005 && !text.empty()) ||
         !ws_valid_close_reason(text) || !range_int{text.len.value()}.to(&length))
         return false;
@@ -889,7 +889,7 @@ WsInspectStatus ws_inspect(WsInspector& st,
         if (!start.try_set(input.offset.value())) return WsInspectStatus::Error;
         const u8* p = in + start.index();
 
-        WsFrameHeader h;
+        WsFrameHeader h{};
         if (st.partial_data_frame) {
             h = st.partial_header;
         } else {
@@ -1093,8 +1093,8 @@ WsInspectStatus ws_inspect(WsInspector& st,
         st.partial_data_frame = false;
         st.partial_payload_len = {};
 
-        WsOpcode msg_op;
-        i64 total;
+        WsOpcode msg_op{};
+        i64 total = 0;
         const WsMessageStatus kMessageStatus = ws_message_feed(
             st.assembler,
             h,
@@ -1337,7 +1337,7 @@ WsClosingRead ws_read_closing(WsInspector& st,
         WsBodySlot start;
         if (!start.try_set(input.offset.value())) return WsClosingRead::Error;
         const u8* p = in + start.index();
-        WsFrameHeader header;
+        WsFrameHeader header{};
         if (st.partial_data_frame) {
             header = st.partial_header;
         } else {

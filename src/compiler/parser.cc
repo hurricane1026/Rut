@@ -6924,7 +6924,7 @@ struct Parser {
                 if (!value) return core::make_unexpected(value.error());
                 auto parsed_status = parse_integer_literal<UINT32_MAX>(*value.value());
                 if (!parsed_status) return core::make_unexpected(parsed_status.error());
-                u16 status;
+                u16 status = 0;
                 if (!parsed_status.value().to(&status) ||
                     !strict_local_response_status_supported(status))
                     return frontend_error(FrontendError::InvalidStatusCode,

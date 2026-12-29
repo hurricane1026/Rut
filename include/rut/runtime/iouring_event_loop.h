@@ -1461,8 +1461,8 @@ private:
                         true,
                         false))
                     return false;
-                HttpResponseParser parser;
-                ParsedResponse parsed;
+                HttpResponseParser parser{};
+                ParsedResponse parsed{};
                 parser.reset();
                 parsed.reset();
                 if (parser.parse(c.response_header_buf.data(),
@@ -1536,8 +1536,8 @@ private:
                         /*allow_retired_episode=*/true,
                         allow_consumed_terminal_episode))
                     return false;
-                HttpResponseParser parser;
-                ParsedResponse parsed;
+                HttpResponseParser parser{};
+                ParsedResponse parsed{};
                 parser.reset();
                 parsed.reset();
                 if (parser.parse(c.response_header_buf.data(),
@@ -1612,8 +1612,8 @@ private:
                     true,
                     allow_consumed_terminal_episode))
                 return false;
-            HttpResponseParser parser;
-            ParsedResponse parsed;
+            HttpResponseParser parser{};
+            ParsedResponse parsed{};
             parser.reset();
             parsed.reset();
             return parser.parse(c.response_header_buf.data(),
@@ -1689,8 +1689,8 @@ private:
             failure.head_mode != FailurePolicyHeadMode::Reject ||
             timeout.head_mode != FailurePolicyHeadMode::Reject)
             return false;
-        HttpResponseParser parser;
-        ParsedResponse parsed;
+        HttpResponseParser parser{};
+        ParsedResponse parsed{};
         parser.reset();
         parsed.reset();
         if (parser.parse(c.response_header_buf.data(), c.response_header_buf.len(), &parsed) !=
@@ -6232,7 +6232,7 @@ public:
                                 ResponseReadDeadlinePostCommitPhase::Buffering
                         ? c.response_read_deadline_post_commit_raw_header_end
                         : 0;
-                i64 pending;
+                i64 pending = 0;
                 if (completed < 0 || received < completed || header_prefix < 0 ||
                     pre_batch_bytes < header_prefix ||
                     !try_difference(received, completed, &pending) ||

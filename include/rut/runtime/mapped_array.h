@@ -155,7 +155,7 @@ public:
 private:
     // Call only for a count whose mapping-size bound has already been checked.
     [[nodiscard]] static size_t byte_count(range_int<0, __int128_t{UINT32_MAX} + 1> count) {
-        size_t bytes;
+        size_t bytes = 0;
         if (!try_product(count.to_u64(), sizeof(T), &bytes))
             RUT_TRAP("MappedArray byte count exceeds the mapping size limit");
         return bytes;

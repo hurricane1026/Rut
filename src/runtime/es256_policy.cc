@@ -406,7 +406,7 @@ void Es256Policies::maintain(u32 shard, u64 monotonic_ms) {
             remote->validator.clear();
         if (remote->fetch.state() != HttpsFetch::State::Busy) {
             if (monotonic_ms < remote->next_attempt) continue;
-            decltype(policy.timeout_seconds) timeout_ms;
+            decltype(policy.timeout_seconds) timeout_ms = 0;
             if (!range_int{policy.timeout_seconds}.scaled_by<1000>().to(&timeout_ms) ||
                 !remote->fetch.start(
                     monotonic_ms,

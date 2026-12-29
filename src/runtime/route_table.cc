@@ -529,7 +529,7 @@ bool RouteConfig::copy_validated_strict_local_response_table_from_owned(const Ro
         !Policies::try_make(source.strict_local_response_policy_count, &policies))
         return false;
     auto checked_offset = [&] [[nodiscard]] (Str value, Extent* out) {
-        decltype(strict_local_response_bytes_used) offset;
+        decltype(strict_local_response_bytes_used) offset = 0;
         return byte_span_offset_within(source.strict_local_response_bytes,
                                        used.value(),
                                        value.ptr,

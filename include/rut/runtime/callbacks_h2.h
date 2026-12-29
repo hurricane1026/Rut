@@ -205,7 +205,7 @@ struct H2Dispatch {
     i64 queued_resp_end = 0;
     // Bodyful staging assigns the current connection encoder before using this
     // pending state; bodyless dispatches never read it.
-    hpack::Encoder owned_hpack_after;
+    hpack::Encoder owned_hpack_after{};
     bool owned_hpack_pending = false;
 
     H2Dispatch(Loop* loop_,
@@ -407,6 +407,7 @@ enum class H2PumpStatus : u8 { Blocked, Produced, Invalid };
     if (n == 0) return 0;
     range_int<0, range_int{kMaxAllowedFrameSize}.value() + 1> payload;
     u32 next_offset;
+    next_offset = 0;
     range_int<0, UINT32_MAX> source_offset;
     if (!payload.try_set(n) || !(offset + payload).to(&next_offset) ||
         !source_offset.try_set(offset.value())) {
@@ -2358,7 +2359,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
         // do not clear or consume the prepared stream's pending owner or the
         // connection-owned mutation log while deciding whether pre-route must
         // fence this method before the legacy prepared-forward 503.
-        ParsedRequest pending_req;
+        ParsedRequest pending_req{};
         const bool pending_headers_valid = h2_headers_to_request(headers, nheaders, &pending_req);
         if (pending_headers_valid) {
             const u8 pending_method_key = route_method_key(pending_req.method);
@@ -2388,7 +2389,7 @@ void h2_dispatch_request(H2Dispatch<Loop>& d,
     // boundary once no suspended proxy owns them; a later plain proxy stream must
     // never inherit a completed JIT stream's mutations.
     if (h2_ptr->async_stream == 0) h2_reset_request_mutations(*conn);
-    ParsedRequest req;
+    ParsedRequest req{};
     Str protocol{};
     auto h2_admission = Http2AdmissionLedger::try_admit(headers, nheaders, &req, &protocol);
     if (!h2_admission) {
@@ -3138,7 +3139,7 @@ void on_h2_sent(void* lp, Connection& conn, IoEvent ev) {
     const i64 kSendLen = conn.send_buf.len();
     const i64 kProgress = conn.send_progress;
     const i64 kResult = ev.result;
-    i64 next;
+    i64 next = 0;
     if (kResult < 0 || kProgress > kSendLen || !try_sum(kProgress, kResult, &next) ||
         next > kSendLen) {
         if (Http2Conn* h2 = resolve_h2(loop, conn)) h2_clear_outbound(*h2);

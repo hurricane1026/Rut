@@ -2188,7 +2188,7 @@ public:
         return false;
     }
     [[nodiscard]] bool add_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        IPv4AddressBits mask;
+        IPv4AddressBits mask = 0;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i) {
@@ -2272,7 +2272,7 @@ public:
                                            ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_allow_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        IPv4AddressBits mask;
+        IPv4AddressBits mask = 0;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (::safecpp::range_int<0> i; i < range_int{firewall_allow_cidr_count}.value(); ++i) {
@@ -2297,7 +2297,7 @@ public:
         return remove_firewall_allow_cidr(ntohl(ip_network_order), prefix_len);
     }
     [[nodiscard]] bool add_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        IPv4AddressBits mask;
+        IPv4AddressBits mask = 0;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i) {
@@ -2380,7 +2380,7 @@ public:
                                           ntohl(end_ip_network_order));
     }
     [[nodiscard]] bool remove_firewall_deny_cidr(IPv4AddressBits ip, u8 prefix_len) {
-        IPv4AddressBits mask;
+        IPv4AddressBits mask = 0;
         if (!try_firewall_cidr_mask(prefix_len, &mask)) return false;
         const IPv4AddressBits net_addr = ip & mask;
         for (::safecpp::range_int<0> i; i < range_int{firewall_deny_cidr_count}.value(); ++i) {
@@ -2703,6 +2703,7 @@ public:
         switch (dispatch_kind_) {
             case DispatchKind::ArtJit: {
                 u32 physical_length;
+                physical_length = 0;
                 idx = art_jit_fn_ && canon.len.to(&physical_length)
                           ? art_jit_fn_(canon.ptr, physical_length, method)
                           : art_state.match_canonical_key(canon, method);

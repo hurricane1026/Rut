@@ -2413,7 +2413,8 @@ IoUringBackend::EventCount IoUringBackend::harvest(IoEvent* events,
         event = {};
 
         u32 conn_id;
-        IoEventType type;
+        conn_id = 0;
+        IoEventType type{};
         u32 aux = 0;
         u32 upstream_episode = 0;
         decode_user_data(cqe->user_data, conn_id, type, aux);

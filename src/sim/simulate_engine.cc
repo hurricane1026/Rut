@@ -869,7 +869,7 @@ static void copy_char_array(char (&dst)[N], const char (&src)[N]) {
 }
 
 [[nodiscard]] static Str copy_req_path_canon(const Connection& src, Connection& dst) {
-    size_t distance;
+    size_t distance = 0;
     range_int<0, Connection::kMaxReqPathLen> offset;
     if (byte_span_offset_within(
             src.req_path, sizeof(src.req_path), src.req_path_canon.ptr, sizeof(char), &distance) &&
@@ -1137,8 +1137,8 @@ SimulateResult simulate_one(Engine& engine, const CaptureEntry& entry) {
     result.expected_status = entry.resp_status;
     copy_cstr(result.expected_upstream, entry.upstream_name);
 
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     req.reset();
     if (parser.parse(entry.raw_headers, entry.raw_header_len, &req) != ParseStatus::Complete) {

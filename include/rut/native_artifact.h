@@ -82,14 +82,15 @@ struct Regex {
 inline u32 metadata_offset(const RouteConfig& c) {
     constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<ArtifactMetadataSize>();
     constexpr auto extent = range_constant<sizeof(c.upstreams)>().to<ArtifactMetadataSize>();
-    ArtifactMetadataSize offset;
+    ArtifactMetadataSize offset = 0;
     if (!byte_span_offset_within(&c, limit, &c.upstreams, extent, &offset)) return 0;
     return offset;
 }
 inline u32 metadata_size(const RouteConfig& c) {
     constexpr auto limit = range_constant<sizeof(RouteConfig)>().to<ArtifactMetadataSize>();
     constexpr auto last_member_size = range_constant<sizeof(c.es256_configuration_bytes_used)>();
-    ArtifactMetadataSize start, last;
+    ArtifactMetadataSize start = 0;
+    ArtifactMetadataSize last = 0;
     if (!byte_span_offset_within(&c,
                                  limit,
                                  &c.upstreams,

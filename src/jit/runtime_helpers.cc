@@ -180,7 +180,7 @@ thread_local const u64* t_virtual_time_us = nullptr;
 void parse_into(ParseCache& pc, const u8* data, u32 len) {
     pc.data = data;
     pc.len = len;
-    HttpParser parser;
+    HttpParser parser{};
     parser.reset();
     pc.req.reset();
     if (parser.parse(data, len, &pc.req) == ParseStatus::Complete) {
@@ -2329,7 +2329,7 @@ bool read_cache_registry(CacheRegistrySnapshot& snapshot, bool* retryable = null
     auto* t_birth_generations = t_state.birth_generations;
     rut::u32& t_generation = t_state.generation;
     auto* t_alloc_failed_logged = t_state.alloc_failed_logged;
-    CacheRegistrySnapshot snapshot;
+    CacheRegistrySnapshot snapshot{};
     if (!read_cache_registry(snapshot, registry_retryable)) {
         return nullptr;
     }
@@ -2482,7 +2482,7 @@ inline void hash_registry_pause() {
         return nullptr;
     }
     rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
-    HashRegistrySnapshot snapshot;
+    HashRegistrySnapshot snapshot{};
     if (!read_hash_registry(snapshot)) return nullptr;
     const u64 gen = snapshot.generation;
     const i64 live_count = snapshot.count;
@@ -2600,7 +2600,7 @@ struct GaugeRegistrySnapshot {
         return nullptr;
     }
     rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
-    GaugeRegistrySnapshot snapshot;
+    GaugeRegistrySnapshot snapshot{};
     if (!read_gauge_registry(snapshot)) return nullptr;
     using GaugeCount = range_int<0, rut::GaugeRegistry::kMaxInstances + 1>;
     using GaugeSlot = range_int<0, rut::GaugeRegistry::kMaxInstances>;
@@ -2761,7 +2761,7 @@ struct CidrSetRegistrySnapshot {
         return nullptr;
     }
     rut::CacheLocalState::ShardTables& t_state = *t_state_ptr;
-    CidrSetRegistrySnapshot snapshot;
+    CidrSetRegistrySnapshot snapshot{};
     if (!read_cidr_set_registry(snapshot)) return nullptr;
     using SetCount = range_int<0, rut::CidrSetRegistry::kMaxInstances + 1>;
     using SetSlot = range_int<0, rut::CidrSetRegistry::kMaxInstances>;
@@ -3020,7 +3020,7 @@ i64 rut_helper_set_count_bound(i64 instance, u64 identity) {
 u8 rut_helper_notify_cache_set_to_shard(u64 identity, u32 key, i64 value, i64 target_shard) {
     const auto [dispatch, shard] = rut::active_cache_notify;
     if (!dispatch || identity == 0) return 0;
-    CacheRegistrySnapshot snapshot;
+    CacheRegistrySnapshot snapshot{};
     if (!read_cache_registry(snapshot)) return 0;
     const i64 instance = snapshot.resolve(identity, snapshot.count);
     if (instance == snapshot.count) return 0;
@@ -4417,7 +4417,7 @@ void* rut_helper_regex_deserialize(const char* bytes, u64 length) {
     if (bytes && length >= kCaptureRegexMarkerLength &&
         __builtin_memcmp(bytes, kCaptureRegexMarker, kCaptureRegexMarkerLength) == 0) {
         range_int<1, 1025> checked_len;
-        u64 payload;
+        u64 payload = 0;
         if (!try_difference(length, kCaptureRegexMarkerLength, &payload) ||
             !checked_len.try_set(payload))
             return nullptr;

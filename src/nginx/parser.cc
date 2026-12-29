@@ -85,6 +85,8 @@ private:
                               SpanCoordinate line,
                               SpanCoordinate col) const {
         u32 first, last;
+        first = 0;
+        last = 0;
         if (!start.to(&first) || !pos_.to(&last)) return {TokenKind::InvalidSpan, {}, {}};
         return {kind,
                 kind == TokenKind::End ? Str{} : source_.slice(start.value(), pos_.value()),
@@ -1346,7 +1348,7 @@ private:
             *byte = text.ptr[slot.index()];
             return true;
         };
-        char byte;
+        char byte = 0;
         if (!peek(&byte) || byte < '0' || byte > '9') return UrlParseStatus::Unsupported;
         for (const auto octet : ::safecpp::checked_index_range<4>::constant<4>()) {
             if (pos.value() >= limit.value()) return UrlParseStatus::InvalidInteger;

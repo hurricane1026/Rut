@@ -243,6 +243,7 @@ struct SlabPool {
         if (!quarantined_range.try_set(quarantined_count))
             RUT_TRAP("SlabPool quarantined count invalid");
         u32 used;
+        used = 0;
         if (!(capacity - checked_free_count() - quarantined_range).to(&used))
             RUT_TRAP("SlabPool free+quarantined count exceeds capacity");
         return used;

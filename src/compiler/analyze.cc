@@ -22749,7 +22749,7 @@ static FrontendResult<void> analyze_guard_match_arms(
                 fold_wrapping_arith(expr.kind, lhs.type, integer_value(lhs), integer_value(rhs)));
             return true;
         }
-        __int128 result;
+        __int128 result = 0;
         if (!fold_arith(expr.kind, integer_value(lhs), integer_value(rhs), &result) ||
             !(lhs.has_int_range ? range_contains(lhs.int_range, result)
                                 : integer_fits(lhs.type, result)))

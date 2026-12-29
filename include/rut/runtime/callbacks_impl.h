@@ -1040,8 +1040,8 @@ void on_probe_response(void* lp, Connection& conn, IoEvent ev) {
         free_probe_conn(loop, conn);
         return;
     }
-    HttpResponseParser parser;
-    ParsedResponse resp;
+    HttpResponseParser parser{};
+    ParsedResponse resp{};
     ParseStatus status;
     for (;;) {
         resp.reset();
@@ -1200,7 +1200,7 @@ inline bool ordinary_local_response_request_boundary_reusable(const Connection& 
         const u8* body = conn.recv_buf.data() + body_start.index();
         const auto length = body_len.max(range_constant<1>());
         Http1BufferExtent offset;
-        ChunkedParser probe;
+        ChunkedParser probe{};
         probe.reset();
         return scan_request_chunks(probe, body, length, &offset) == ChunkStatus::Done &&
                probe.state == ChunkedParser::State::Complete && offset == length.value();
@@ -1229,8 +1229,8 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         conn.req_header_end == 0 || conn.req_header_end > conn.recv_buf.len() ||
         !conn.req_strict_h1_complete || conn.req_malformed)
         return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &request) !=
@@ -1264,7 +1264,7 @@ inline bool refresh_initial_connect_request_boundary(Connection& conn) {
         return true;
     }
     if (request.chunked) {
-        ChunkedParser probe;
+        ChunkedParser probe{};
         probe.reset();
         BufferOffset pos;
         while (pos.value() < body_len.value() && probe.state != ChunkedParser::State::Complete) {
@@ -1411,8 +1411,8 @@ inline bool pre_route_strict_local_response_wire_is_admitted(const Connection& c
         route_method_key(metadata_method) != selected_method_key)
         return false;
 
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &request) !=
@@ -1510,8 +1510,8 @@ inline bool exact_strict_local_response_fresh_method_wire_is_admitted(
                                                                     expected_raw_method))
         return false;
     if (conn.recv_buf.data() == nullptr || conn.recv_buf.len() == 0) return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &request) !=
@@ -2097,8 +2097,8 @@ inline bool inspect_response_read_deadline_coalesced_get_phase1(const Connection
         conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
         conn.upstream_fd >= 0 || conn.upstream_reused || conn.upstream_attempts != 0)
         return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(conn.recv_buf.data(), conn.req_header_end, &request) !=
@@ -2142,8 +2142,8 @@ inline bool inspect_response_read_deadline_fixed_upload_request(
         !response_read_deadline_fixed_upload_profile_method_admitted(
             profile, conn.req_method, buffering))
         return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     request.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &request) !=
@@ -3262,8 +3262,8 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
                 loop->close_conn(conn);
                 return true;
             }
-            HttpResponseParser parser;
-            ParsedResponse response;
+            HttpResponseParser parser{};
+            ParsedResponse response{};
             parser.reset();
             response.reset();
             if (parser.parse(conn.upstream_recv_buf.data(),
@@ -3977,8 +3977,8 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
     // Http1AdmissionLedger::try_admit is the single parser-to-callback gate:
     // any ParseStatus::Error, unsupported Transfer-Encoding, or literal URI
     // fragment fails closed with 400 and never mints a dispatch permit.
-    HttpParser pre_parser;
-    ParsedRequest pre_req;
+    HttpParser pre_parser{};
+    ParsedRequest pre_req{};
     ParseStatus pre_status = ParseStatus::Incomplete;
     auto h1_admission = Http1AdmissionLedger::try_admit(
         conn.recv_buf.data(), conn.recv_buf.len(), &pre_parser, &pre_req, &pre_status);
@@ -7163,8 +7163,8 @@ void handle_jit_outcome(Loop* loop,
                         ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
                     conn.response_read_deadline_upload.raw_total_length != 0) {
                     auto& proof = conn.response_read_deadline_upload;
-                    HttpParser rewritten_parser;
-                    ParsedRequest rewritten_request;
+                    HttpParser rewritten_parser{};
+                    ParsedRequest rewritten_request{};
                     rewritten_parser.reset();
                     rewritten_request.reset();
                     const bool retained_bodyless_policy =
@@ -7561,8 +7561,8 @@ inline bool fixed_upload_head_timeout_response_is_stable(const Connection& conn,
                                                          const u8* response,
                                                          u32 response_len) {
     if (response == nullptr || response_len == 0) return false;
-    HttpResponseParser parser;
-    ParsedResponse parsed;
+    HttpResponseParser parser{};
+    ParsedResponse parsed{};
     parser.reset();
     parsed.reset();
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
@@ -8101,8 +8101,8 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             return false;
 
         if (retained_positive_progress) {
-            HttpResponseParser origin_parser;
-            ParsedResponse origin_response;
+            HttpResponseParser origin_parser{};
+            ParsedResponse origin_response{};
             origin_parser.reset();
             origin_response.reset();
             if (origin_parser.parse(conn.upstream_recv_buf.data(),
@@ -8127,8 +8127,8 @@ inline bool try_prebuilt_strict_read_timeout(Loop* loop, Connection& conn) {
             range_int{response_len}.value() > conn.response_header_buf.capacity())
             return false;
 
-        HttpResponseParser timeout_parser;
-        ParsedResponse timeout_response;
+        HttpResponseParser timeout_parser{};
+        ParsedResponse timeout_response{};
         timeout_parser.reset();
         timeout_response.reset();
         if (timeout_parser.parse(scratch, response_len, &timeout_response) !=
@@ -8403,8 +8403,8 @@ void respond_request_body_overflow(Loop* loop, Connection& conn) {
     bool upgrade_response_101 = false;
     const bool final_body_send_inflight = final_request_body_send_inflight<Loop>(conn);
     if (conn.upstream_recv_buf.len() > 0) {
-        HttpResponseParser parser;
-        ParsedResponse response;
+        HttpResponseParser parser{};
+        ParsedResponse response{};
         const u8* probe_data = conn.upstream_recv_buf.data();
         Http1BufferExtent probe_len = range_int{conn.upstream_recv_buf.len()};
         for (; probe_len != 0;) {
@@ -8906,8 +8906,8 @@ inline void strip_ws_extensions(Connection& conn) {
         conn.resp_header_mutation_pending_count != conn.resp_header_mutation_count ||
         conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow)
         return false;
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), &request) !=
             ParseStatus::Complete ||
@@ -9017,8 +9017,8 @@ inline void strip_ws_extensions(Connection& conn) {
     const auto total = range_int{conn.recv_buf.len()};
     if (data == nullptr || conn.recv_buf.data() != data || total.value() == 0) return false;
 
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     if (parser.parse(data, total.value(), &req) != ParseStatus::Complete ||
         req.version == HttpVersion::Unknown || req.has_content_length || req.chunked ||
@@ -9523,8 +9523,8 @@ inline RequestPolicyBodyState inspect_request_policy_body(const Connection& conn
         return RequestPolicyBodyState::Invalid;
     const u8* data = conn.recv_buf.data();
     const u32 len = conn.recv_buf.len();
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete || req.path.ptr == nullptr ||
         req.path.len.value() == 0 || req.path.ptr[0] != '/')
@@ -9965,8 +9965,8 @@ inline bool apply_preserve_host_lowercase_request_policy(Connection& conn, u16 p
 
     const u8* data = conn.recv_buf.data();
     const u32 len = conn.recv_buf.len();
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete) return false;
     // HTTP request targets cannot carry a URI fragment (RFC 7230 §5.3); Envoy
@@ -10549,8 +10549,8 @@ inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, 
             ResponseReadDeadlineProfile::BodylessNonHeadContentLengthZero &&
         original_request_end != 0 && original_request_end == conn.req_initial_send_len &&
         conn.req_initial_send_len < total.value();
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     if (parser.parse(data, len, &req) != ParseStatus::Complete || req.header_count > kMaxHeaders)
         return false;
@@ -11429,7 +11429,7 @@ void on_upstream_request_sent(void* lp, Connection& conn, IoEvent ev) {
                    request_resendable_from_recv_buf(conn) &&
                    range_int{conn.recv_buf.len()}.value() <= conn.send_buf.capacity()) {
             const i64 initial_len = conn.req_initial_send_len;
-            decltype(conn.retry_req_send_len) saved_initial_len;
+            decltype(conn.retry_req_send_len) saved_initial_len = 0;
             if (!range_int{initial_len}.to(&saved_initial_len)) {
                 loop->close_conn(conn);
                 return;
@@ -11922,8 +11922,8 @@ void h2_on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
-    HttpResponseParser parser;
-    ParsedResponse resp;
+    HttpResponseParser parser{};
+    ParsedResponse resp{};
     range_int<0, __int128_t{UINT32_MAX} + 1> header;
     for (;;) {
         ParseStatus ps = ParseStatus::Incomplete;
@@ -12229,8 +12229,8 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
             // before the response serializer reuses its storage for the body.
             h2->async_synth_sent = h2->async_synth_len;
             conn.upstream_recv_buf.commit(length);
-            HttpResponseParser parser;
-            ParsedResponse response;
+            HttpResponseParser parser{};
+            ParsedResponse response{};
             parser.reset();
             response.reset();
             if (parser.parse(conn.upstream_recv_buf.data(),
@@ -12550,7 +12550,7 @@ void pump_response_read_deadline_body(Loop* loop, Connection& conn) {
             conn.on_send == &on_complete_response_sent<Loop>;
         const i64 combined_header_len = conn.response_header_buf.len();
         const i64 combined_body_len = conn.response_read_deadline_post_commit_declared_body;
-        i64 published_total;
+        i64 published_total = 0;
         const bool response_body_sent_valid =
             combined_header_len >= 0 && publish_body >= 0 &&
             try_sum(combined_header_len, publish_body, &published_total) &&
@@ -13300,8 +13300,8 @@ void handle_early_upstream_recv(Loop* loop, Connection& conn, IoEvent ev, bool s
         conn.on_upstream_recv = nullptr;
         return;
     }
-    HttpResponseParser resp_parser;
-    ParsedResponse resp;
+    HttpResponseParser resp_parser{};
+    ParsedResponse resp{};
     resp.reset();
     resp_parser.reset();
     const ParseStatus kParseStatus =
@@ -13378,8 +13378,8 @@ void on_body_send_with_early_response(void* lp, Connection& conn, IoEvent ev) {
     }
     conn.set_slots(nullptr, nullptr, &on_upstream_response<Loop>, nullptr);
 
-    HttpResponseParser probe;
-    ParsedResponse probe_resp;
+    HttpResponseParser probe{};
+    ParsedResponse probe_resp{};
     probe_resp.reset();
     probe.reset();
     const ParseStatus kParseStatus =
@@ -14769,8 +14769,8 @@ inline bool response_policy_suppress_head_admitted(const Connection& conn,
         policy.connection != ResponsePolicyConnection::Request)
         return false;
     if (conn.recv_buf.data() == nullptr || conn.recv_buf.len() == 0) return false;
-    HttpParser parser;
-    ParsedRequest req;
+    HttpParser parser{};
+    ParsedRequest req{};
     parser.reset();
     // ID4 (`host: .preserve`) admits a bare, non-empty `Upgrade` header with
     // no `Connection: upgrade` nomination -- "admitted" means only that the
@@ -15219,8 +15219,8 @@ inline ResponseReadDeadlineProfile classify_response_read_deadline_profile(
         return ResponseReadDeadlineProfile::None;
     const bool coalesced_get = inspect_response_read_deadline_coalesced_get_phase1(conn);
     const auto request_view_len = coalesced_get ? conn.req_header_end : conn.recv_buf.len();
-    HttpParser parser;
-    ParsedRequest request;
+    HttpParser parser{};
+    ParsedRequest request{};
     parser.reset();
     if (parser.parse(conn.recv_buf.data(), request_view_len, &request) != ParseStatus::Complete ||
         parser.header_end != request_view_len ||
@@ -15308,6 +15308,7 @@ inline bool build_bounded_local_response_bytes(const Connection& conn,
     *out_len = 0;
     if (out == nullptr) return false;
     u32 physical_body_len;
+    physical_body_len = 0;
     if (!range_int{policy.body.len.value()}.to(&physical_body_len)) return false;
     const auto capacity = range_int{out_cap};
     Http1BufferExtent pos;
@@ -15632,8 +15633,8 @@ inline bool fixed_upload_head_preconnect_failure_response_is_stable(
         !config.failure_policy_id_is_valid(conn.failure_policy_id))
         return false;
     const auto& policy = config.failure_policies[::rut::one_based_index(conn.failure_policy_id)];
-    HttpResponseParser parser;
-    ParsedResponse parsed;
+    HttpResponseParser parser{};
+    ParsedResponse parsed{};
     parser.reset();
     parsed.reset();
     if (parser.parse(response, response_len, &parsed) != ParseStatus::Complete ||
@@ -16402,7 +16403,7 @@ inline u32 strict_response_date(char* out, u64 now_us) {
         bool valid = false;
     };
     static thread_local DateCache cache{};
-    time_t second;
+    time_t second = 0;
     if (!bounded_quotient<1'000'000>(now_us).try_to_signed(&second)) return 0;
     if (cache.valid && cache.second == second) {
         __builtin_memcpy(out, cache.bytes, sizeof(cache.bytes));
@@ -16500,7 +16501,7 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         conn.req_body_mode != BodyMode::None || conn.req_body_remaining != 0 ||
         conn.req_header_end == 0 || conn.recv_buf.len() != conn.req_header_end)
         return false;
-    HttpParser parser;
+    HttpParser parser{};
     parser.reset();
     if (parser.parse(conn.recv_buf.data(), conn.recv_buf.len(), out_req) != ParseStatus::Complete ||
         parser.header_end != conn.req_header_end || out_req->method != HttpMethod::GET ||
@@ -16508,7 +16509,7 @@ inline bool redirect_legacy_authority_matches_listener(const RedirectAuthorityVi
         out_req->chunked || out_req->upgrade || out_req->has_upgrade_header)
         return false;
     const i64 target_len = out_req->path.len.value();
-    i64 target_start;
+    i64 target_start = 0;
     if (!byte_span_offset_within(conn.recv_buf.data(),
                                  conn.recv_buf.len(),
                                  out_req->path.ptr,
@@ -17367,8 +17368,8 @@ inline bool try_prebuilt_fixed_upload_head_configured_failure(
         // early-retirement profile and must remain zero-byte fail-closed.
         if (terminal_event &&
             domain == ConfiguredForwardFailureDomain::CompleteUnsupportedResponse) {
-            HttpResponseParser terminal_parser;
-            ParsedResponse terminal_response;
+            HttpResponseParser terminal_parser{};
+            ParsedResponse terminal_response{};
             terminal_parser.reset();
             terminal_response.reset();
             if (terminal_parser.parse(conn.upstream_recv_buf.data(),
@@ -17790,8 +17791,8 @@ void on_upstream_response(void* lp, Connection& conn, IoEvent ev) {
         return;
     }
 
-    HttpResponseParser resp_parser;
-    ParsedResponse resp;
+    HttpResponseParser resp_parser{};
+    ParsedResponse resp{};
 parse_next_response:
     ParseStatus ps = ParseStatus::Incomplete;
     auto resp_admission = HttpResponseAdmissionLedger::try_admit(
@@ -18173,8 +18174,8 @@ parse_next_response:
             loop->close_conn(conn);
             return;
         }
-        HttpResponseParser output_parser;
-        ParsedResponse output_response;
+        HttpResponseParser output_parser{};
+        ParsedResponse output_response{};
         output_parser.reset();
         output_response.reset();
         const u32 output_len = conn.response_header_buf.len();
