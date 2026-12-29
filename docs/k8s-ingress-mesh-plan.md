@@ -1,7 +1,7 @@
 # Rut 支持 Kubernetes Ingress / Gateway API 与 Service Mesh 实施计划
 
 基线：`origin/main` `1c21d09fb`（截至 `#1624` 与 SafeCpp `#1630`–`#1633`）。  
-关联文档：[envoy-replacement-gaps.md](envoy-replacement-gaps.md)、[kong-plan.md](kong-plan.md)、[kong-mapping.md](kong-mapping.md)（`K133`）、[ingress-translation.md](ingress-translation.md)、[config-snapshots.md](config-snapshots.md)、[language-card.md](language-card.md)。
+关联文档：[envoy-compatibility-plan.md](envoy-compatibility-plan.md)、[envoy-replacement-gaps.md](envoy-replacement-gaps.md)、[kong-plan.md](kong-plan.md)、[kong-mapping.md](kong-mapping.md)（`K133`）、[ingress-translation.md](ingress-translation.md)、[config-snapshots.md](config-snapshots.md)、[language-card.md](language-card.md)。
 
 本文档定义 Rut 替代 **Envoy（Ingress / Gateway / Sidecar）** 与 **Linkerd（Service Mesh）** 的总体架构、能力缺口、分阶段实施计划与合入门槛。
 
@@ -102,10 +102,16 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 - **匹配路径**：在 `SSL_CTX_set_tlsext_servername_callback` 中读取当前 RCU `SniCertTable`，按规范化小写 SNI 精确匹配 → 单级通配匹配 → 默认回退，调用 `SSL_set_SSL_CTX` 切换上下文。
 - **内存安全**：旧快照在所有已开始握手的连接释放 `SSL*` 引用后由既定 RCU epoch 回收；证书解析/校验失败 fail-closed，保留旧快照不变。
 
-### 4.3 快照下发契约（控制面 ↔ 数据面）
+### 4.3 `rut-runtime` 原生产物 Hotload 与安全卸载（慢路径闭环）
+
+- **现状缺口**：[`src/native_program.cc`](../src/native_program.cc) 已实现匿名 sealed `memfd` + `dlopen(RTLD_NOW | RTLD_LOCAL)`，[`config_reload_batch.h`](../include/rut/runtime/config_reload_batch.h) 已实现跨 shard RCU 切换，但 [`src/main.cc`](../src/main.cc) 目前仅能在启动时预加载的双静态程序间切换。
+- **闭环设计**：运行期持续接收控制面编译的新 `.so` 产物 → 校验 ABI 版本与 SHA-256/签名 → `memfd` + `dlopen` 构建新 `RouteConfig` → 通过 `ConfigReloadBatch` RCU 发布。旧 `.so` 不得在 `Installed` 时立即 `dlclose`，必须等待**所有 shard 的旧 epoch 在途引用计数归零**后再安全 `dlclose` 并回收内存，避免长连接或挂起异步帧触发 UAF。
+- **Hotload vs. 滚动重启边界**：路由、策略、Endpoint、证书变更默认全部走 Hotload（不断长连接、无双倍 Pod 内存峰值）；仅当 `rut-serve` 运行时升级、监听端口/资源规格变更或启用 `noexec` 不可变安全档位时才执行 K8s Rolling Update。
+
+### 4.4 快照下发契约（控制面 ↔ 数据面）
 
 - **传输**：本地 Unix Domain Socket（带长度前缀帧）或同目录 `write + fsync + atomic rename` 的 mmap 快照文件（与现有 [config-snapshots.md](config-snapshots.md) 信任边界一致）。
-- **帧格式**：固定 Header（`magic`、`schema_version`、`generation`、`payload_len`、`sha256`）+ 定长紧凑表，无动态解析树或递归结构；数据面控制线程做完整边界与校验和验证后再通过 `ConfigReloadBatch` / RCU 发布，任何非法输入 fail-closed 并返回明确 NACK 错误码。
+- **帧格式**：固定 Header（`magic`、`schema_version`、`generation`、`payload_len`、`sha256`）+ 定长紧凑表，无动态解析树或递归结构；数据面控制线程做完整边界与校验和验证后再通过 `ConfigReloadBatch` / RCU 发布，采用 `prepare → commit → ACK(generation)/NACK(reason)` 事务反馈，任何非法输入 fail-closed 保留旧版本。
 
 ---
 
