@@ -78,9 +78,15 @@ public:
     // Reclaims every entry whose retired_generation < min_pinned_generation.
     [[nodiscard]] i64 reclaim_quiescent(u64 min_pinned_generation);
 
-    // Reclaims every entry whose config_ptr is not present in active_configs.
+    // Reclaims every entry whose non-null config_ptr is absent from BOTH
+    // active_configs (per-shard active_config) AND inflight_request_configs
+    // (all active per-connection request_config pins). Inspecting shard
+    // active_config alone is NOT a safe RCU grace-period check because
+    // in-flight requests may still pin an older config.
     [[nodiscard]] i64 reclaim_unreferenced(const RouteConfig* const* active_configs,
-                                           i64 shard_count);
+                                           i64 active_count,
+                                           const RouteConfig* const* inflight_request_configs,
+                                           i64 inflight_request_count);
 
     // Reclaims all entries only when no shard reports still referencing old
     // state. Fails closed (reclaims 0) on null mask with positive shard_count.
@@ -118,6 +124,18 @@ public:
           active_retire_fn_(initial_retire_fn) {
         valid_count_ = shard_count_.try_set(raw_shard_count) && raw_shard_count > 0 &&
                        checked_index_range<N>::try_make(shard_count_.value(), &indices_);
+        if (valid_count_) {
+            u64 max_existing_ticket = 0;
+            for (const auto index : indices_) {
+                const u64 shard_ticket = index.at(shards_).control.tracked_ticket();
+                if (shard_ticket > max_existing_ticket) max_existing_ticket = shard_ticket;
+            }
+            if (max_existing_ticket >= ShardControlBlock::kTrackedMaxTicket) {
+                next_ticket_ = 0;
+            } else {
+                next_ticket_ = max_existing_ticket + 1;
+            }
+        }
     }
 
     HotloadCoordinator(const HotloadCoordinator&) = delete;
@@ -297,10 +315,12 @@ public:
                     return HotloadCommitState::Degraded;
                 }
                 // Candidate was installed on at least one shard before rollback, so retire
-                // it through the epoch ring rather than freeing synchronously.
+                // it through the epoch ring under its own candidate_generation_ rather than
+                // active_generation_ or freeing synchronously — requests admitted during the
+                // partial install may still pin candidate_generation_.
                 if (candidate_config_ != nullptr || candidate_handle_ != nullptr ||
                     candidate_retire_fn_ != nullptr) {
-                    const auto enq = retired_ring_.enqueue(active_generation_,
+                    const auto enq = retired_ring_.enqueue(candidate_generation_,
                                                            candidate_config_,
                                                            candidate_handle_,
                                                            candidate_retire_fn_);
@@ -329,13 +349,20 @@ public:
         return retired_ring_.reclaim_by_mask(shard_still_referencing_old, shard_count_.value());
     }
 
-    [[nodiscard]] i64 reclaim_unreferenced_by_shards() {
+    // Reclaims retired artifacts only after confirming that neither any shard's
+    // active_config nor any in-flight request's pinned config (e.g.
+    // conn.request_config) still references them. Inspecting shard.active_config
+    // alone is insufficient because in-flight requests can retain an older pin
+    // after every shard adopts the replacement config.
+    [[nodiscard]] i64 reclaim_after_pin_scan(const RouteConfig* const* inflight_request_configs,
+                                             i64 inflight_request_count) {
         if (!valid_count_) return 0;
         const RouteConfig* active_ptrs[N]{};
         for (const auto index : indices_) {
             index.at(active_ptrs) = index.at(shards_).active_config.config_ptr();
         }
-        return retired_ring_.reclaim_unreferenced(active_ptrs, shard_count_.value());
+        return retired_ring_.reclaim_unreferenced(
+            active_ptrs, shard_count_.value(), inflight_request_configs, inflight_request_count);
     }
 
 private:

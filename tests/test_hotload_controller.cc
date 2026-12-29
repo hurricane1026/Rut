@@ -109,9 +109,19 @@ TEST(hotload_controller, epoch_ring_selective_unreferenced_and_mask_reclamation)
     REQUIRE(ring.enqueue(2, &configs[1], &h1, fake_retire_fn) == HotloadStatus::Ok);
     REQUIRE(ring.enqueue(3, &configs[2], &h2, fake_retire_fn) == HotloadStatus::Ok);
 
-    // Shard 0 references configs[0], shard 1 references configs[2] -> only configs[1] reclaimed.
+    // Shard 0 references configs[0], shard 1 references configs[2], and an
+    // in-flight request still pins configs[1] -> nothing reclaimed yet!
     const RouteConfig* active_ptrs[2] = {&configs[0], &configs[2]};
-    CHECK_EQ(ring.reclaim_unreferenced(active_ptrs, 2), 1);
+    const RouteConfig* inflight_ptrs[1] = {&configs[1]};
+    CHECK_EQ(ring.reclaim_unreferenced(active_ptrs, 2, inflight_ptrs, 1), 0);
+    CHECK_EQ(h1.retire_calls, 0);
+
+    // Null inflight array with positive count fails closed.
+    CHECK_EQ(ring.reclaim_unreferenced(active_ptrs, 2, nullptr, 1), 0);
+    CHECK_EQ(h1.retire_calls, 0);
+
+    // Once the in-flight request finishes, only configs[1] is reclaimed.
+    CHECK_EQ(ring.reclaim_unreferenced(active_ptrs, 2, nullptr, 0), 1);
     CHECK_EQ(h0.retire_calls, 0);
     CHECK_EQ(h1.retire_calls, 1);
     CHECK_EQ(h2.retire_calls, 0);
@@ -379,15 +389,27 @@ TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
         CHECK(shards[0].active_config.config_ptr() == cfg1);
         CHECK(shards[1].active_config.config_ptr() == cfg1);
 
-        // Candidate h2 is parked in retired_ring_ until epoch drain.
+        // Candidate h2 is parked in retired_ring_ under its own candidate_generation_ (2).
         CHECK_EQ(coord.retired_count(), 1);
+        CHECK_EQ(h2.retire_calls, 0);
+
+        // Requests admitted during the partial install at gen 2 may still be in flight:
+        // reclaim_quiescent(2) must NOT reclaim the rolled-back gen-2 candidate!
+        CHECK_EQ(coord.reclaim_quiescent(2), 0);
+        CHECK_EQ(h2.retire_calls, 0);
+
+        // Even though both shards' active_config is back on cfg1, if an in-flight
+        // request still pins cfg2, reclaim_after_pin_scan must NOT reclaim h2.
+        const RouteConfig* inflight_pins[1] = {cfg2};
+        CHECK_EQ(coord.reclaim_after_pin_scan(inflight_pins, 1), 0);
         CHECK_EQ(h2.retire_calls, 0);
 
         const bool still_busy[2] = {true, false};
         CHECK_EQ(coord.reclaim_retired(still_busy), 0);
         CHECK_EQ(h2.retire_calls, 0);
 
-        CHECK_EQ(coord.reclaim_unreferenced_by_shards(), 1);
+        // Once all gen-2 pins have drained (min_pinned_generation == 3), h2 is reclaimed.
+        CHECK_EQ(coord.reclaim_quiescent(3), 1);
         CHECK_EQ(h2.retire_calls, 1);
         CHECK_EQ(coord.retired_count(), 0);
         CHECK_EQ(h1.retire_calls, 0);
@@ -555,12 +577,81 @@ TEST(hotload_controller, coordinator_real_spawned_shards_ack) {
         CHECK(shards[0].active_config.config_ptr() == cfg2);
         CHECK(shards[1].active_config.config_ptr() == cfg2);
         CHECK_EQ(h1.retire_calls, 0);
-        CHECK_EQ(coord.reclaim_unreferenced_by_shards(), 1);
+        // Simulate an in-flight request still pinning cfg1 after both shards moved to cfg2.
+        const RouteConfig* inflight[1] = {cfg1};
+        CHECK_EQ(coord.reclaim_after_pin_scan(inflight, 1), 0);
+        CHECK_EQ(h1.retire_calls, 0);
+        // After all in-flight requests drain, h1 is safely reclaimed.
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 1);
         CHECK_EQ(h1.retire_calls, 1);
     }
 
     shards[0].active_config.set_borrowed(nullptr);
     shards[1].active_config.set_borrowed(nullptr);
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
+}
+
+TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_history) {
+    static Shard<RealLoop> shards[2];
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(2).has_value());
+    auto* cfg1 = &configs[0];
+    auto* cfg2 = &configs[1];
+
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+    shards[0].thread_spawned = true;
+    shards[1].thread_spawned = true;
+
+    // Simulate prior tracked reloads having completed up to ticket 10 on shard 0
+    // and ticket 7 on shard 1 before this HotloadCoordinator is constructed.
+    {
+        ConfigReloadBatch<RealLoop, 2> prior(shards, 2);
+        REQUIRE(prior.begin(cfg1, 7) == ConfigBatchStart::Started);
+        u64 t0 = 0;
+        u64 t1 = 0;
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg1);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg1);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        REQUIRE(prior.consume(7));
+
+        REQUIRE(shards[0].control.queue_tracked(cfg1, 10));
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg1);
+        shards[0].control.finish_tracked(t0, true);
+        REQUIRE(shards[0].control.consume_tracked(10));
+    }
+    CHECK_EQ(shards[0].control.tracked_ticket(), 10u);
+    CHECK_EQ(shards[1].control.tracked_ticket(), 7u);
+
+    FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
+    FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
+    {
+        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
+
+        u64 t0 = 0;
+        u64 t1 = 0;
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg2);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg2);
+        CHECK_EQ(t0, 11u);
+        CHECK_EQ(t1, 11u);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        CHECK(coord.poll_commit() == HotloadCommitState::Ack);
+        CHECK_EQ(coord.active_generation(), 2u);
+    }
+
+    shards[0].thread_spawned = false;
+    shards[1].thread_spawned = false;
     shards[0].shutdown();
     shards[1].shutdown();
     close(first.value());

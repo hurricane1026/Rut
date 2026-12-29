@@ -120,23 +120,38 @@ i64 HotloadEpochRing::reclaim_quiescent(u64 min_pinned_generation) {
 }
 
 i64 HotloadEpochRing::reclaim_unreferenced(const RouteConfig* const* active_configs,
-                                           i64 shard_count) {
-    if (shard_count < 0 || (shard_count > 0 && active_configs == nullptr)) return 0;
+                                           i64 active_count,
+                                           const RouteConfig* const* inflight_request_configs,
+                                           i64 inflight_request_count) {
+    if (active_count < 0 || (active_count > 0 && active_configs == nullptr)) return 0;
+    if (inflight_request_count < 0 ||
+        (inflight_request_count > 0 && inflight_request_configs == nullptr))
+        return 0;
     checked_index_range<kMaxRetiredArtifacts> active_range{};
     if (!checked_index_range<kMaxRetiredArtifacts>::try_make(count_.value(), &active_range))
         return 0;
     checked_index_range<kMaxShards> shard_range{};
-    if (shard_count > 0 && !checked_index_range<kMaxShards>::try_make(shard_count, &shard_range))
+    if (active_count > 0 && !checked_index_range<kMaxShards>::try_make(active_count, &shard_range))
         return 0;
+    range_int<0> request_limit{};
+    if (!request_limit.try_set(inflight_request_count)) return 0;
 
     range_int<0, kMaxRetiredArtifacts + 1> write_idx{};
     range_int<0, kMaxRetiredArtifacts + 1> reclaimed{};
     for (const auto index : active_range) {
         Entry& entry = index.at(entries_);
-        bool referenced = false;
-        if (entry.config_ptr != nullptr && shard_count > 0) {
+        bool referenced = (entry.config_ptr == nullptr);
+        if (!referenced && active_count > 0) {
             for (const auto shard_idx : shard_range) {
                 if (active_configs[shard_idx.index()] == entry.config_ptr) {
+                    referenced = true;
+                    break;
+                }
+            }
+        }
+        if (!referenced && request_limit.value() > 0) {
+            for (range_int<0> req_idx{}; req_idx < request_limit.value(); ++req_idx) {
+                if (inflight_request_configs[req_idx.index()] == entry.config_ptr) {
                     referenced = true;
                     break;
                 }

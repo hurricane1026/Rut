@@ -75,6 +75,10 @@ struct alignas(64) ShardControlBlock {
         return shift_left_bits<kTrackedPhaseBits>(ticket) | tracked_phase_bits(phase);
     }
 
+    [[nodiscard]] u64 tracked_ticket() const {
+        return shift_right_bits<kTrackedPhaseBits>(tracked_state.load(std::memory_order_acquire));
+    }
+
     // One control thread owns submission, cancellation and consumption.
     [[nodiscard]] bool can_queue_tracked(u64 ticket) const {
         const u64 previous = tracked_state.load(std::memory_order_acquire);
