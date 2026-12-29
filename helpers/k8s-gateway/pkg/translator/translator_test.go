@@ -205,13 +205,12 @@ func TestHTTPRouteOrderingAndReferenceGrant(t *testing.T) {
 		t.Fatalf("permitted cross-namespace backend %s must receive an upstream_id", sharedKey)
 	}
 
-	// Verify generated .rut source contains expected Rut constructs.
+	// Verify generated .rut source uses @host("...") and explicit header presence checks.
 	for _, want := range []string{
 		"listen :8080",
-		`route POST "/api/auth"`,
+		`@host("api.example.com") route POST "/api/auth"`,
 		`req.path == "/api/auth"`,
-		`host == "api.example.com"`,
-		`req.header("X-Tenant").or("") == "acme"`,
+		`req.header("X-Tenant") != nil && req.header("X-Tenant").or("") == "acme"`,
 		`req.set("X-Gateway", "rut")`,
 		`req.remove("X-Internal")`,
 		`target_transform: { strip_prefix: "/api/v1", replace_prefix: "/v1", mode: .rawPrefix }`,
@@ -224,6 +223,447 @@ func TestHTTPRouteOrderingAndReferenceGrant(t *testing.T) {
 		if !strings.Contains(res.RutSource, want) {
 			t.Errorf("generated .rut missing %q:\n%s", want, res.RutSource)
 		}
+	}
+}
+
+func TestRejectedHTTPRouteExcludedFromConfig(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{
+			{
+				Metadata: model.ObjectMeta{Name: "edge", Namespace: "prod"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "orphan-svc", 8080, "10.0.9.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "orphan-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "nonexistent-gw"}},
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/orphan"}}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "orphan-svc", Port: 8080}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.HTTPRouteStatuses) != 1 || res.HTTPRouteStatuses[0].Accepted || res.HTTPRouteStatuses[0].Reason != ReasonNoMatchingParent {
+		t.Fatalf("expected NoMatchingParent status, got %+v", res.HTTPRouteStatuses)
+	}
+	if len(res.Routes) != 0 || len(res.UpstreamIDs) != 0 {
+		t.Fatalf("rejected route must not emit routes or upstream IDs: routes=%d upstreams=%d", len(res.Routes), len(res.UpstreamIDs))
+	}
+	if strings.Contains(res.RutSource, "/orphan") || strings.Contains(res.RutSource, "10.0.9.1") {
+		t.Fatalf("rejected route leaked into .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestListenerAllowedRoutesNamespaces(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{
+			{
+				Metadata: model.ObjectMeta{Name: "gw-same", Namespace: "infra"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}}, // default = Same
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "gw-all", Namespace: "infra"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{{
+						Name: "http", Port: 8081, Protocol: "HTTP",
+						AllowedRoutes: &model.AllowedRoutes{Namespaces: &model.RouteNamespaces{From: "All"}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "gw-selector", Namespace: "infra"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{{
+						Name: "http", Port: 8082, Protocol: "HTTP",
+						AllowedRoutes: &model.AllowedRoutes{Namespaces: &model.RouteNamespaces{From: "Selector"}},
+					}},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("app", "svc-a", 80, "10.1.1.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "blocked-by-same", Namespace: "app"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Namespace: "infra", Name: "gw-same"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/same"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc-a", Port: 80}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "allowed-by-all", Namespace: "app"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Namespace: "infra", Name: "gw-all"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/all"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc-a", Port: 80}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "blocked-by-selector", Namespace: "app"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Namespace: "infra", Name: "gw-selector"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/sel"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc-a", Port: 80}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	byName := make(map[string]HTTPRouteStatus)
+	for _, st := range res.HTTPRouteStatuses {
+		byName[st.Name] = st
+	}
+	if byName["blocked-by-same"].Accepted || byName["blocked-by-same"].Reason != ReasonNotAllowedByListeners {
+		t.Fatalf("expected blocked-by-same NotAllowedByListeners, got %+v", byName["blocked-by-same"])
+	}
+	if !byName["allowed-by-all"].Accepted {
+		t.Fatalf("expected allowed-by-all Accepted=true, got %+v", byName["allowed-by-all"])
+	}
+	if byName["blocked-by-selector"].Accepted || byName["blocked-by-selector"].Reason != ReasonNotAllowedByListeners {
+		t.Fatalf("expected blocked-by-selector NotAllowedByListeners, got %+v", byName["blocked-by-selector"])
+	}
+	if strings.Contains(res.RutSource, "/same") || strings.Contains(res.RutSource, "/sel") {
+		t.Fatalf("disallowed routes leaked into .rut:\n%s", res.RutSource)
+	}
+	if !strings.Contains(res.RutSource, `route "/all"`) {
+		t.Fatalf("allowed route missing from .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestHTTPSAndTLSListenersExplicitlyRejected(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{
+			{
+				Metadata: model.ObjectMeta{Name: "tls-only", Namespace: "prod"},
+				Spec: model.GatewaySpec{
+					Listeners: []model.Listener{
+						{Name: "https", Port: 443, Protocol: "HTTPS"},
+						{Name: "tls", Port: 8443, Protocol: "TLS"},
+					},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "tls-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					ParentRefs: []model.ParentReference{{Name: "tls-only"}},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.GatewayStatuses) != 1 || res.GatewayStatuses[0].Accepted || res.GatewayStatuses[0].Reason != ReasonUnsupportedProtocol {
+		t.Fatalf("expected Gateway Accepted=false UnsupportedProtocol, got %+v", res.GatewayStatuses)
+	}
+	for _, ls := range res.GatewayStatuses[0].Listeners {
+		if ls.Accepted || ls.Reason != ReasonUnsupportedProtocol {
+			t.Fatalf("expected listener %s UnsupportedProtocol, got %+v", ls.Name, ls)
+		}
+	}
+	if res.ListenPort != 0 || strings.Contains(res.RutSource, "listen :") {
+		t.Fatalf("must not emit cleartext listen for HTTPS/TLS-only Gateway:\n%s", res.RutSource)
+	}
+	if len(res.HTTPRouteStatuses) != 1 || res.HTTPRouteStatuses[0].Accepted {
+		t.Fatalf("route targeting rejected TLS listener must not be accepted: %+v", res.HTTPRouteStatuses)
+	}
+}
+
+func TestExactPathPreservesLessSpecificPrefixFallback(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "exact-svc", 8080, "10.2.0.1"),
+			makeEndpointSlice("default", "root-svc", 8080, "10.2.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "fallback-test", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{
+						{
+							Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "exact-svc", Port: 8080}},
+						},
+						{
+							Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+							BackendRefs: []model.HTTPBackendRef{{Name: "root-svc", Port: 8080}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	// Inside route "/api", exact-svc is svc_1 and root-svc is svc_2.
+	// When req.path == "/api" is false (e.g. /api/users), it must fall through to svc_2, NOT return 404!
+	apiBlockIdx := strings.Index(res.RutSource, `route "/api" {`)
+	rootBlockIdx := strings.Index(res.RutSource, `route "/" {`)
+	if apiBlockIdx < 0 || rootBlockIdx < 0 {
+		t.Fatalf("missing expected route blocks:\n%s", res.RutSource)
+	}
+	apiBlock := res.RutSource[apiBlockIdx:rootBlockIdx]
+	if !strings.Contains(apiBlock, `if req.path == "/api"`) ||
+		!strings.Contains(apiBlock, `return forward(svc_1, load_balance: .roundRobin)`) ||
+		!strings.Contains(apiBlock, `return forward(svc_2, load_balance: .roundRobin)`) {
+		t.Fatalf("route \"/api\" did not preserve less-specific fallback:\n%s", apiBlock)
+	}
+	if strings.Contains(apiBlock, "return 404") {
+		t.Fatalf("route \"/api\" must not return 404 when unconditional \"/\" fallback exists:\n%s", apiBlock)
+	}
+}
+
+func TestMultiBackendAndZeroWeightFailClosed(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc-a", 8080, "10.3.0.1"),
+			makeEndpointSlice("default", "svc-b", 8080, "10.3.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "multi-backend", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/split"}}},
+						BackendRefs: []model.HTTPBackendRef{
+							{Name: "svc-a", Port: 8080, Weight: int32Ptr(80)},
+							{Name: "svc-b", Port: 8080, Weight: int32Ptr(20)},
+						},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "one-active-one-zero", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/active"}}},
+						BackendRefs: []model.HTTPBackendRef{
+							{Name: "svc-a", Port: 8080, Weight: int32Ptr(10)},
+							{Name: "svc-b", Port: 8080, Weight: int32Ptr(0)},
+						},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "all-zero", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/zero"}}},
+						BackendRefs: []model.HTTPBackendRef{
+							{Name: "svc-a", Port: 8080, Weight: int32Ptr(0)},
+						},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	byName := make(map[string]HTTPRouteStatus)
+	for _, st := range res.HTTPRouteStatuses {
+		byName[st.Name] = st
+	}
+	if byName["multi-backend"].ResolvedRefs || byName["multi-backend"].Reason != ReasonUnsupportedValue {
+		t.Fatalf("expected multi-backend UnsupportedValue, got %+v", byName["multi-backend"])
+	}
+	if !byName["one-active-one-zero"].ResolvedRefs {
+		t.Fatalf("expected one-active-one-zero ResolvedRefs=true, got %+v", byName["one-active-one-zero"])
+	}
+	if byName["all-zero"].ResolvedRefs || byName["all-zero"].Reason != ReasonUnsupportedValue {
+		t.Fatalf("expected all-zero UnsupportedValue, got %+v", byName["all-zero"])
+	}
+	if strings.Contains(res.RutSource, "/split") || strings.Contains(res.RutSource, "/zero") {
+		t.Fatalf("rejected multi-backend/all-zero rules must be excluded from .rut:\n%s", res.RutSource)
+	}
+	if !strings.Contains(res.RutSource, `route "/active"`) {
+		t.Fatalf("single active backend route missing:\n%s", res.RutSource)
+	}
+}
+
+func TestRequestRedirectPreservesRequestPathWhenNoPathModifier(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "https-redirect", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/app"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Scheme:     "https",
+								StatusCode: 301,
+							},
+						}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if strings.Contains(res.RutSource, `target_path: "/app"`) {
+		t.Fatalf("redirect without Path modifier must not overwrite req.path with static match prefix:\n%s", res.RutSource)
+	}
+	if !strings.Contains(res.RutSource, `resp.set("Location", "https://" + redirectHost + req.path)`) {
+		t.Fatalf("expected Location preserving req.path, got:\n%s", res.RutSource)
+	}
+}
+
+func TestRejectColonParameterPathSegment(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "files", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "colon-path", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/files/:name"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "files", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	if _, err := Translate(snap); err == nil {
+		t.Fatal("expected error for literal path segment starting with ':', got nil")
+	}
+}
+
+func TestHeaderMatchEmptyValueChecksPresenceExplicitly(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc", 8080, "10.0.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "empty-hdr", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/flag"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Flag", Value: ""}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	want := `req.header("X-Flag") != nil && req.header("X-Flag").or("") == ""`
+	if !strings.Contains(res.RutSource, want) {
+		t.Fatalf("expected explicit header presence check %q, got:\n%s", want, res.RutSource)
+	}
+}
+
+func TestServicePortToEndpointSliceTargetPortMapping(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{
+				Metadata: model.ObjectMeta{Name: "multi-port-svc", Namespace: "prod"},
+				Spec: model.ServiceSpec{
+					Ports: []model.ServicePort{
+						{Name: "http", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}},
+						{Name: "metrics", Port: 9090, TargetPort: model.IntOrString{IntVal: 9100}},
+					},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			{
+				Metadata: model.ObjectMeta{
+					Name:      "multi-port-svc-slice",
+					Namespace: "prod",
+					Labels:    map[string]string{ServiceNameLabel: "multi-port-svc"},
+				},
+				AddressType: "IPv4",
+				Ports: []model.EndpointPort{
+					{Name: "http", Port: 8080},
+					{Name: "metrics", Port: 9100},
+				},
+				Endpoints: []model.Endpoint{
+					{Addresses: []string{"10.5.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}},
+				},
+			},
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "web", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "multi-port-svc", Port: 80}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if len(res.OrderedBackends) != 1 || len(res.OrderedBackends[0].IPv4Endpoints) != 1 || res.OrderedBackends[0].IPv4Endpoints[0] != "10.5.0.1:8080" {
+		t.Fatalf("expected Service port 80 -> EndpointSlice targetPort 8080, got %+v", res.OrderedBackends)
 	}
 }
 
@@ -356,8 +796,9 @@ func TestIngressV1TranslationAndDeterminism(t *testing.T) {
 		t.Fatalf("expected / last, got %s", resA.Routes[3].PathValue)
 	}
 
-	// Both hosts sharing /api/v2 must be grouped into a single top-level route "/api/v2" block.
-	if strings.Count(resA.RutSource, `route "/api/v2"`) != 1 {
-		t.Fatalf("expected single grouped route \"/api/v2\" block, got:\n%s", resA.RutSource)
+	// Each host uses normalized @host("...") scope.
+	if !strings.Contains(resA.RutSource, `@host("app.example.com") route "/api/v2"`) ||
+		!strings.Contains(resA.RutSource, `@host("admin.example.com") route "/api/v2"`) {
+		t.Fatalf("expected @host scoped routes, got:\n%s", resA.RutSource)
 	}
 }

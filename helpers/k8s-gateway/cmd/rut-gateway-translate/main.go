@@ -83,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *outEndpointsPath != "" {
-		epSnap, err := snapshot.BuildEndpointSnapshot(*generation, clusterSnap.EndpointSlices, res.UpstreamIDs, nil)
+		epSnap, err := snapshot.BuildEndpointSnapshotWithServices(*generation, clusterSnap.EndpointSlices, clusterSnap.Services, res.UpstreamIDs, nil)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: build endpoint snapshot: %v\n", err)
 			return 1

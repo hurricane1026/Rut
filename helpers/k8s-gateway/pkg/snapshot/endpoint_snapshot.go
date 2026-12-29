@@ -112,6 +112,19 @@ func BuildEndpointSnapshot(
 	upstreamIDs map[model.BackendKey]uint32,
 	zoneMap map[string]uint16,
 ) (*EndpointSnapshot, error) {
+	return BuildEndpointSnapshotWithServices(generation, slices, nil, upstreamIDs, zoneMap)
+}
+
+// BuildEndpointSnapshotWithServices converts Kubernetes EndpointSlices using
+// optional Service port mappings (Port -> Name/TargetPort) into a validated,
+// sorted EndpointSnapshot.
+func BuildEndpointSnapshotWithServices(
+	generation uint64,
+	slices []model.EndpointSlice,
+	services []model.Service,
+	upstreamIDs map[model.BackendKey]uint32,
+	zoneMap map[string]uint16,
+) (*EndpointSnapshot, error) {
 	if generation == 0 {
 		return nil, ErrInvalidGeneration
 	}
@@ -143,7 +156,7 @@ func BuildEndpointSnapshot(
 		}
 	}
 
-	// Index EndpointSlices by (namespace, serviceName).
+	// Index EndpointSlices and Services by (namespace, serviceName).
 	type svcKey struct {
 		ns  string
 		svc string
@@ -160,6 +173,15 @@ func BuildEndpointSnapshot(
 		}
 		k := svcKey{ns: ns, svc: svcName}
 		bySvc[k] = append(bySvc[k], es)
+	}
+
+	svcMap := make(map[svcKey]*model.Service, len(services))
+	for i := range services {
+		ns := services[i].Metadata.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		svcMap[svcKey{ns: ns, svc: services[i].Metadata.Name}] = &services[i]
 	}
 
 	// Sort backend keys by strictly ascending upstream_id.
@@ -191,12 +213,14 @@ func BuildEndpointSnapshot(
 		if ns == "" {
 			ns = "default"
 		}
-		matchingSlices := bySvc[svcKey{ns: ns, svc: b.key.Service}]
+		sk := svcKey{ns: ns, svc: b.key.Service}
+		matchingSlices := bySvc[sk]
+		svcObj := svcMap[sk]
 		var groupEps []EndpointRecord
 		seen := make(map[EndpointRecord]struct{})
 
 		for _, es := range matchingSlices {
-			targetPort, ok := resolveEndpointSlicePort(es, b.key.Port)
+			targetPort, ok := model.ResolveEndpointSlicePort(es, svcObj, b.key.Port)
 			if !ok || targetPort == 0 {
 				continue
 			}
@@ -258,26 +282,6 @@ func BuildEndpointSnapshot(
 	}
 
 	return snap, nil
-}
-
-func resolveEndpointSlicePort(es model.EndpointSlice, servicePort uint16) (uint16, bool) {
-	if len(es.Ports) == 0 {
-		if servicePort == 0 {
-			return 0, false
-		}
-		return servicePort, true
-	}
-	for _, p := range es.Ports {
-		if p.Port == servicePort && p.Port > 0 {
-			return p.Port, true
-		}
-	}
-	// If the EndpointSlice exposes a single targetPort (e.g. Service port 80 -> targetPort 8080),
-	// bind to that targetPort.
-	if len(es.Ports) == 1 && es.Ports[0].Port > 0 {
-		return es.Ports[0].Port, true
-	}
-	return 0, false
 }
 
 func endpointFlagsFromConditions(cond model.EndpointConditions) (uint8, bool) {

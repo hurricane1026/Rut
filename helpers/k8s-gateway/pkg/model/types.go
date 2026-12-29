@@ -5,7 +5,62 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 )
+
+// IntOrString unmarshals a Kubernetes port field that may be either a numeric
+// port (uint16) or a named port (string).
+type IntOrString struct {
+	IntVal uint16
+	StrVal string
+}
+
+func (ios *IntOrString) UnmarshalJSON(data []byte) error {
+	if len(data) == 0 || string(data) == "null" {
+		*ios = IntOrString{}
+		return nil
+	}
+	if data[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*ios = IntOrString{StrVal: s}
+		return nil
+	}
+	n, err := strconv.ParseUint(string(data), 10, 16)
+	if err != nil {
+		return fmt.Errorf("invalid IntOrString %s: %w", string(data), err)
+	}
+	*ios = IntOrString{IntVal: uint16(n)}
+	return nil
+}
+
+func (ios IntOrString) MarshalJSON() ([]byte, error) {
+	if ios.StrVal != "" {
+		return json.Marshal(ios.StrVal)
+	}
+	return json.Marshal(ios.IntVal)
+}
+
+// Service models core/v1 Service for port -> targetPort/name resolution.
+type Service struct {
+	APIVersion string      `json:"apiVersion,omitempty"`
+	Kind       string      `json:"kind,omitempty"`
+	Metadata   ObjectMeta  `json:"metadata"`
+	Spec       ServiceSpec `json:"spec"`
+}
+
+type ServiceSpec struct {
+	Ports []ServicePort `json:"ports,omitempty"`
+}
+
+type ServicePort struct {
+	Name       string      `json:"name,omitempty"`
+	Protocol   string      `json:"protocol,omitempty"`
+	Port       uint16      `json:"port"`
+	TargetPort IntOrString `json:"targetPort,omitempty"`
+}
 
 // ObjectMeta holds standard Kubernetes object metadata fields.
 type ObjectMeta struct {
@@ -273,7 +328,83 @@ type ClusterSnapshot struct {
 	HTTPRoutes      []HTTPRoute      `json:"httpRoutes,omitempty"`
 	ReferenceGrants []ReferenceGrant `json:"referenceGrants,omitempty"`
 	Ingresses       []Ingress        `json:"ingresses,omitempty"`
+	Services        []Service        `json:"services,omitempty"`
 	EndpointSlices  []EndpointSlice  `json:"endpointSlices,omitempty"`
+}
+
+// ResolveEndpointSlicePort resolves the target endpoint port for a Service port
+// against an EndpointSlice, using the Service's Port -> (Name / TargetPort)
+// mapping when available.
+func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16) (uint16, bool) {
+	if svc != nil {
+		var matchedSP *ServicePort
+		for i := range svc.Spec.Ports {
+			if svc.Spec.Ports[i].Port == servicePort {
+				matchedSP = &svc.Spec.Ports[i]
+				break
+			}
+		}
+		if matchedSP == nil {
+			return 0, false
+		}
+		if len(es.Ports) == 0 {
+			if matchedSP.TargetPort.IntVal > 0 {
+				return matchedSP.TargetPort.IntVal, true
+			}
+			if servicePort > 0 {
+				return servicePort, true
+			}
+			return 0, false
+		}
+		// Match by ServicePort name first (Kubernetes EndpointSlice port names mirror ServicePort names).
+		if matchedSP.Name != "" {
+			for _, p := range es.Ports {
+				if p.Name == matchedSP.Name && p.Port > 0 {
+					return p.Port, true
+				}
+			}
+		}
+		// Match by named TargetPort if specified.
+		if matchedSP.TargetPort.StrVal != "" {
+			for _, p := range es.Ports {
+				if p.Name == matchedSP.TargetPort.StrVal && p.Port > 0 {
+					return p.Port, true
+				}
+			}
+		}
+		// Match by numeric TargetPort if specified.
+		if matchedSP.TargetPort.IntVal > 0 {
+			for _, p := range es.Ports {
+				if p.Port == matchedSP.TargetPort.IntVal && p.Port > 0 {
+					return p.Port, true
+				}
+			}
+		}
+		// Fallback to matching numeric ServicePort directly.
+		for _, p := range es.Ports {
+			if p.Port == servicePort && p.Port > 0 {
+				return p.Port, true
+			}
+		}
+		return 0, false
+	}
+
+	// No Service object supplied: match by port number or single-port EndpointSlice.
+	if len(es.Ports) == 0 {
+		if servicePort == 0 {
+			return 0, false
+		}
+		return servicePort, true
+	}
+	for _, p := range es.Ports {
+		if p.Port == servicePort && p.Port > 0 {
+			return p.Port, true
+		}
+	}
+	if len(es.Ports) == 1 && es.Ports[0].Port > 0 {
+		return es.Ports[0].Port, true
+	}
+	return 0, false
 }
 
 // BackendKey uniquely identifies a Kubernetes Service backend target.

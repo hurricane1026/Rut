@@ -361,3 +361,49 @@ func TestWriteAtomicSnapshot(t *testing.T) {
 		t.Fatalf("unexpected files in directory: %v", entries)
 	}
 }
+
+func TestBuildEndpointSnapshotWithServicesPortMapping(t *testing.T) {
+	services := []model.Service{
+		{
+			Metadata: model.ObjectMeta{Name: "api", Namespace: "prod"},
+			Spec: model.ServiceSpec{
+				Ports: []model.ServicePort{
+					{Name: "http", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}},
+					{Name: "grpc", Port: 443, TargetPort: model.IntOrString{StrVal: "grpc-port"}},
+				},
+			},
+		},
+	}
+	slices := []model.EndpointSlice{
+		{
+			Metadata: model.ObjectMeta{
+				Name:      "api-slice",
+				Namespace: "prod",
+				Labels:    map[string]string{ServiceNameLabel: "api"},
+			},
+			AddressType: "IPv4",
+			Ports: []model.EndpointPort{
+				{Name: "http", Port: 8080},
+				{Name: "grpc", Port: 9090},
+			},
+			Endpoints: []model.Endpoint{
+				{Addresses: []string{"10.10.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}},
+			},
+		},
+	}
+	upstreamIDs := map[model.BackendKey]uint32{
+		{Namespace: "prod", Service: "api", Port: 80}:  1,
+		{Namespace: "prod", Service: "api", Port: 443}: 2,
+	}
+
+	snap, err := BuildEndpointSnapshotWithServices(5, slices, services, upstreamIDs, nil)
+	if err != nil {
+		t.Fatalf("BuildEndpointSnapshotWithServices failed: %v", err)
+	}
+	if len(snap.Groups) != 2 || len(snap.Endpoints) != 2 {
+		t.Fatalf("expected 2 groups & 2 endpoints, got %d & %d", len(snap.Groups), len(snap.Endpoints))
+	}
+	if snap.Endpoints[0].Port != 8080 || snap.Endpoints[1].Port != 9090 {
+		t.Fatalf("expected mapped ports 8080 and 9090, got %d and %d", snap.Endpoints[0].Port, snap.Endpoints[1].Port)
+	}
+}
