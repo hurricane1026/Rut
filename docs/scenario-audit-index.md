@@ -25,7 +25,7 @@
 - **K013** Host 多域名、路径、请求方法路由：两者支持。
 - **K014** 请求头、查询条件与表达式路由：提供[有界的 header/query 精确组合生成器](header-query-routing.md)，最多 512 对、4 个静态目标；通用表达式、优先级和竞品兼容仍待核对。
 - **K015** API 多版本共存：静态路径路由全局最多 128 条，独立于最多 16 个定时器；可表达 16 版本 × 8 资源，其他资源上限仍单独适用，动态版本管理和竞品等价不在此范围。
-- **K016** URL 前缀剥离、Host/URI 重写：路由配置与转换插件。
+- **K016** URL 前缀剥离、Host/URI 重写：已有完整 target 替换和 Host 设置，固定上游示例见 [catalog-rewrite.rut](../examples/catalog-rewrite.rut)。动态方法改写尚未支持。
 - **K017** 多实例与加权负载均衡：Kong Upstream/Target；APISIX Upstream。静态权重与禁用目标子集见 [上游权重](kong-upstream-weights.md)；动态 API、DNS/SRV 权重及一致性哈希尚未验收。
 - **K018** Hash client or request attributes to preserve backend affinity: verify the algorithm and session semantics. Implemented with explicit `.consistentHash`, typed request keys and weighted rendezvous hashing; see the [algorithm and compatibility limits](consistent-hash-design.md). Kong Ketama placement equivalence is not claimed.
 - **K019** 主动健康检查、被动失败检测、故障摘除与恢复：两者支持对应机制。Rut 两后端主动 HTTP 探测子集见 [主动健康检查](kong-active-health.md)；完整 Kong 阈值、HTTPS 和控制面仍未验收。
