@@ -26,9 +26,9 @@ enum class AlpnProtocol : u8 {
     H2,
 };
 
-inline constexpr u32 kSniMaxExactEntries = 256;
-inline constexpr u32 kSniMaxWildcardEntries = 128;
-inline constexpr u32 kSniMaxHostnameLen = 253;
+inline constexpr i64 kSniMaxExactEntries = 256;
+inline constexpr i64 kSniMaxWildcardEntries = 128;
+inline constexpr i64 kSniMaxHostnameLen = 253;
 
 void free_tls_ssl_ctx(SSL_CTX* context) noexcept;
 using SniSslCtx = UniquePtr<SSL_CTX, free_tls_ssl_ctx>;
@@ -58,9 +58,9 @@ struct SniCertTable {
     u64 generation = 0;
     SniSslCtx default_ctx;
     SniCertEntry exact_entries[kSniMaxExactEntries]{};
-    u32 exact_count = 0;
+    i64 exact_count = 0;
     SniCertEntry wildcard_entries[kSniMaxWildcardEntries]{};
-    u32 wildcard_count = 0;
+    i64 wildcard_count = 0;
 
     SniCertTable() = default;
     SniCertTable(const SniCertTable&) = delete;
@@ -150,14 +150,14 @@ bool tls_handshake_finished(SSL* ssl);
     u64 generation,
     const char* default_identity_path,
     const SniCertEntrySpec* entries,
-    u32 entry_count);
+    i64 entry_count);
 [[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table_from_files(
     TlsServerContext& ctx,
     u64 generation,
     const char* default_cert_path,
     const char* default_key_path,
     const SniCertEntrySpec* entries,
-    u32 entry_count);
+    i64 entry_count);
 [[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate);
 void reclaim_retired_sni_cert_table(TlsServerContext& ctx) noexcept;
 

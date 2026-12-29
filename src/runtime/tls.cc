@@ -628,8 +628,10 @@ int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
     const char* default_cert_path,
     const char* default_key_path,
     const SniCertEntrySpec* entries,
-    u32 entry_count) {
-    if (generation == 0 || (entry_count > 0 && !entries)) {
+    i64 entry_count) {
+    if (generation == 0 || entry_count < 0 ||
+        entry_count > kSniMaxExactEntries + kSniMaxWildcardEntries ||
+        (entry_count > 0 && !entries)) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
     }
     if (OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1) {
@@ -649,8 +651,11 @@ int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
     range_int<0, kSniMaxWildcardEntries + 1> wildcard_count;
 
     if (entry_count > 0) {
-        using EntryCursor = range_int<0, __int128_t{UINT32_MAX} + 1>;
-        const EntryCursor limit{entry_count};
+        using EntryCursor = range_int<0, kSniMaxExactEntries + kSniMaxWildcardEntries + 1>;
+        EntryCursor limit;
+        if (!limit.try_set(entry_count)) {
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
         EntryCursor i;
         while (i < limit.value()) {
             const SniCertEntrySpec& spec = entries[i.index()];
@@ -720,8 +725,8 @@ int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
     }
 
     table->generation = generation;
-    table->exact_count = exact_count.to<u32>();
-    table->wildcard_count = wildcard_count.to<u32>();
+    table->exact_count = exact_count.to<i64>();
+    table->wildcard_count = wildcard_count.to<i64>();
     return table;
 }
 
@@ -1018,7 +1023,7 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
     u64 generation,
     const char* default_identity_path,
     const SniCertEntrySpec* entries,
-    u32 entry_count) {
+    i64 entry_count) {
     return prepare_sni_cert_table_impl(
         ctx, generation, default_identity_path, nullptr, nullptr, entries, entry_count);
 }
@@ -1029,7 +1034,7 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
     const char* default_cert_path,
     const char* default_key_path,
     const SniCertEntrySpec* entries,
-    u32 entry_count) {
+    i64 entry_count) {
     return prepare_sni_cert_table_impl(
         ctx, generation, nullptr, default_cert_path, default_key_path, entries, entry_count);
 }
