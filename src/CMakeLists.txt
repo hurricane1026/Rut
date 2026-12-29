@@ -224,7 +224,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_sources(rut_runtime PRIVATE runtime/l4_proxy.cc runtime/l4_udp_proxy.cc)
+    target_sources(rut_runtime PRIVATE
+        runtime/l4_proxy.cc
+        runtime/l4_udp_proxy.cc
+        runtime/tls_preread.cc
+    )
 endif()
 
 target_include_directories(rut_runtime PUBLIC

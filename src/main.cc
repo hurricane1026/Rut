@@ -18,6 +18,7 @@
 #include "rut/runtime/iouring_event_loop.h"
 #include "rut/runtime/l4_proxy.h"
 #include "rut/runtime/l4_udp_proxy.h"
+#include "rut/runtime/tls_preread.h"
 #else
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
@@ -299,11 +300,13 @@ static char tcp_proxy_host[INET_ADDRSTRLEN]{};
 static u16 tcp_proxy_port = 0;
 static bool udp_proxy_mode = false;
 static bool mqtt_proxy_mode = false;
+static bool tls_passthrough_mode = false;
 
 static void tcp_proxy_ready(int, bool use_uring) {
-    write_str(mqtt_proxy_mode  ? "MQTT proxy listening on "
-              : udp_proxy_mode ? "UDP proxy listening on "
-                               : "TCP proxy listening on ");
+    write_str(tls_passthrough_mode ? "TLS passthrough listening on "
+              : mqtt_proxy_mode    ? "MQTT proxy listening on "
+              : udp_proxy_mode     ? "UDP proxy listening on "
+                                   : "TCP proxy listening on ");
     write_str(tcp_proxy_host);
     write_str(":");
     write_u32(tcp_proxy_port);
@@ -381,9 +384,11 @@ static void stop_tcp_proxy(int) {
     return true;
 }
 
-[[nodiscard]] static int run_tcp_proxy_cli(int argc, char** argv, bool udp, bool mqtt) {
+[[nodiscard]] static int run_tcp_proxy_cli(
+    int argc, char** argv, bool udp, bool mqtt, bool sni_mode) {
     udp_proxy_mode = udp;
     mqtt_proxy_mode = mqtt;
+    tls_passthrough_mode = sni_mode;
     using Index = range_int<1, __int128_t{INT_MAX} + 1>;
     const auto next = [](Index i) -> Index {
         range_int<1, INT_MAX> body;
@@ -395,15 +400,57 @@ static void stop_tcp_proxy(int) {
     const char* id1 = nullptr;
     const char* id2 = nullptr;
     const char* target2_text = nullptr;
+    SniTargetTable targets{};
     bool backend_seen = false;
     bool force_uring = false;
     bool force_epoll = false;
     for (auto i = Index::constant<1>(); i < argc; i = next(i)) {
-        if (str_eq(argv[i.index()],
-                   mqtt  ? "--mqtt-proxy"
-                   : udp ? "--udp-proxy"
-                         : "--tcp-proxy") &&
-            !listen_text) {
+        if (sni_mode && str_eq(argv[i.index()], "--tls-passthrough") && !listen_text) {
+            i = next(i);
+            if (i >= argc) {
+                write_str("--tls-passthrough requires an IPv4:port listener\n");
+                return 1;
+            }
+            listen_text = argv[i.index()];
+        } else if (sni_mode && str_eq(argv[i.index()], "--sni-target")) {
+            range_int<0, kMaxSniTargets> slot;
+            if (!slot.try_set(targets.count)) {
+                write_str("too many SNI targets\n");
+                return 1;
+            }
+            i = next(i);
+            if (i >= argc) {
+                write_str("--sni-target requires a name and IPv4:port endpoint\n");
+                return 1;
+            }
+            const char* name = argv[i.index()];
+            range_int<1, 254> length;
+            if (!length.try_set(strlen(name)) ||
+                !tls_preread_normalize_name({name, length.value()},
+                                            targets.entries[slot.index()].name)) {
+                write_str("invalid SNI target name\n");
+                return 1;
+            }
+            i = next(i);
+            if (i >= argc || !parse_tcp_endpoint(
+                                 argv[i.index()], targets.entries[slot.index()].address, false)) {
+                write_str("invalid SNI target endpoint\n");
+                return 1;
+            }
+            for (range_int<0, kMaxSniTargets> j; j < slot.value();) {
+                if (str_eq(targets.entries[j.index()].name, targets.entries[slot.index()].name)) {
+                    write_str("duplicate SNI target name\n");
+                    return 1;
+                }
+                if (!j.try_set((j + range_constant<1>()).value())) break;
+            }
+            targets.count = (slot + range_constant<1>()).value();
+        } else if (!sni_mode &&
+                   str_eq(argv[i.index()],
+                          mqtt  ? "--mqtt-proxy"
+                          : udp ? "--udp-proxy"
+                                : "--tcp-proxy") &&
+                   !listen_text) {
             i = next(i);
             if (i >= argc) {
                 write_str(mqtt  ? "--mqtt-proxy requires LISTEN ID1 TARGET1 ID2 TARGET2\n"
@@ -455,24 +502,45 @@ static void stop_tcp_proxy(int) {
             }
             backend_seen = true;
         } else {
-            write_str(mqtt  ? "--mqtt-proxy cannot be mixed with other options or arguments\n"
-                      : udp ? "--udp-proxy cannot be mixed with other options or arguments\n"
-                            : "--tcp-proxy cannot be mixed with other options or arguments\n");
+            write_str(sni_mode
+                          ? "--tls-passthrough cannot be mixed with other options or arguments\n"
+                      : mqtt ? "--mqtt-proxy cannot be mixed with other options or arguments\n"
+                      : udp  ? "--udp-proxy cannot be mixed with other options or arguments\n"
+                             : "--tcp-proxy cannot be mixed with other options or arguments\n");
             return 1;
         }
     }
     sockaddr_in listener{};
     sockaddr_in target{};
     MqttRoute routes[2]{};
-    if (mqtt && (!id1 || !id2 || !target2_text || !valid_mqtt_id(id1) || !valid_mqtt_id(id2) ||
-                 str_eq(id1, id2) || !parse_tcp_endpoint(target2_text, routes[1].target, false))) {
+    if (!sni_mode && mqtt &&
+        (!id1 || !id2 || !target2_text || !valid_mqtt_id(id1) || !valid_mqtt_id(id2) ||
+         str_eq(id1, id2) || !parse_tcp_endpoint(target2_text, routes[1].target, false))) {
         write_str("invalid MQTT proxy routes\n");
         return 1;
     }
-    if (!listen_text || !target_text || !parse_tcp_endpoint(listen_text, listener, true) ||
-        !parse_tcp_endpoint(target_text, target, false) || (udp && listener.sin_addr.s_addr == 0) ||
-        tcp_endpoint_loops(listener, target) ||
-        (mqtt && tcp_endpoint_loops(listener, routes[1].target))) {
+    if (!listen_text || !parse_tcp_endpoint(listen_text, listener, true) ||
+        (sni_mode ? targets.count == 0
+                  : (!target_text || !parse_tcp_endpoint(target_text, target, false) ||
+                     (udp && listener.sin_addr.s_addr == 0)))) {
+        write_str(udp ? "invalid UDP proxy endpoints or self-loop\n"
+                      : "invalid TCP proxy endpoints or self-loop\n");
+        return 1;
+    }
+    auto has_loop = [&]() {
+        if (sni_mode) {
+            range_int<0, kMaxSniTargets + 1> count;
+            if (!count.try_set(targets.count)) return true;
+            for (range_int<0, kMaxSniTargets> i; i < count.value();) {
+                if (tcp_endpoint_loops(listener, targets.entries[i.index()].address)) return true;
+                if (!i.try_set((i + range_constant<1>()).value())) break;
+            }
+            return false;
+        }
+        return tcp_endpoint_loops(listener, target) ||
+               (mqtt && tcp_endpoint_loops(listener, routes[1].target));
+    };
+    if (has_loop()) {
         write_str(udp ? "invalid UDP proxy endpoints or self-loop\n"
                       : "invalid TCP proxy endpoints or self-loop\n");
         return 1;
@@ -505,8 +573,7 @@ static void stop_tcp_proxy(int) {
     }
     socklen_t size = sizeof(listener);
     if (getsockname(fd, reinterpret_cast<sockaddr*>(&listener), &size) < 0 ||
-        size != sizeof(listener) || tcp_endpoint_loops(listener, target) ||
-        (mqtt && tcp_endpoint_loops(listener, routes[1].target))) {
+        size != sizeof(listener) || has_loop()) {
         write_str(udp ? "UDP proxy listener invalid or self-loop\n"
                       : "TCP proxy listener invalid or self-loop\n");
         close(fd);
@@ -527,6 +594,8 @@ static void stop_tcp_proxy(int) {
         return 1;
     }
     tcp_proxy_port = ntohs(listener.sin_port);
+    if (sni_mode)
+        return rut::run_tls_passthrough(fd, targets, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     if (mqtt) return rut::run_mqtt_proxy(fd, routes, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     if (udp) return rut::run_udp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
     return rut::run_tcp_proxy(fd, target, use_uring, &tcp_proxy_stop, tcp_proxy_ready);
@@ -1717,14 +1786,20 @@ int main(int argc, char** argv) {
     using ModeArgumentIndex = range_int<1, __int128_t{INT_MAX} + 1>;
     for (auto i = ModeArgumentIndex::constant<1>(); i < argc;) {
         if (str_eq(argv[i.index()], "--tcp-proxy") || str_eq(argv[i.index()], "--udp-proxy") ||
-            str_eq(argv[i.index()], "--mqtt-proxy")) {
+            str_eq(argv[i.index()], "--mqtt-proxy") ||
+            str_eq(argv[i.index()], "--tls-passthrough") ||
+            str_eq(argv[i.index()], "--sni-target")) {
 #ifdef __linux__
             return run_tcp_proxy_cli(argc,
                                      argv,
                                      str_eq(argv[i.index()], "--udp-proxy"),
-                                     str_eq(argv[i.index()], "--mqtt-proxy"));
+                                     str_eq(argv[i.index()], "--mqtt-proxy"),
+                                     str_eq(argv[i.index()], "--tls-passthrough") ||
+                                         str_eq(argv[i.index()], "--sni-target"));
 #else
-            write_str("--tcp-proxy, --udp-proxy and --mqtt-proxy require Linux\n");
+            write_str(
+                "--tcp-proxy, --udp-proxy, --mqtt-proxy, --tls-passthrough and --sni-target "
+                "require Linux\n");
             return 1;
 #endif
         }
