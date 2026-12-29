@@ -134,6 +134,7 @@ void write_identity_file(const char* path, X509* cert, EVP_PKEY* pkey) {
 
 struct TestCertPaths {
     char dir[256]{};
+    char ca_cert[512]{};
     char default_cert[512]{};
     char default_key[512]{};
     char default_id[512]{};
@@ -166,6 +167,7 @@ struct TestCertPaths {
             range_int<1, 512> n;
             REQUIRE(n.try_set(snprintf(dst, 512, "%s/%s", dir, name)));
         };
+        fmt(ca_cert, "ca.crt");
         fmt(default_cert, "default.crt");
         fmt(default_key, "default.key");
         fmt(default_id, "default.pem");
@@ -211,6 +213,7 @@ struct TestCertPaths {
             k_api, ca, ca_key, 6, -120, -60, "expired.example.com", "expired.example.com", false);
         REQUIRE(ca && cert_default && cert_api && cert_wild && cert_rotated && cert_expired);
 
+        write_cert_file(ca_cert, ca);
         write_cert_file(default_cert, cert_default);
         write_key_file(default_key, k_default);
         write_identity_file(default_id, cert_default, k_default);
@@ -253,6 +256,7 @@ struct TestCertPaths {
         X509_free(cert_api);
         X509_free(cert_wild);
         X509_free(cert_rotated);
+        unlink(ca_cert);
         unlink(default_cert);
         unlink(default_key);
         unlink(default_id);
@@ -419,7 +423,8 @@ void test_sni_match_hostname_unit() {
     REQUIRE(!sni_match_hostname("*.test", label64));
     REQUIRE(!sni_match_hostname(label64, label64));
 
-    // Boundary lengths: 253-byte hostname OK, 254-byte hostname rejected
+    // Boundary lengths: 253-byte hostname OK (with or without trailing dot),
+    // 254-byte non-dot and 255-byte double-dot rejected.
     char host253[260]{};
     // 4 labels of 62 chars + 3 dots = 251, + ".a" = 253
     memset(host253, 'a', 62);
@@ -435,12 +440,28 @@ void test_sni_match_hostname_unit() {
     REQUIRE(strlen(host253) == 253);
     REQUIRE(sni_match_hostname(host253, host253));
 
+    char host253_dot[260]{};
+    memcpy(host253_dot, host253, 253);
+    host253_dot[253] = '.';
+    host253_dot[254] = '\0';
+    REQUIRE(strlen(host253_dot) == 254);
+    REQUIRE(sni_match_hostname(host253, host253_dot));
+    REQUIRE(!sni_match_hostname(host253_dot, host253));
+
+    char host253_dotdot[260]{};
+    memcpy(host253_dotdot, host253_dot, 254);
+    host253_dotdot[254] = '.';
+    host253_dotdot[255] = '\0';
+    REQUIRE(strlen(host253_dotdot) == 255);
+    REQUIRE(!sni_match_hostname(host253, host253_dotdot));
+
     char host254[260]{};
     memcpy(host254, host253, 253);
     host254[253] = 'f';
     host254[254] = '\0';
     REQUIRE(strlen(host254) == 254);
     REQUIRE(!sni_match_hostname(host254, host254));
+    REQUIRE(!sni_match_hostname(host253, host254));
 }
 
 void test_handshakes_and_rotation(const TestCertPaths& paths, int tls_version, bool identity_mode) {
@@ -625,6 +646,69 @@ void test_fail_closed_negatives(const TestCertPaths& paths) {
     handshake_expect_cert(ctx, nullptr, paths.cert_default, TLS1_3_VERSION, false);
 }
 
+void test_mtls_rejects_sni_table(const TestCertPaths& paths) {
+    auto mtls_owner =
+        create_tls_server_context(paths.default_cert, paths.default_key, false, paths.ca_cert);
+    REQUIRE(mtls_owner.has_value());
+    TlsServerContext& mtls_ctx = *mtls_owner.value().get();
+    REQUIRE(mtls_ctx.require_client_certificate);
+
+    SniCertEntrySpec spec[1]{};
+    spec[0].hostname = "api.example.com";
+    spec[0].cert_path = paths.api_cert;
+    spec[0].key_path = paths.api_key;
+    REQUIRE(!prepare_sni_cert_table_from_files(
+                 mtls_ctx, 1, paths.default_cert, paths.default_key, spec, 1)
+                 .has_value());
+
+    SniCertEntrySpec id_spec[1]{};
+    id_spec[0].hostname = "api.example.com";
+    id_spec[0].identity_path = paths.api_id;
+    REQUIRE(!prepare_sni_cert_table(mtls_ctx, 1, paths.default_id, id_spec, 1).has_value());
+
+    // Even a table prepared against a non-mTLS context must be rejected on publish.
+    auto plain_owner = create_tls_server_context_from_identity_file(paths.default_id, false);
+    REQUIRE(plain_owner.has_value());
+    auto candidate =
+        prepare_sni_cert_table(*plain_owner.value().get(), 1, paths.default_id, id_spec, 1);
+    REQUIRE(candidate.has_value());
+    REQUIRE(!publish_sni_cert_table(mtls_ctx, candidate.value().take()));
+    REQUIRE(mtls_ctx.active_sni_table.load(std::memory_order_acquire) == nullptr);
+
+    // Verify mTLS client-certificate enforcement remains intact (handshake without
+    // a client cert must fail on the server side).
+    HandshakePair pair = start_pair(mtls_ctx, "api.example.com", TLS1_3_VERSION);
+    bool server_failed = false;
+    bool server_done = false;
+    bool client_done = false;
+    range_int<0, 128> attempt;
+    do {
+        if (!client_done) {
+            const int rc = SSL_do_handshake(pair.client_ssl);
+            if (rc == 1) client_done = true;
+        }
+        if (!server_done && !server_failed) {
+            const int rc = SSL_do_handshake(pair.server_ssl);
+            if (rc == 1) {
+                server_done = true;
+            } else {
+                const int err = SSL_get_error(pair.server_ssl, rc);
+                if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+                    server_failed = true;
+                }
+            }
+        }
+    } while (!server_failed && !(server_done && client_done) &&
+             attempt.try_set((attempt + range_constant<1>()).value()));
+    REQUIRE(server_failed && !server_done);
+
+    SSL_free(pair.client_ssl);
+    SSL_CTX_free(pair.client_ctx);
+    destroy_tls_session(pair.server_ssl);
+    close(pair.fds[0]);
+    close(pair.fds[1]);
+}
+
 }  // namespace
 
 int main() {
@@ -638,6 +722,7 @@ int main() {
     test_handshakes_and_rotation(paths, TLS1_2_VERSION, false);
     test_handshakes_and_rotation(paths, TLS1_3_VERSION, false);
     test_fail_closed_negatives(paths);
+    test_mtls_rejects_sni_table(paths);
 
     paths.cleanup();
     return 0;

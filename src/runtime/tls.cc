@@ -481,22 +481,24 @@ int alpn_select_cb(
     if (!raw || raw[0] == '\0') return false;
 
     constexpr auto kOne = range_constant<1>();
-    range_int<0, kSniMaxHostnameLen + 2> raw_len;
-    while (raw_len.value() <= kSniMaxHostnameLen && raw[raw_len.index()] != '\0') {
+    const i64 max_raw_len = allow_trailing_dot ? (kSniMaxHostnameLen + 1) : kSniMaxHostnameLen;
+    range_int<0, kSniMaxHostnameLen + 3> raw_len;
+    while (raw_len.value() <= max_raw_len && raw[raw_len.index()] != '\0') {
         if (!raw_len.try_set((raw_len + kOne).value())) return false;
     }
-    if (raw_len.value() == 0 || raw_len.value() > kSniMaxHostnameLen) return false;
+    if (raw_len.value() == 0 || raw_len.value() > max_raw_len) return false;
 
-    range_int<0, kSniMaxHostnameLen + 1> effective_len;
-    if (!effective_len.try_set(raw_len.value())) return false;
+    range_int<0, kSniMaxHostnameLen + 2> trimmed_len;
+    if (!trimmed_len.try_set(raw_len.value())) return false;
     if (allow_trailing_dot) {
-        range_int<0, kSniMaxHostnameLen> last;
-        if (!last.try_set((effective_len - kOne).value())) return false;
+        range_int<0, kSniMaxHostnameLen + 1> last;
+        if (!last.try_set((trimmed_len - kOne).value())) return false;
         if (raw[last.index()] == '.') {
-            if (!effective_len.try_set(last.value())) return false;
+            if (!trimmed_len.try_set(last.value())) return false;
         }
     }
-    if (effective_len.value() == 0) return false;
+    range_int<1, kSniMaxHostnameLen + 1> effective_len;
+    if (!effective_len.try_set(trimmed_len.value())) return false;
 
     range_int<0, 64> label_len;
     char prev_char = '\0';
@@ -629,7 +631,7 @@ int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
     const char* default_key_path,
     const SniCertEntrySpec* entries,
     i64 entry_count) {
-    if (generation == 0 || entry_count < 0 ||
+    if (ctx.require_client_certificate || generation == 0 || entry_count < 0 ||
         entry_count > kSniMaxExactEntries + kSniMaxWildcardEntries ||
         (entry_count > 0 && !entries)) {
         return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
@@ -1040,7 +1042,9 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
 }
 
 [[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate) {
-    if (!candidate || !candidate->default_ctx || ctx.retired_sni_table) return false;
+    if (ctx.require_client_certificate || !candidate || !candidate->default_ctx ||
+        ctx.retired_sni_table)
+        return false;
     const u64 current_generation = ctx.sni_table ? ctx.sni_table->generation : 0;
     if (candidate->generation == 0 || candidate->generation <= current_generation) return false;
     ctx.retired_sni_table = ctx.sni_table.take();

@@ -145,6 +145,11 @@ bool tls_handshake_finished(SSL* ssl);
     TlsServerContext& ctx, const char* path);
 [[nodiscard]] bool publish_tls_identity_context(TlsServerContext& ctx,
                                                 TlsServerContext::Context candidate);
+// Prepare an immutable candidate SniCertTable for atomic publication on `ctx`.
+// Fails closed if `ctx.require_client_certificate` is true (mTLS contexts do
+// not support SNI table switching), or if any entry or the default certificate
+// is invalid, duplicate, expired, has a mismatched key, or exceeds table
+// capacity; `ctx` is untouched.
 [[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table(
     TlsServerContext& ctx,
     u64 generation,
@@ -158,6 +163,12 @@ bool tls_handshake_finished(SSL* ssl);
     const char* default_key_path,
     const SniCertEntrySpec* entries,
     i64 entry_count);
+// Atomically publish a prepared SniCertTable on `ctx` with monotonic generation.
+// Fails closed (returns false) if `ctx.require_client_certificate` is true,
+// `candidate` is null, `candidate->default_ctx` is null,
+// `ctx.retired_sni_table` has not yet been reclaimed, or `candidate->generation`
+// is not strictly greater than the active generation (or 0 if no table is
+// published yet).
 [[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate);
 void reclaim_retired_sni_cert_table(TlsServerContext& ctx) noexcept;
 
