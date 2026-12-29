@@ -15,7 +15,7 @@
    - `rut_runtime` 保持无 C++ 标准库、无异常/RTTI、热路径零堆分配、不依赖 LLVM、不引入外部 C++ 库（不引 Protobuf、gRPC-C++ 或 K8s SDK）。
    - 控制面使用独立 Go 进程（`rut-gateway-controller`）运行在 K8s 集群中，负责 Watch API Server、编排 `rut-compile` 与下发快照；数据面保持无 LLVM 的薄运行时（~5 MB）。
 2. **快慢双路径 RCU（Compiled Policy vs. Dynamic Runtime Tables）**
-   - **慢路径（路由/策略/鉴权，分钟～小时级变更）**：控制面将 K8s 路由与策略翻译为 `.rut`，在控制面 Pod 内调用 `rut-compile` 生成原生产物，通过现有 [`ConfigReloadBatch`](../include/rut/runtime/config_reload_batch.h) 对所有 shard 做 RCU 原子切换，热路径继续保持原生机器码与零虚函数分派。
+   - **慢路径（路由/策略/鉴权，分钟～小时级变更）**：控制面将 K8s 路由与策略翻译为 `.rut`，在控制面 Pod 内调用 `rut-compile` 生成原生产物，通过现有 [`ConfigReloadBatch`](../include/rut/runtime/config_reload_batch.h) 对各 shard 发布 RCU 切换（注意：现有 `ConfigReloadBatch` 为 per-shard 逐核队列发布，支持返回 `ConfigBatchOutcome::Partial`；本计划在 `K8S-1b` / `E3` 中补齐 partial-install 协调与失败收敛，使控制面可精确感知并收敛跨 shard 一致性），热路径继续保持原生机器码与零虚函数分派。
    - **快路径（Pod IP / TLS Secret / 权重，秒～亚秒级变更）**：**绝不触发重编译**。数据面新增 Arena/mmap 托管的不可变 RCU 运行时表（`EndpointTable`、`SniCertTable`、`TrustBundle`），由控制面通过极简二进制快照（本地 UDS 或原子文件替换）推送，指针交换即生效，不丢长连接池与健康状态。
 3. **以 Kubernetes Gateway API + GAMMA 为一等模型**
    - 南北向统一基于 `GatewayClass`、`Gateway`、`HTTPRoute`、`GRPCRoute`、`TCPRoute`、`TLSRoute`、`ReferenceGrant`。
@@ -68,7 +68,7 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 
 - **协议栈**：HTTP/1.1、HTTP/2、gRPC、gRPC-Web、WebSocket（H1/H2）、L4 TCP/UDP 代理，以及按精确可见 SNI 的 TLS Passthrough（`#1621` / `K009`）。
 - **TLS / mTLS**：静态 OpenSSL 3.5 + kTLS、ALPN、客户端 CA/CRL 校验、客户端证书 SHA-256 指纹采集，以及单身份文件原子轮换（[`tls.h`](../include/rut/runtime/tls.h)）。
-- **路由与流量治理**：128 条路由 + 16 个定时器（`#1623` / `K015`）、有界 Header/Query 路由（`#1622`）、Host 重写校验（`#1624` / `K016a`）、`RoundRobin` / `LeastRequests` / `ConsistentHash` + 平滑加权（[`load_balance.h`](../include/rut/common/load_balance.h)）、限流、JWT/JWKS、Forward Auth、Prometheus 与访问日志。
+- **路由与流量治理**：128 条路由 + 16 个定时器（`#1623` / `K015`）、有界 Header/Query 路由（`#1622`）、Host 重写校验（`#1624` / `K016a`）、`RoundRobin` / `LeastRequests` / `ConsistentHash` + 平滑加权（[`load_balance.h`](../include/rut/common/load_balance.h)）、双后端主动健康检查（`epoll` 与 `io_uring` 均已实现，见 [`iouring_event_loop.h`](../include/rut/runtime/iouring_event_loop.h) `kSupportsHealthProbe = true` 与 [`test_health_probes.cc`](../tests/test_health_probes.cc)）、限流、JWT/JWKS、Forward Auth、Prometheus 与访问日志。
 - **热更新与薄运行时**：[`ConfigReloadBatch`](../include/rut/runtime/config_reload_batch.h)、`rut-compile` 与无 LLVM 加载器分离、离线 Ingress 翻译原型 [`helpers/config/ingress.py`](../helpers/config/ingress.py)。
 
 ### 3.2 核心缺口
@@ -79,7 +79,7 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 | **南北向** | IPv6 / 双栈 | `UpstreamTarget::addrs` 为 `sockaddr_in`（仅 IPv4） | 统一 IPv4/IPv6 地址结构，支持双栈 K8s 集群 |
 | **南北向** | 多证书 SNI 终结 | [`tls.h`](../include/rut/runtime/tls.h) 仅有单 `active_ctx`，未接入 `SSL_CTX_set_tlsext_servername_callback` | 精确 + 通配 SNI 多证书终结，单 Secret 变更独立热更新零断连 |
 | **南北向** | Endpoint 变更解耦 | 后端 IP 列表硬编码在编译产物中 | 快路径 `EndpointTable` RCU 原子表，Pod 增删零编译 |
-| **南北向** | 协议与多 Listener 缺口 | [envoy-replacement-gaps.md](envoy-replacement-gaps.md) 记录的 H1 流式/1xx/trailers/204/304 边界、`io_uring` 主动探活、多端口 Listener、Outlier Detection、重试预算、W3C `traceparent` / OTLP | 补齐生产级 Envoy 语义等价与双后端一致 |
+| **南北向** | 协议与多 Listener 缺口 | [envoy-replacement-gaps.md](envoy-replacement-gaps.md) 记录的 H1 流式/1xx/trailers/204/304 边界、多端口 Listener、Envoy 风格可配置主动探活策略对齐（注：底层 `io_uring`/`epoll` 主动探活已具备，可复用）、Outlier Detection、重试预算、W3C `traceparent` / OTLP | 补齐生产级 Envoy 语义等价与双后端一致 |
 | **东西向 Mesh** | SPIFFE 身份与 AuthZ | 无 X.509 SAN URI（`GEN_URI`）解析，无 SVID 自动签发轮换 | 提取 `spiffe://<trust-domain>/ns/<ns>/sa/<sa>` 并绑定 L7 授权策略 |
 | **东西向 Mesh** | 延迟感知 LB | 无 Peak EWMA 负载均衡 | 实现 per-shard Peak EWMA，平滑处理尾部延迟抖动 |
 | **东西向 Mesh** | 透明代理（经典 Sidecar） | 无 `SO_ORIGINAL_DST` / `IP_TRANSPARENT`（TPROXY），无首包协议嗅探 | 支持 iptables/eBPF 透明劫持与 TLS/H2/H1/Opaque TCP 自动识别 |
@@ -104,8 +104,8 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 
 ### 4.3 `rut-runtime` 原生产物 Hotload 与安全卸载（慢路径闭环）
 
-- **现状缺口**：[`src/native_program.cc`](../src/native_program.cc) 已实现匿名 sealed `memfd` + `dlopen(RTLD_NOW | RTLD_LOCAL)`，[`config_reload_batch.h`](../include/rut/runtime/config_reload_batch.h) 已实现跨 shard RCU 切换，但 [`src/main.cc`](../src/main.cc) 目前仅能在启动时预加载的双静态程序间切换。
-- **闭环设计**：运行期持续接收控制面编译的新 `.so` 产物 → 校验 ABI 版本与 SHA-256/签名 → `memfd` + `dlopen` 构建新 `RouteConfig` → 通过 `ConfigReloadBatch` RCU 发布。旧 `.so` 不得在 `Installed` 时立即 `dlclose`，必须等待**所有 shard 的旧 epoch 在途引用计数归零**后再安全 `dlclose` 并回收内存，避免长连接或挂起异步帧触发 UAF。
+- **现状缺口**：[`src/native_program.cc`](../src/native_program.cc) 已实现匿名 sealed `memfd` + `dlopen(RTLD_NOW | RTLD_LOCAL)`，[`config_reload_batch.h`](../include/rut/runtime/config_reload_batch.h) 已实现 per-shard 队列发布（可返回 `Installed` / `Partial` / `Rejected` / `Cancelled`），但 [`src/main.cc`](../src/main.cc) 目前仅能在启动时预加载的双静态程序间切换，且缺少 `Partial` 状态下的跨 shard 收敛/重试协调。
+- **闭环设计**：运行期持续接收控制面编译的新 `.so` 产物 → 校验 ABI 版本与 SHA-256/签名 → `memfd` + `dlopen` 构建新 `RouteConfig` → 通过 `ConfigReloadBatch` 发布并在出现 `Partial` 时按 generation 协调重试或回滚收敛，确保全 shard 达成一致后再返回 `ACK`。旧 `.so` 不得在 `Installed` 时立即 `dlclose`，必须等待**所有 shard 的旧 epoch 在途引用计数归零**后再安全 `dlclose` 并回收内存，避免长连接或挂起异步帧触发 UAF。
 - **Hotload vs. 滚动重启边界**：路由、策略、Endpoint、证书变更默认全部走 Hotload（不断长连接、无双倍 Pod 内存峰值）；仅当 `rut-serve` 运行时升级、监听端口/资源规格变更或启用 `noexec` 不可变安全档位时才执行 K8s Rolling Update。
 
 ### 4.4 快照下发契约（控制面 ↔ 数据面）
@@ -125,7 +125,7 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 | **K8S-1a** | 🔜 下一批 | **数据面去硬上限与双栈底座**：`UpstreamTarget` 支持 IPv4/IPv6；解除 `kMaxBackends = 8`、`kMaxRoutes = 128`、`kMaxUpstreams = 64`、`kMaxHostScopes = 16` 的编译期小上限（改为 Arena/Slab 托管有界动态表） | K8S-0 | 压测 1000 路由 + 单 Service 256 Pod 双后端（`io_uring` / `epoll`）通过；热路径零堆分配；无 C++ stdlib 链接检查通过 |
 | **K8S-1b** | 📋 待排期 | **快路径 `EndpointTable` RCU 原子表**：实现紧凑二进制快照加载、校验、RCU 发布与连接池/健康状态保活，支持按可用区（zone）优先调度 | K8S-1a | 每秒 10 次 Endpoint churn 持续压测无断连、无泄漏、零重编译；畸形/截断/坏校验和快照 fail-closed |
 | **K8S-1c** | 📋 待排期 | **快路径 `SniCertTable` 多证书终结**：接入 `SSL_CTX_set_tlsext_servername_callback`，支持精确/通配 SNI 与独立 Secret 原子轮换（覆盖 `TLSRoute` 与 `Gateway` HTTPS） | K8S-1a | 100+ 证书同时终结与并发握手期间热轮换零失败；过期/损坏证书拒绝发布且不影响现有流量 |
-| **K8S-2a** | 📋 待排期 | **Envoy 生产等价补齐（协议与多 Listener）**：补齐 [envoy-replacement-gaps.md](envoy-replacement-gaps.md) P1 项（H1 流式/chunked/1xx/trailers/204/304 边界、`io_uring` 主动健康检查、单进程多端口 Listener 如 80+443+TCP/TLS） | K8S-1a | Envoy 成对差分测试覆盖 H1/H2/gRPC、超时、取消、重置与双后端一致 |
+| **K8S-2a** | 📋 待排期 | **Envoy 生产等价补齐（协议与多 Listener）**：补齐 [envoy-replacement-gaps.md](envoy-replacement-gaps.md) P1 项（H1 流式/chunked/1xx/trailers/204/304 边界、单进程多端口 Listener 如 80+443+TCP/TLS，以及复用现有 `io_uring`/`epoll` 探活底座补齐 Envoy 风格健康检查策略对齐） | K8S-1a | Envoy 成对差分测试覆盖 H1/H2/gRPC、超时、取消、重置与双后端一致 |
 | **K8S-2b** | 📋 待排期 | **弹性与可观测性原语**：实现可配置 Outlier Detection（连续 5xx/超时摘除与退避恢复）、带 Retry Budget 的 Per-try 重试、W3C `traceparent`/`tracestate` 透传与异步 OTLP 导出 | K8S-1b, K8S-2a | 重试风暴保护、故障注入与慢 OTLP 收集端背压丢弃计数验证通过，不阻塞主请求 |
 | **K8S-3a** | 📋 待排期 | **Go 控制面 `rut-gateway-controller`（Gateway API 核心）**：实现 `GatewayClass`、`Gateway`、`HTTPRoute`、`GRPCRoute`、`TCPRoute`、`TLSRoute`、`ReferenceGrant` 监听、慢路径 `.rut` 生成与 `rut-compile`、快路径 `EndpointSlice`/`Secret` 推送与 Status 回写 | K8S-1b, K8S-1c, K8S-2a | 在 kind 集群通过 Kubernetes Gateway API Conformance 核心用例；滚动发布零 5xx |
 | **K8S-3b** | 📋 待排期 | **`Ingress v1` 兼容翻译层与生产打包**：将 [ingress-translation.md](ingress-translation.md) 扩展为控制面在线 `Ingress v1` 翻译器，提供 Helm Chart、Readiness/Liveness/Graceful Drain 与 Prometheus 监控模板 | K8S-3a | 常见多域名/TLS/前缀/精确路径 `Ingress v1` 端到端测试与优雅退出零丢包通过 |
