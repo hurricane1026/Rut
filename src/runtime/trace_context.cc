@@ -155,10 +155,9 @@ void copy_bytes(const u8 (&src)[N], u8 (&dst)[N]) noexcept {
         return is_lcalpha(key[0]);
     }
 
-    const i64 tenant_len = at_pos.value();
     const auto system_start = at_pos + range_constant<1>();
-    const i64 system_len = key_len.value() - system_start.value();
-    if (tenant_len < 1 || tenant_len > kMaxTenantIdBytes) return false;
+    const auto system_len = key_len - system_start;
+    if (at_pos < 1 || at_pos > kMaxTenantIdBytes) return false;
     if (system_len < 1 || system_len > kMaxSystemIdBytes) return false;
 
     if (!is_lcalpha(key[0]) && !is_digit(key[0])) return false;
@@ -264,7 +263,7 @@ bool derive_child_traceparent(const TraceParent& incoming, TraceParent& out) noe
     TraceParent derived{};
     derived.version = kTraceVersionV0;
     copy_bytes(incoming.trace_id, derived.trace_id);
-    derived.trace_flags = incoming.trace_flags;
+    derived.trace_flags = static_cast<u8>(incoming.trace_flags & kTraceFlagSampled);
     if (!generate_nonzero_parent_id(derived.parent_id, &incoming.parent_id)) return false;
     out = derived;
     return true;
@@ -320,10 +319,10 @@ bool validate_tracestate(const char* input, i64 len) noexcept {
             if (eq_pos == trim_end.value()) return false;
 
             TraceStatePos key_len;
-            if (!key_len.try_set(eq_pos.value() - trim_start.value())) return false;
+            if (!key_len.try_set((eq_pos - trim_start).value())) return false;
             const auto val_start = eq_pos + range_constant<1>();
             TraceStatePos val_len;
-            if (!val_len.try_set(trim_end.value() - val_start.value())) return false;
+            if (!val_len.try_set((trim_end - val_start).value())) return false;
 
             const char* key_ptr = input + trim_start.index();
             const char* val_ptr = input + val_start.index();

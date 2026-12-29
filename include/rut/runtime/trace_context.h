@@ -43,9 +43,10 @@ struct TraceParent {
 // non-zero trace_id and parent_id via vendored OpenSSL RAND_bytes.
 [[nodiscard]] bool generate_root_traceparent(bool sampled, TraceParent& out) noexcept;
 
-// Derive a child `TraceParent` preserving `trace_id` and `trace_flags`
-// (normalizing version to 0x00) with a fresh non-zero `parent_id` distinct
-// from `incoming.parent_id`. Safe when `&incoming == &out`.
+// Derive a child `TraceParent` preserving `trace_id` and the sampled flag
+// (normalizing version to 0x00 and clearing unsupported/reserved flag bits)
+// with a fresh non-zero `parent_id` distinct from `incoming.parent_id`.
+// Safe when `&incoming == &out`.
 [[nodiscard]] bool derive_child_traceparent(const TraceParent& incoming, TraceParent& out) noexcept;
 
 // Gateway ingress helper: if `incoming_header` is a valid `traceparent`, derive

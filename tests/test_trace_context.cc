@@ -242,6 +242,26 @@ TEST(trace_context, derive_child_traceparent) {
     // Reject invalid incoming struct
     const TraceParent kInvalid{};
     CHECK(!derive_child_traceparent(kInvalid, child));
+
+    // Unsupported/reserved flag bits from future versions are cleared when emitting v00
+    TraceParent future_sampled{};
+    CHECK(parse_lit("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-03-ext", future_sampled));
+    CHECK_EQ(future_sampled.trace_flags, u8{0x03});
+    TraceParent child_sampled{};
+    CHECK(derive_child_traceparent(future_sampled, child_sampled));
+    CHECK_EQ(child_sampled.version, kTraceVersionV0);
+    CHECK_EQ(child_sampled.trace_flags, kTraceFlagSampled);
+    CHECK(child_sampled.sampled());
+
+    TraceParent future_unsampled{};
+    CHECK(
+        parse_lit("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-02-ext", future_unsampled));
+    CHECK_EQ(future_unsampled.trace_flags, u8{0x02});
+    TraceParent child_unsampled{};
+    CHECK(derive_child_traceparent(future_unsampled, child_unsampled));
+    CHECK_EQ(child_unsampled.version, kTraceVersionV0);
+    CHECK_EQ(child_unsampled.trace_flags, u8{0x00});
+    CHECK(!child_unsampled.sampled());
 }
 
 TEST(trace_context, propagate_or_generate_traceparent) {
@@ -304,11 +324,11 @@ TEST(trace_context, validate_tracestate_valid_cases) {
             REQUIRE(pos.try_set((pos + range_constant<1>()).value()));
         }
         const auto tens = i.divided_by<10>();
-        const auto ones = bounded_remainder<10>(i.value());
+        const auto ones = bounded_remainder<10>(i.to_u64());
         const char entry[5] = {
             'k',
-            static_cast<char>('0' + tens.value()),
-            static_cast<char>('0' + ones.value()),
+            (range_constant<'0'>() + tens).to<char>(),
+            (range_constant<'0'>() + ones).to<char>(),
             '=',
             'v',
         };
@@ -353,11 +373,11 @@ TEST(trace_context, validate_tracestate_reject_invalid_cases) {
             REQUIRE(pos.try_set((pos + range_constant<1>()).value()));
         }
         const auto tens = i.divided_by<10>();
-        const auto ones = bounded_remainder<10>(i.value());
+        const auto ones = bounded_remainder<10>(i.to_u64());
         const char entry[5] = {
             'k',
-            static_cast<char>('0' + tens.value()),
-            static_cast<char>('0' + ones.value()),
+            (range_constant<'0'>() + tens).to<char>(),
+            (range_constant<'0'>() + ones).to<char>(),
             '=',
             '1',
         };
