@@ -8,8 +8,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_zstd_source
-    URL https://github.com/rutlang-ai/zstd/archive/f3089f8ea54ebc5876c9b82c14e3497656bde0dc.tar.gz
-    URL_HASH SHA256=df4c52e63855148bcdfced78eb3f0fd056137ec0f3f79b5e36a9fa74e717995f
+    URL https://github.com/rutlang-ai/zstd/archive/85375259dd6ad9f776dd849520c2baab963b72cc.tar.gz
+    URL_HASH SHA256=0c94602ca1d02217ac09bae799daf6ffb2367c688777b6eba08ebed2dcc29547
     SOURCE_SUBDIR rut_source_only
 )
 FetchContent_MakeAvailable(rut_zstd_source)

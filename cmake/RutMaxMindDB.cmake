@@ -15,8 +15,8 @@ function(rut_add_maxminddb)
     set(MAXMINDDB_USE_SAFECPP ON CACHE BOOL "" FORCE)
     set(MAXMINDDB_SAFECPP_DIR "${PROJECT_SOURCE_DIR}/libs/safecpp" CACHE PATH "" FORCE)
     FetchContent_Declare(rut_maxminddb
-        URL https://github.com/rutlang-ai/libmaxminddb/archive/33654b031adbe609935ccb682cb861dcb56c54f4.tar.gz
-        URL_HASH SHA256=9f6ab6a00b64c3cb564d1b26c6fae053cade4dd0870f9fee0a0e53cccac50bf5)
+        URL https://github.com/rutlang-ai/libmaxminddb/archive/f56231e7d7c70820d017a5deb68d6a38e994f6d6.tar.gz
+        URL_HASH SHA256=211c0c929deaf497e52215080701bbb7c42515ac37a1650eb48237133d5678c7)
     FetchContent_MakeAvailable(rut_maxminddb)
 endfunction()
 
