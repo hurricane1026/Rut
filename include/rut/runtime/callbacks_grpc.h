@@ -114,7 +114,7 @@ inline u32 select_backend(u16 upstream_id, u32 backend_count, u64 now_us);
     u16,
     decltype(UpstreamTarget::addr_count),
     u64,
-    BackendMask = 0);
+    BackendMask = BackendMask::none());
 inline void grpc_release_backend_active(GrpcExchange& x) {
     if (x.backend_active) {
         auto current = *x.backend_active;
@@ -1915,7 +1915,7 @@ template <typename Loop>
         if (add_overflow(deadline_base, timeout, &deadline)) return false;
     }
     const u32 backend =
-        (target.hc_require_initial_success || target.failover_mask != 0) &&
+        (target.hc_require_initial_success || !target.failover_mask.empty()) &&
                 !current_health_generation(loop, cfg)
             ? target.addr_count
             : select_forward_backend(

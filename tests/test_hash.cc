@@ -854,31 +854,36 @@ TEST(hash, consistent_hash_distribution_remapping_and_eligibility) {
             ::safecpp::bounded_remainder<256>(k.to_u64()).to<u8>()};
         REQUIRE(consistent_hash_digest(
             {reinterpret_cast<const char*>(key), 4}, 1, seed, spec.hash_digest));
-        const u32 old = select_consistent_hash(spec, addresses, weights, 2, 3);
-        REQUIRE(old < 2);
+        const auto old = select_consistent_hash(spec, addresses, weights, 2, BackendMask{3});
+        REQUIRE(old >= 0 && old < 2);
         test::add_test_count(hits[old]);
-        const u32 added = select_consistent_hash(spec, addresses, weights, 3, 7);
+        const auto added = select_consistent_hash(spec, addresses, weights, 3, BackendMask{7});
         CHECK(added == old || added == 2);
-        const u32 removed = select_consistent_hash(spec, addresses, weights, 3, 3);
+        const auto removed = select_consistent_hash(spec, addresses, weights, 3, BackendMask{3});
         CHECK_EQ(removed, old);
         const u16 increased[] = {2, 3};
-        const u32 changed = select_consistent_hash(spec, addresses, increased, 2, 3);
+        const auto changed = select_consistent_hash(spec, addresses, increased, 2, BackendMask{3});
         CHECK(changed == old || changed == 0);
         const sockaddr_in reverse[] = {addresses[1], addresses[0]};
         const u16 reversed[] = {3, 1};
-        CHECK_EQ(select_consistent_hash(spec, reverse, reversed, 2, 3),
-                 test::checked_test_difference(1u, old));
-        CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, 128), 7u);
+        CHECK_EQ(select_consistent_hash(spec, reverse, reversed, 2, BackendMask{3}),
+                 test::checked_test_difference(range_constant<1>().value(), old));
+        CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, BackendMask{128}),
+                 range_constant<7>().value());
     }
     CHECK(hits[0] > 24000 && hits[0] < 26000);
     CHECK(hits[1] > 74000 && hits[1] < 76000);
-    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, 0), 8u);
+    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 8, BackendMask::none()),
+             range_constant<8>().value());
     weights[0] = 0;
-    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, 1), 2u);
+    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, BackendMask{1}),
+             range_constant<2>().value());
     addresses[1] = addresses[0];
-    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, 3), 2u);
+    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, BackendMask{3}),
+             range_constant<2>().value());
     spec.hash_status = 0;
-    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, 3), 2u);
+    CHECK_EQ(select_consistent_hash(spec, addresses, weights, 2, BackendMask{3}),
+             range_constant<2>().value());
 }
 
 TEST(hash, consistent_hash_bounded_cost_and_max_u16_weight) {
@@ -902,10 +907,10 @@ TEST(hash, consistent_hash_bounded_cost_and_max_u16_weight) {
 
     const u16 equal_weights[] = {1, 1};
     const u16 max_weights[] = {UINT16_MAX, UINT16_MAX};
-    CHECK_EQ(select_consistent_hash(spec, addresses, equal_weights, 2, 3),
-             select_consistent_hash(spec, addresses, max_weights, 2, 3));
+    CHECK_EQ(select_consistent_hash(spec, addresses, equal_weights, 2, BackendMask{3}),
+             select_consistent_hash(spec, addresses, max_weights, 2, BackendMask{3}));
     const u16 skewed_weights[] = {UINT16_MAX, 1};
-    CHECK(select_consistent_hash(spec, addresses, skewed_weights, 2, 3) < 2);
+    CHECK(select_consistent_hash(spec, addresses, skewed_weights, 2, BackendMask{3}) < 2);
 }
 
 int main(int argc, char** argv) {

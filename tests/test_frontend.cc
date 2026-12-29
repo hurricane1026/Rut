@@ -13057,7 +13057,7 @@ upstream grouped { backends: ["001.002.003.004:89", "010.020.030.040:90"], failo
     REQUIRE_EQ(grouped.extra_count, 1u);
     CHECK_EQ(grouped.extra_ips[0], 0x0a141e28u);
     CHECK_EQ(grouped.extra_ports[0], 90u);
-    CHECK_EQ(grouped.failover_mask, 2u);
+    CHECK_EQ(grouped.failover_mask, BackendMask{2});
 }
 
 TEST(frontend, parse_upstream_rejects_malformed_ip) {
@@ -53728,7 +53728,7 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     REQUIRE_EQ(up.extra_count, 7);
     CHECK_EQ(up.extra_ips[6], UINT32_MAX);
     CHECK_EQ(up.extra_ports[6], 65535u);
-    CHECK_EQ(up.failover_mask, 128u);
+    CHECK_EQ(up.failover_mask, BackendMask{128});
 
     // Exercise the AST-to-HIR boundary independently of parser limits.
     auto& decl = ast.value().items[0].upstream;
@@ -56349,10 +56349,10 @@ route GET "/" { return forward(api, load_balance: .roundRobin) })rut";
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
-    CHECK_EQ(rir.module.upstreams[0].failover_mask, 2u);
+    CHECK_EQ(rir.module.upstreams[0].failover_mask, BackendMask{2});
     RouteConfig cfg;
     REQUIRE(populate_route_config(cfg, rir.module));
-    CHECK_EQ(cfg.upstreams[0].failover_mask, 2u);
+    CHECK_EQ(cfg.upstreams[0].failover_mask, BackendMask{2});
     rut::test::RouteConfigFixture short_fixture;
     REQUIRE(short_fixture.config != nullptr);
     auto& short_cfg = *short_fixture.config;
@@ -56373,11 +56373,11 @@ route GET "/" { return forward(api, load_balance: .roundRobin) })rut";
     CHECK_FALSE(populate_route_config(prebound, rir.module));
     prebound.upstreams[0].weights[1] = 2;
     REQUIRE(populate_route_config(prebound, rir.module));
-    CHECK_EQ(prebound.upstreams[0].failover_mask, 2u);
+    CHECK_EQ(prebound.upstreams[0].failover_mask, BackendMask{2});
     CHECK_EQ(prebound.upstreams[0].weights[1], 2u);
-    rir.module.upstreams[0].failover_mask = 4;
+    rir.module.upstreams[0].failover_mask = BackendMask{4};
     CHECK_FALSE(populate_route_config(cfg, rir.module));
-    rir.module.upstreams[0].failover_mask = 2;
+    rir.module.upstreams[0].failover_mask = BackendMask{2};
     rir.module.upstreams[0].extra_ips[0] = rir.module.upstreams[0].ip;
     rir.module.upstreams[0].extra_ports[0] = rir.module.upstreams[0].port;
     CHECK_FALSE(populate_route_config(cfg, rir.module));
@@ -56734,7 +56734,7 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
     REQUIRE(mir);
     FrontendRirModule rir{};
     REQUIRE(lower_to_rir(mir.value(), rir));
-    CHECK_EQ(rir.module.upstreams[0].failover_mask, 0xfeu);
+    CHECK_EQ(rir.module.upstreams[0].failover_mask, BackendMask{0xfeu});
     rir.destroy();
 
     // Parsing permits filling all eight failover slots. Analysis separately
@@ -56760,7 +56760,7 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
     REQUIRE(sixteen_ast);
     auto sixteen_hir = analyze_file_heap(sixteen_ast.value());
     REQUIRE(sixteen_hir);
-    CHECK_EQ(sixteen_hir->upstreams[0].failover_mask, 0x8000);
+    CHECK_EQ(sixteen_hir->upstreams[0].failover_mask, BackendMask{0x8000});
     auto sixteen_mir = build_mir_heap(sixteen_hir.value());
     REQUIRE(sixteen_mir);
     FrontendRirModule sixteen_rir{};
@@ -56768,7 +56768,7 @@ TEST(frontend, upstream_backend_and_failover_append_limits) {
     CHECK(rir::verify_module(sixteen_rir.module).ok);
     CHECK_EQ(sixteen_rir.module.upstreams[0].extra_count, 15);
     CHECK_EQ(sixteen_rir.module.upstreams[0].backend_weights[15], 16);
-    CHECK_EQ(sixteen_rir.module.upstreams[0].failover_mask, 0x8000);
+    CHECK_EQ(sixteen_rir.module.upstreams[0].failover_mask, BackendMask{0x8000});
     sixteen_rir.module.upstreams[0].extra_count = 16;
     CHECK_FALSE(rir::verify_module(sixteen_rir.module).ok);
     sixteen_rir.module.upstreams[0].extra_count = 0;

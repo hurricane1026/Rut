@@ -2663,8 +2663,9 @@ int main(int argc, char** argv) {
                 if (target.addr_count == 0 ||
                     !AddressSlots::try_make(target.addr_count, &address_slots) ||
                     target.addrs[0].sin_addr.s_addr == 0 || target.tls.enabled || target.http2 ||
-                    target.failover_mask || target.hc_enabled || target.passive_health.enabled ||
-                    target.hc_require_initial_success || target.minimum_healthy_weight_percent) {
+                    !target.failover_mask.empty() || target.hc_enabled ||
+                    target.passive_health.enabled || target.hc_require_initial_success ||
+                    target.minimum_healthy_weight_percent) {
                     write_str(
                         "live upstream DNS requires 1–8 IPv4 addresses and no TLS, H2, failover or "
                         "health checks\n");

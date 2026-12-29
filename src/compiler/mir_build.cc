@@ -2096,7 +2096,7 @@ struct BlockPlan {
         if (!extra_count.try_set(source_upstream.extra_count) ||
             range_int{source_upstream.weight_count} > kMaxStaticBackends ||
             (!source_upstream.has_address &&
-             (source_upstream.extra_count || source_upstream.failover_mask)) ||
+             (source_upstream.extra_count || !source_upstream.failover_mask.empty())) ||
             (source_upstream.weight_count &&
              (!source_upstream.has_address || range_int{source_upstream.weight_count} !=
                                                   (extra_count + range_constant<1>()).value())))

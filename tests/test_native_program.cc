@@ -278,7 +278,7 @@ TEST(native_program, static_backends_and_selection_mapping_round_trip) {
         CHECK_EQ(slot.at(state.active[0]), 0);
         CHECK_EQ(slot.at(state.weighted_current[0]), 0);
     }
-    CHECK_EQ(state.weighted_eligible[0], 0);
+    CHECK_EQ(state.weighted_eligible[0], BackendMask::none());
 }
 
 TEST(native_program, without_upstreams_has_no_selection_mapping) {
@@ -4111,7 +4111,7 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     CHECK_EQ(cfg.upstreams[0].weights[0], 3u);
     CHECK_EQ(cfg.upstreams[0].weights[1], 1u);
     CHECK_EQ(cfg.upstreams[0].weights[2], 0u);
-    CHECK_EQ(cfg.backend_selection[0].weighted_eligible[0], 0u);
+    CHECK_EQ(cfg.backend_selection[0].weighted_eligible[0], BackendMask::none());
     activate_native_program(*owner.p);
     CHECK_EQ(cfg.upstreams[0].weights[2], 0u);
 }
@@ -4140,7 +4140,7 @@ route GET "/" { return forward(api, load_balance: .roundRobin) }
     const auto& config = owner.p->config;
     REQUIRE_EQ(config.upstream_count, 1u);
     const auto& target = config.upstreams[0];
-    CHECK_EQ(target.failover_mask, 2u);
+    CHECK_EQ(target.failover_mask, BackendMask{2u});
     CHECK_EQ(target.minimum_healthy_weight_percent, 50u);
     CHECK_EQ(target.connect_attempts, 8u);
     CHECK_EQ(target.connect_timeout_seconds, 3u);

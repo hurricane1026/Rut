@@ -782,7 +782,7 @@ struct MirUpstream {
     u32 extra_count = 0;
     u32 extra_ips[kMaxExtraBackends] = {};
     u16 extra_ports[kMaxExtraBackends] = {};
-    BackendMask failover_mask = 0;
+    BackendMask failover_mask = BackendMask::none();
     u8 minimum_healthy_weight_percent = 0;
     u8 connect_attempts = 3;
     u8 connect_timeout_seconds = 0;  // 0 retains the global timeout.

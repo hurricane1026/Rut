@@ -56828,33 +56828,33 @@ TEST(route, failover_tier_obeys_health_exclusion_and_capacity) {
     REQUIRE(cfg.add_upstream_backend(static_cast<u16>(uid.value()), 0x7f000001, 9002));
     REQUIRE(cfg.add_upstream_backend(static_cast<u16>(uid.value()), 0x7f000001, 9003));
     auto& target = cfg.upstreams[uid.value()];
-    target.failover_mask = 6;
+    target.failover_mask = BackendMask{6};
     const u64 now = 30'000'000;
     const u16 id = static_cast<u16>(uid.value());
     const ForwardLoadBalance rr{1, LoadBalancePolicy::RoundRobin};
     const ForwardLoadBalance legacy{};
-    CHECK_EQ(select_forward_backend(&cfg, 0, legacy, id, 3, now, 0), 0u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, legacy, id, 3, now, 1), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, legacy, id, 3, now, BackendMask::none()), 0u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, legacy, id, 3, now, BackendMask{1}), 3u);
     target.weights[2] = 0;
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 0u);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 1), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 0u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask{1}), 3u);
     for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> i;
          i < kBackendFailThreshold;
          ++i)
         record_backend_result(id, 0, false, now);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 1u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 1u);
     target.minimum_healthy_weight_percent = 75;
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 3u);
     target.minimum_healthy_weight_percent = 0;
     for (::safecpp::range_int<0, __int128_t{kBackendFailThreshold} + 1> i;
          i < kBackendFailThreshold;
          ++i)
         record_backend_result(id, 1, false, now);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 3u);
     record_backend_result(id, 0, true, now);
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 0u);
-    target.failover_mask = 8;
-    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, 0), 3u);
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 0u);
+    target.failover_mask = BackendMask{8};
+    CHECK_EQ(select_forward_backend(&cfg, 0, rr, id, 3, now, BackendMask::none()), 3u);
     record_backend_result(id, 1, true, now);
 }
 
@@ -56867,10 +56867,10 @@ TEST(route, failover_fences_stale_passive_results) {
         PinnedConfigSlot* config_ptr;
     } loop{&active};
     CHECK(admit_passive_health_result(&loop, &old_config, 0));
-    new_config.upstreams[0].failover_mask = 1;
+    new_config.upstreams[0].failover_mask = BackendMask{1};
     CHECK_FALSE(admit_passive_health_result(&loop, &old_config, 0));
-    new_config.upstreams[0].failover_mask = 0;
-    old_config.upstreams[0].failover_mask = 1;
+    new_config.upstreams[0].failover_mask = BackendMask::none();
+    old_config.upstreams[0].failover_mask = BackendMask{1};
     CHECK_FALSE(admit_passive_health_result(&loop, &old_config, 0));
     CHECK(admit_passive_health_result(&loop, &new_config, 0));
 }
@@ -56879,13 +56879,13 @@ TEST(route, failover_configuration_rejects_invalid_masks_and_duplicates) {
     UpstreamTarget target{};
     REQUIRE(target.add_addr(0x7f000001, 9001));
     REQUIRE(target.add_addr(0x7f000001, 9002));
-    target.failover_mask = 2;
+    target.failover_mask = BackendMask{2};
     CHECK(target.failover_valid());
-    target.failover_mask = 4;
+    target.failover_mask = BackendMask{4};
     CHECK_FALSE(target.failover_valid());
-    target.failover_mask = 3;
+    target.failover_mask = BackendMask{3};
     CHECK_FALSE(target.failover_valid());
-    target.failover_mask = 2;
+    target.failover_mask = BackendMask{2};
     target.weights[1] = 0;
     CHECK_FALSE(target.failover_valid());
     target.weights[1] = 1;

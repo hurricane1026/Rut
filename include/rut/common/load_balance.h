@@ -1,21 +1,56 @@
 #pragma once
 
 #include "rut/common/types.h"
+#include "safecpp/semantic_int.h"
 
 namespace rut {
 inline constexpr i64 kMaxStaticBackends = 16;
-using BackendMask = u16;
+struct BackendMaskTag {};
+using BackendMask = safecpp::flag_bits<BackendMaskTag, u16>;
+static_assert(sizeof(BackendMask) == sizeof(u16));
+static_assert(alignof(BackendMask) == alignof(u16));
+static_assert(__is_trivially_copyable(BackendMask));
+static_assert(__is_standard_layout(BackendMask));
 using BackendSlot = range_int<0, kMaxStaticBackends>;
 using BackendCount = range_int<0, kMaxStaticBackends + 1>;
 
 [[nodiscard]] constexpr BackendMask backend_bit(BackendSlot slot) {
-    constexpr BackendMask bits[] = {
-        1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768};
+    constexpr BackendMask bits[] = {BackendMask{1},
+                                    BackendMask{2},
+                                    BackendMask{4},
+                                    BackendMask{8},
+                                    BackendMask{16},
+                                    BackendMask{32},
+                                    BackendMask{64},
+                                    BackendMask{128},
+                                    BackendMask{256},
+                                    BackendMask{512},
+                                    BackendMask{1024},
+                                    BackendMask{2048},
+                                    BackendMask{4096},
+                                    BackendMask{8192},
+                                    BackendMask{16384},
+                                    BackendMask{32768}};
     return slot.at(bits);
 }
 [[nodiscard]] constexpr BackendMask backend_low_mask(BackendCount count) {
-    constexpr BackendMask masks[] = {
-        0, 1, 3, 7, 15, 31, 63, 127, 255, 511, 1023, 2047, 4095, 8191, 16383, 32767, 65535};
+    constexpr BackendMask masks[] = {BackendMask{0},
+                                     BackendMask{1},
+                                     BackendMask{3},
+                                     BackendMask{7},
+                                     BackendMask{15},
+                                     BackendMask{31},
+                                     BackendMask{63},
+                                     BackendMask{127},
+                                     BackendMask{255},
+                                     BackendMask{511},
+                                     BackendMask{1023},
+                                     BackendMask{2047},
+                                     BackendMask{4095},
+                                     BackendMask{8191},
+                                     BackendMask{16383},
+                                     BackendMask{32767},
+                                     BackendMask{65535}};
     return count.at(masks);
 }
 

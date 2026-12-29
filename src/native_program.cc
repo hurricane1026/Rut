@@ -698,7 +698,7 @@ void NativeProgram::destroy() {
             if (!dns_hostname(normalized) ||
                 !safecpp::c_string_view::try_from_array(normalized, &normalized_view) ||
                 !normalized_view.equals(dns_host_view) || target.dns_port == 0 ||
-                target.addr_count != 0 || target.failover_mask != 0)
+                target.addr_count != 0 || !target.failover_mask.empty())
                 return fail("invalid native upstream DNS target");
         } else if (target.dns_port != 0 || target.addr_count == 0 ||
                    target.addr_count > UpstreamTarget::kMaxBackends) {

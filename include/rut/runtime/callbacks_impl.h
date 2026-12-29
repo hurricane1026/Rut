@@ -215,10 +215,10 @@ inline bool admit_passive_health_result(Loop* loop, const RouteConfig* pinned, u
         if (pinned && current != pinned) {
             const bool kOldPassive =
                 uid < pinned->upstream_count && (pinned->upstreams[uid].passive_health.enabled ||
-                                                 pinned->upstreams[uid].failover_mask != 0);
+                                                 !pinned->upstreams[uid].failover_mask.empty());
             const bool kCurrentStrict =
                 current && uid < current->upstream_count &&
-                (current->upstreams[uid].failover_mask != 0 ||
+                (!current->upstreams[uid].failover_mask.empty() ||
                  current->upstreams[uid].minimum_healthy_weight_percent != 0 ||
                  current->upstreams[uid].passive_health.enabled ||
                  current->upstreams[uid].hc_require_initial_success);
@@ -442,13 +442,13 @@ struct BackendRotation {
     u64 now_us,
     const u16* weights,
     bool strict = false,
-    BackendMask excluded = 0,
+    BackendMask excluded = BackendMask::none(),
     const UpstreamTarget* readiness_target = nullptr) {
     static thread_local u16 rr_cursor[RouteConfig::kMaxUpstreams] = {};
     if (backend_count == 0 || backend_count > UpstreamTarget::kMaxBackends ||
         upstream_id >= RouteConfig::kMaxUpstreams)
         return backend_count;
-    if (backend_count == 1 && !strict && !readiness_target && excluded == 0)
+    if (backend_count == 1 && !strict && !readiness_target && excluded.empty())
         return weights && weights[0] == 0 ? backend_count : 0;
     auto& cursor = rr_cursor[upstream_id];
     detail::BackendRotation rotation;
@@ -461,7 +461,7 @@ struct BackendRotation {
         const auto idx = slot.to<decltype(backend_count)>();
         const bool enabled =
             !(weights && weights[slot.index()] == 0) &&
-            (excluded & detail::backend_bit(slot)) == 0 &&
+            (excluded & detail::backend_bit(slot)).empty() &&
             (!readiness_target || backend_initially_ready(*readiness_target, upstream_id, idx));
         if (enabled) {
             if (fallback == backend_count) {
@@ -511,12 +511,13 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
 // exists; otherwise choose the corresponding backup tier.
 [[nodiscard]] inline BackendMask failover_eligible(const UpstreamTarget& target, u16 uid, u64 now) {
     detail::BackendCount count;
-    if (target.failover_mask == 0 || !count.try_set(target.addr_count)) return 0;
-    const u64 kFailoverMask = target.failover_mask;
-    const u64 kValidMask = backend_low_mask(rut::BackendCount{count});
-    if ((kFailoverMask & ~kValidMask) != 0 || !upstream_capacity_available(target, uid, now))
-        return 0;
-    BackendMask regular = 0, backup = 0;
+    if (target.failover_mask.empty() || !count.try_set(target.addr_count))
+        return BackendMask::none();
+    const BackendMask kValidMask = backend_low_mask(rut::BackendCount{count});
+    if (!(target.failover_mask & ~kValidMask).empty() ||
+        !upstream_capacity_available(target, uid, now))
+        return BackendMask::none();
+    BackendMask regular = BackendMask::none(), backup = BackendMask::none();
     detail::BackendSlot i;
     while (i < target.addr_count) {
         const auto index = i.index();
@@ -524,14 +525,14 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
             backend_initially_ready(target, uid, i.to<decltype(target.addr_count)>()) &&
             !backend_ejected(uid, i.to<decltype(target.addr_count)>(), now)) {
             const auto bit = detail::backend_bit(i);
-            if (target.failover_mask & bit)
-                backup |= bit;
+            if (!(target.failover_mask & bit).empty())
+                backup = backup | bit;
             else
-                regular |= bit;
+                regular = regular | bit;
         }
         if (!i.try_set((i + range_constant<1>()).value())) break;
     }
-    return regular != 0 ? regular : backup;
+    return !regular.empty() ? regular : backup;
 }
 
 [[nodiscard]] inline decltype(UpstreamTarget::addr_count) select_strict_backend(
@@ -557,10 +558,10 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
     if (!forward_load_balance_valid(spec) || cfg->backend_selection.constructed() != kMaxShards)
         return count;
     const auto& target = cfg->upstreams[uid];
-    const bool strict = target.minimum_healthy_weight_percent != 0 || target.failover_mask != 0;
-    if (target.failover_mask != 0) {
+    const bool strict = target.minimum_healthy_weight_percent != 0 || !target.failover_mask.empty();
+    if (!target.failover_mask.empty()) {
         if (spec.policy == LoadBalancePolicy::ConsistentHash) return count;
-        excluded_backends |= (0xffffu ^ failover_eligible(target, uid, now));
+        excluded_backends = excluded_backends | ~failover_eligible(target, uid, now);
     }
     // Native callers without a compiled forward site retain their legacy path.
     if (spec.policy == LoadBalancePolicy::None) {
@@ -568,7 +569,7 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
             if (cfg->upstreams[uid].weights[i.index()] != 1) return count;
         if (strict) return select_strict_backend(target, uid, now, excluded_backends);
         if (!target.hc_require_initial_success)
-            return excluded_backends == 0
+            return excluded_backends.empty()
                        ? select_backend(uid, count, now)
                        : select_backend(uid, count, now, nullptr, false, excluded_backends);
         return select_backend(uid, count, now, target.weights, false, excluded_backends, &target);
@@ -581,25 +582,25 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
     detail::BackendRotation rotation;
     if (!rotation.start(count, cursor)) return count;
     const auto pool_size = rotation.count;
-    BackendMask ready = 0, healthy = 0;
+    BackendMask ready = BackendMask::none(), healthy = BackendMask::none();
     for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
         const auto i = slot.to<decltype(count)>();
         const auto bit = detail::backend_bit(slot);
-        if (weights[slot.index()] != 0 && (excluded_backends & bit) == 0 &&
+        if (weights[slot.index()] != 0 && (excluded_backends & bit).empty() &&
             backend_initially_ready(target, uid, i)) {
-            ready |= bit;
-            if (!backend_ejected(uid, i, now)) healthy |= bit;
+            ready = ready | bit;
+            if (!backend_ejected(uid, i, now)) healthy = healthy | bit;
         }
         if (!step.try_set((step + range_constant<1>()).value())) break;
     }
-    const BackendMask candidates = strict || healthy != 0 ? healthy : ready;
-    BackendMask eligible = 0;
+    const BackendMask candidates = strict || !healthy.empty() ? healthy : ready;
+    BackendMask eligible = BackendMask::none();
     u32 best = count;
     for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
         const auto bit = detail::backend_bit(slot);
-        if ((candidates & bit) != 0) {
+        if (!(candidates & bit).empty()) {
             const auto i = slot.to<decltype(count)>();
             bool keep = true;
             // Compare exact active/weight ratios without division or narrowing.
@@ -609,16 +610,16 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
                 if (lhs.value() > rhs.value())
                     keep = false;
                 else if (lhs.value() < rhs.value())
-                    eligible = 0;
+                    eligible = BackendMask::none();
             }
             if (keep) {
-                eligible |= bit;
+                eligible = eligible | bit;
                 best = i;
             }
         }
         if (!step.try_set((step + range_constant<1>()).value())) break;
     }
-    if (eligible == 0) return count;  // No fallback can reactivate weight zero.
+    if (eligible.empty()) return count;  // No fallback can reactivate weight zero.
     if (spec.policy == LoadBalancePolicy::ConsistentHash) {
         range_int<0, __int128_t{UpstreamTarget::kMaxBackends} + 1> chosen;
         if (!chosen.try_set(select_consistent_hash(spec, target.addrs, weights, count, eligible)))
@@ -636,7 +637,7 @@ inline bool upstream_capacity_available(const UpstreamTarget& target, u16 uid, u
     u16 next_cursor = 0;
     for (detail::BackendSlot step; step.value() < pool_size.value();) {
         const auto slot = rotation.take();
-        if ((eligible & detail::backend_bit(slot)) != 0) {
+        if (!(eligible & detail::backend_bit(slot)).empty()) {
             const auto i = slot.to<decltype(count)>();
             const auto weight = range_int{weights[i]};
             if (add_overflow(current[i], weight.to<i64>(), &current[i])) return count;
@@ -3568,20 +3569,21 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
         if (target.tls.enabled) return false;
         const u64 now = monotonic_us();
         if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
-             target.failover_mask != 0) &&
+             !target.failover_mask.empty()) &&
             !current_health_generation(loop, conn.request_config.config_ptr()))
             return false;
         if (target.hc_require_initial_success &&
             (conn.upstream_backend_idx >= target.addr_count ||
              !backend_initially_ready(target, conn.upstream_idx, conn.upstream_backend_idx)))
             return false;
-        if ((target.minimum_healthy_weight_percent != 0 || target.failover_mask != 0) &&
+        if ((target.minimum_healthy_weight_percent != 0 || !target.failover_mask.empty()) &&
             (conn.upstream_backend_idx >= target.addr_count ||
              !upstream_capacity_available(target, conn.upstream_idx, now) ||
              target.weights[conn.upstream_backend_idx] == 0 ||
              backend_ejected(conn.upstream_idx, conn.upstream_backend_idx, now) ||
-             (target.failover_mask != 0 && (failover_eligible(target, conn.upstream_idx, now) &
-                                            detail::backend_bit(reused_slot)) == 0)))
+             (!target.failover_mask.empty() &&
+              (failover_eligible(target, conn.upstream_idx, now) & detail::backend_bit(reused_slot))
+                  .empty())))
             return false;
     }
     // Paired strict HEAD failures are a one-shot connect-establishment
@@ -3640,7 +3642,8 @@ bool retry_reused_upstream(Loop* loop, Connection& conn) {
     // This is recovery from a dead pooled transport, not endpoint failover:
     // reconnect to the endpoint whose idle socket died. Keep its attempted bit
     // so a failure of this fresh connect advances past it via the normal retry.
-    conn.upstream_attempted_backends |= detail::backend_bit(reused_slot);
+    conn.upstream_attempted_backends =
+        conn.upstream_attempted_backends | detail::backend_bit(reused_slot);
     hold_backend_active(conn);
     conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
     if (!loop->submit_connect(conn,
@@ -4172,7 +4175,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.http1_pipeline_request_generation = conn.handler_gen;
     }
     conn.forward_load_balance = {};
-    conn.upstream_attempted_backends = 0;
+    conn.upstream_attempted_backends = BackendMask::none();
     conn.req_start_us = monotonic_us();
     conn.release_gauge_leases();
     conn.json_arena.destroy();
@@ -4828,7 +4831,7 @@ void dispatch_matched_h1_request(Loop* loop,
         conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
         conn.upstream_start_us = monotonic_us();
         const auto kBackend =
-            (target.hc_require_initial_success || target.failover_mask != 0) &&
+            (target.hc_require_initial_success || !target.failover_mask.empty()) &&
                     !current_health_generation(loop, conn.request_config.config_ptr())
                 ? target.addr_count
                 : select_forward_backend(conn.request_config.config_ptr(),
@@ -6301,26 +6304,25 @@ void handle_jit_outcome(Loop* loop,
                 const u64 kStartUs = monotonic_us();
                 const bool kCanConnect =
                     !live_dns_wait &&
-                    ((target.failover_mask == 0 && !target.hc_require_initial_success) ||
+                    ((target.failover_mask.empty() && !target.hc_require_initial_success) ||
                      current_health_generation(loop, config)) &&
                     !target.http2 && !(target.tls.enabled && conn.req_wants_upgrade) &&
                     target.addr_count <= UpstreamTarget::kMaxBackends;
                 const auto kBackend =
                     !kCanConnect ? target.addr_count
-                    : target.failover_mask != 0
-                        ? select_strict_backend(
-                              target,
-                              kUpstreamId,
-                              kStartUs,
-                              (0xffffu ^ failover_eligible(target, kUpstreamId, kStartUs)))
+                    : !target.failover_mask.empty()
+                        ? select_strict_backend(target,
+                                                kUpstreamId,
+                                                kStartUs,
+                                                ~failover_eligible(target, kUpstreamId, kStartUs))
                     : target.minimum_healthy_weight_percent != 0
-                        ? select_strict_backend(target, kUpstreamId, kStartUs, 0)
+                        ? select_strict_backend(target, kUpstreamId, kStartUs, BackendMask::none())
                         : select_backend(kUpstreamId,
                                          target.addr_count,
                                          kStartUs,
                                          target.weights,
                                          false,
-                                         0,
+                                         BackendMask::none(),
                                          &target);
                 detail::BackendSlot selected_backend;
                 if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
@@ -6996,7 +6998,7 @@ void handle_jit_outcome(Loop* loop,
                 if (rewrite_target.http2 || rewrite_target.tls.enabled ||
                     rewrite_target.addr_count != 1 ||
                     rewrite_target.addrs[0].sin_family != AF_INET ||
-                    rewrite_target.failover_mask != 0 || !rewrite_post_to_put(conn)) {
+                    !rewrite_target.failover_mask.empty() || !rewrite_post_to_put(conn)) {
                     reject_request_policy(loop, conn);
                     return;
                 }
@@ -7223,7 +7225,7 @@ void handle_jit_outcome(Loop* loop,
             }
             const auto kBackend =
                 live_dns_target ? 0
-                : (target.hc_require_initial_success || target.failover_mask != 0) &&
+                : (target.hc_require_initial_success || !target.failover_mask.empty()) &&
                         !current_health_generation(loop, config)
                     ? target.addr_count
                     : select_forward_backend(config,
@@ -7247,7 +7249,8 @@ void handle_jit_outcome(Loop* loop,
                 send_terminal_response(loop, conn);
                 return;
             }
-            conn.upstream_attempted_backends |= detail::backend_bit(selected_backend);
+            conn.upstream_attempted_backends =
+                conn.upstream_attempted_backends | detail::backend_bit(selected_backend);
             if (outcome.request_policy_id != 0) {
                 if (!apply_request_policy(
                         conn, target.addrs[kBackend], outcome.request_policy_id)) {
@@ -7765,7 +7768,7 @@ bool try_connect_next_backend_impl(Loop* loop,
         if (loop->live_dns_target(config, conn.upstream_idx)) return false;
     const UpstreamTarget& target = config->upstreams[conn.upstream_idx];
     if ((target.minimum_healthy_weight_percent != 0 || target.hc_require_initial_success ||
-         target.failover_mask != 0) &&
+         !target.failover_mask.empty()) &&
         !current_health_generation(loop, config))
         return false;
     const u32 kBudget =
@@ -7777,7 +7780,8 @@ bool try_connect_next_backend_impl(Loop* loop,
     if (conn.upstream_backend_idx < target.addr_count) {
         detail::BackendSlot previous;
         if (!previous.try_set(conn.upstream_backend_idx)) return false;
-        conn.upstream_attempted_backends |= detail::backend_bit(previous);
+        conn.upstream_attempted_backends =
+            conn.upstream_attempted_backends | detail::backend_bit(previous);
     }
 
     if (conn.upstream_fd >= 0 && !detach_upstream_close(loop, conn)) return false;
@@ -7801,7 +7805,8 @@ bool try_connect_next_backend_impl(Loop* loop,
         return false;
     }
     conn.upstream_backend_idx = selected_backend.to<u8>();
-    conn.upstream_attempted_backends |= detail::backend_bit(selected_backend);
+    conn.upstream_attempted_backends =
+        conn.upstream_attempted_backends | detail::backend_bit(selected_backend);
     hold_backend_active(conn, config);
     if (loop->submit_connect(conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
         arm_connect_timeout(loop, conn, target);
@@ -12481,15 +12486,15 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     conn.upstream_attempts = 1;
     conn.upstream_start_us = monotonic_us();
     conn.set_slots(nullptr, nullptr, nullptr, &h2_on_upstream_connected<Loop>);
-    const u32 kBackend = (target.hc_require_initial_success || target.failover_mask != 0) &&
-                                 !current_health_generation(loop, cfg)
-                             ? target.addr_count
-                             : select_forward_backend(cfg,
-                                                      conn.shard_id,
-                                                      h2->async_load_balance,
-                                                      upstream_id,
-                                                      target.addr_count,
-                                                      conn.upstream_start_us);
+    const auto kBackend = (target.hc_require_initial_success || !target.failover_mask.empty()) &&
+                                  !current_health_generation(loop, cfg)
+                              ? target.addr_count
+                              : select_forward_backend(cfg,
+                                                       conn.shard_id,
+                                                       h2->async_load_balance,
+                                                       upstream_id,
+                                                       target.addr_count,
+                                                       conn.upstream_start_us);
     detail::BackendSlot selected_backend;
     if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
         h2_proxy_fail(loop, conn, 503);

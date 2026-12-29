@@ -6137,7 +6137,7 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
     REQUIRE(retry_cfg->add_upstream("api", 0x7f000001, 9001));
     REQUIRE(retry_cfg->add_upstream_backend(0, 0x7f000001, 9002));
     retry_cfg->backend_selection[0].active[0][1] = 1;
-    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, 1u), 1u);
+    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, BackendMask{1u}), 1u);
     CHECK_EQ(select_forward_backend(cfg.get(), 1, least, 0, 2, 0), 0u);
     CHECK_EQ(select_forward_backend(next.get(), 0, least, 0, 2, 0), 0u);
     // An old request retains its old config's gauge even after publication.
@@ -6151,8 +6151,8 @@ TEST(load_balance, sites_shards_shared_load_and_config_lifetimes) {
     CHECK_EQ(select_forward_backend(cfg.get(), 0, a, 0, 2, 0), 0u);
     backend_health(0, 0)->active_down = true;
     CHECK_LT(select_forward_backend(cfg.get(), 0, least, 0, 2, 0), 2u);
-    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, 1u), 1u);
-    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, 3u), 2u);
+    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, BackendMask{1u}), 1u);
+    CHECK_EQ(select_forward_backend(retry_cfg.get(), 0, least, 0, 2, 0, BackendMask{3u}), 2u);
 }
 
 TEST(load_balance, grpc_rpc_count_is_independent_of_connection_and_optional_cap) {
@@ -6287,7 +6287,7 @@ TEST(load_balance, consistent_hash_grpc_rpc_affinity_ignores_active_counts_and_r
     hash.hash_status = 1;
     REQUIRE(consistent_hash_digest(
         lit_str("tenant"), 1, lit_str("0123456789abcdef0123456789abcdef"), hash.hash_digest));
-    const u32 selected = select_forward_backend(cfg.get(), 0, hash, 0, 2, 0, 0);
+    const auto selected = select_forward_backend(cfg.get(), 0, hash, 0, 2, 0, BackendMask::none());
     REQUIRE(selected < 2);
     for (::safecpp::range_int<0, 5> i; i < 4; ++i) {
         const unsigned sid = ::rut::test::checked_test_sum<unsigned int>(

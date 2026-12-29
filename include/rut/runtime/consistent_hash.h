@@ -162,8 +162,7 @@ inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_i
                 return count;
         }
         const auto weight = weights[slot.index()];
-        const u64 kEligibleMask = eligible;
-        if (weight == 0 || !(kEligibleMask & bit_mask_at<u64>(slot))) continue;
+        if (weight == 0 || (eligible & backend_bit(slot)).empty()) continue;
         ConsistentHashCost cost;
         if (!consistent_hash_score(spec.hash_digest, address, cost)) return count;
         if (!found) {

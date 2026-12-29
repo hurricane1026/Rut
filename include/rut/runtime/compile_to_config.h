@@ -713,20 +713,19 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
         range_int<0, kMaxStaticBackends> extra_count;
         if (!extra_count.try_set(up.extra_count) ||
             range_int{up.weight_count} > kMaxStaticBackends ||
-            (!up.has_address && (up.extra_count || up.weight_count || up.failover_mask)) ||
+            (!up.has_address && (up.extra_count || up.weight_count || !up.failover_mask.empty())) ||
             (up.weight_count &&
              range_int{up.weight_count} != (extra_count + range_constant<1>()).value()))
             return false;
         rut::BackendCount backend_count;
         if (!backend_count.try_set(up.has_address ? (extra_count + range_constant<1>()).value()
                                                   : 0) ||
-            range_int{up.failover_mask & backend_low_mask(backend_count)}.value() !=
-                range_int{up.failover_mask}.value())
+            (up.failover_mask & backend_low_mask(backend_count)) != up.failover_mask)
             return false;
         if (up.dns_host.len.value() != 0) {
             if (!allow_unresolved_dns || !upstreams_empty || !up.dns_host.ptr ||
                 up.dns_host.len.value() >= 254 || !up.has_address || up.port == 0 ||
-                up.extra_count != 0 || up.weight_count != 0 || up.failover_mask != 0)
+                up.extra_count != 0 || up.weight_count != 0 || !up.failover_mask.empty())
                 return false;
             char name[254]{};
             for (::safecpp::range_int<0> j; j < up.dns_host.len.value(); ++j) {
@@ -735,7 +734,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
             }
             if (!dns_hostname(name)) return false;
         }
-        if (up.failover_mask == 0) continue;
+        if (up.failover_mask.empty()) continue;
         if (!up.has_address || up.extra_count >= UpstreamTarget::kMaxBackends) return false;
         UpstreamTarget target{};
         if (!target.add_addr(up.ip, up.port)) return false;
@@ -870,7 +869,7 @@ inline bool populate_verified_route_config(RouteConfig& cfg,
                 if (cfg.upstreams[i.index()].name[j.index()] != up.name.ptr[j.index()])
                     return false;
             }
-            if (up.failover_mask != 0) {
+            if (!up.failover_mask.empty()) {
                 auto target = cfg.upstreams[i.index()];
                 range_int<0, UpstreamTarget::kMaxBackends> extras;
                 if (!extras.try_set(up.extra_count) ||
