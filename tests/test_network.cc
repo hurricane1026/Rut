@@ -1244,7 +1244,8 @@ TEST(request_rewrite, post_to_put_preserves_body_pipeline_and_metadata) {
     CHECK_EQ(conn.recv_buf.len(), sizeof(expected) - 1);
     CHECK_EQ(__builtin_memcmp(bytes, expected, sizeof(expected) - 1), 0);
     CHECK_EQ(conn.req_header_end, sizeof(expected) - sizeof("abcGET /next"));
-    CHECK_EQ(conn.req_initial_send_len, sizeof(expected) - sizeof("GET /next"));
+    CHECK_EQ(conn.req_initial_send_len,
+             range_constant<sizeof(expected) - sizeof("GET /next")>().value());
     CHECK_EQ(conn.req_method, std::to_underlying(LogHttpMethod::Post));
     CHECK_EQ(conn.req_content_length, 3);
     CHECK_EQ(conn.req_body_remaining, 0);

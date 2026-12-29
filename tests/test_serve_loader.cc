@@ -262,9 +262,9 @@ TEST(serve_loader, method_rewrite_metadata_survives_jit_registration) {
     ScopedLoadedProgramResources cleanup(*program);
     LoadError error;
     REQUIRE(load_rut_program(path.c_str(), *program, error));
-    REQUIRE_EQ(program->config.route_count, 1);
+    REQUIRE_EQ(program->config.route_count, 1u);
     const auto& route = program->config.routes[0];
-    CHECK_EQ(route.forward_post_to_put, 1);
+    CHECK_EQ(route.forward_post_to_put, 1u);
     CHECK(forward_post_to_put_route_valid(route));
     REQUIRE(route.fn);
 }

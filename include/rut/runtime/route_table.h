@@ -208,7 +208,7 @@ struct RouteEntry {
     u16 status_code;                // status code (if action == Static, e.g., 200, 404)
     jit::HandlerFn fn = nullptr;    // JIT-compiled handler (if action == JitHandler)
     u8 needs_jwe = 0;               // serialized native feature requirement (0/1)
-    u8 forward_post_to_put = 0;
+    u8 forward_post_to_put = 0;     // serialized native POST-to-PUT flag (0/1)
     u8 needs_password_gateway = 0;  // serialized native feature requirement (0/1)
     bool needs_req_body = false;    // JIT handler reads req.body and needs the full body buffered
     bool h2_buffer_forward_body = false;  // explicit owned/general target profiles only

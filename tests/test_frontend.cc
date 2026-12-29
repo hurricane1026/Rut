@@ -59237,8 +59237,7 @@ TEST(frontend, forward_post_to_put_rejects_incompatible_upstreams) {
     const char* declarations[] = {
         "upstream api { backends: [\"127.0.0.1:9001\", \"127.0.0.1:9002\"] }",
         "upstream api { host: \"127.0.0.1\", port: 9001, protocol: .http2 }",
-        "upstream api { host: \"127.0.0.1\", port: 9001, tls: { ca: \"ca.pem\", server_name: "
-        "\"localhost\" } }",
+        R"(upstream api { host: "127.0.0.1", port: 9001, tls: { ca: "ca.pem", server_name: "localhost" } })",
         "upstream api",
     };
     for (const char* declaration : declarations) {
