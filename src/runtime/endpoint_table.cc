@@ -410,7 +410,7 @@ load_endpoint_snapshot_from_bytes(const u8* data, u64 len) noexcept {
         if (kFamilyRaw != std::to_underlying(EndpointFamily::IPv4) &&
             kFamilyRaw != std::to_underlying(EndpointFamily::IPv6))
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
-        if ((kFlags & kValidEndpointFlagsMask) != kFlags)
+        if ((ModularBits<u8>{kFlags} & ModularBits<u8>{kValidEndpointFlagsMask}).bits() != kFlags)
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
         if (kPort == 0u || kWeight == 0u)
             return core::make_unexpected(EndpointLoadError::InvalidEndpoint);
