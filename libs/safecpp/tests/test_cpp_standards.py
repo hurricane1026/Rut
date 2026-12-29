@@ -44,6 +44,7 @@ CXX14_HEADERS = (
     'safecpp/object_lifetime.h',
     'safecpp/sensitive_context.h',
     'safecpp/cstring_view.h',
+    'safecpp/non_null.h',
 )
 
 CXX20_FREESTANDING_HEADERS = (
