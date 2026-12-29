@@ -2664,10 +2664,10 @@ TEST(timer_dsl, no_shard_selector_defaults_to_every_shard) {
 
 // Place all timers first so the last HTTP handler occupies the final function
 // slot, independently of its runtime route ordinal.
-static bool route_capacity_source(char (&source)[8192],
-                                  rut::i64 routes,
-                                  rut::i64 timers,
-                                  rut::Str* result) {
+[[nodiscard]] static bool route_capacity_source(char (&source)[8192],
+                                                rut::i64 routes,
+                                                rut::i64 timers,
+                                                rut::Str* result) {
     using namespace rut;
     checked_index_range<HirModule::kMaxTimers + 1> timer_slots;
     checked_index_range<HirModule::kMaxRoutes + 1> route_slots;
@@ -2704,13 +2704,13 @@ TEST(timer_dsl, route_capacity_preserves_independent_timer_slots) {
         auto hir = analyze_file(*ast.value());
         REQUIRE(hir);
         const auto function_count = range_int{count} + range_int{HirModule::kMaxTimers};
-        CHECK_EQ(hir.value()->routes.len, function_count.value());
+        CHECK_EQ(range_int{hir.value()->routes.len}.value(), function_count.value());
         auto mir = build_mir(*hir.value());
         REQUIRE(mir);
-        CHECK_EQ(mir.value()->functions.len, function_count.value());
+        CHECK_EQ(range_int{mir.value()->functions.len}.value(), function_count.value());
         FrontendRirModule rir{};
         REQUIRE(lower_to_rir(*mir.value(), rir));
-        REQUIRE_EQ(rir.module.func_count, function_count.value());
+        REQUIRE_EQ(range_int{rir.module.func_count}.value(), function_count.value());
         range_int<0, MirModule::kMaxFunctions> last;
         REQUIRE(last.try_set((function_count - range_constant<1>()).value()));
         CHECK(rir.module.functions[last.index()].route_pattern.eq(
@@ -2727,8 +2727,8 @@ TEST(timer_dsl, route_capacity_preserves_independent_timer_slots) {
             REQUIRE(cfg);
             REQUIRE(populate_route_config(*cfg, rir.module));
             REQUIRE(register_jit_routes(*cfg, rir.module, engine));
-            CHECK_EQ(cfg->route_count, 128);
-            CHECK_EQ(cfg->timer_count, 16);
+            CHECK_EQ(cfg->route_count, 128u);
+            CHECK_EQ(cfg->timer_count, 16u);
             constexpr char path[] = "/route127";
             const RouteEntry* route =
                 cfg->match(reinterpret_cast<const u8*>(path), sizeof(path) - 1, kRouteMethodGet);
