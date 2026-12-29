@@ -9,6 +9,7 @@
 #include "safecpp/integer_conversion.h"
 #include "safecpp/linear_type.h"
 #include "safecpp/modular_int.h"
+#include "safecpp/non_null.h"
 #include "safecpp/object_lifetime.h"
 #include "safecpp/range_int.h"
 #include "safecpp/semantic_int.h"
@@ -196,6 +197,35 @@ void test_linear_typestate() {
     tok.release();
 }
 
+void test_non_null() {
+    int value = 42;
+    auto nn = make_non_null(value);
+    EXPECT(*nn == 42 && nn.get() == &value);
+
+    non_null<const int*> cnn = nn;
+    EXPECT(cnn.ref() == 42);
+
+    int arr[2] = {3, 4};
+    auto arr_nn = non_null<int*>::from_array(arr);
+    EXPECT(*arr_nn == 3);
+
+    auto checked = non_null<int*>::assume_non_null(&value);
+    EXPECT(checked == nn);
+
+    nullable_ptr<int*> empty;
+    EXPECT(empty.is_null() && !empty.has_value());
+    EXPECT(*empty.value_or(nn) == 42);
+
+    nullable_ptr<int*> present{nn};
+    EXPECT(present.has_value() && static_cast<bool>(present));
+    int* out = nullptr;
+    EXPECT(present.try_unwrap(&out) && out == &value);
+    EXPECT(present.try_apply([](non_null<int*> p) noexcept { *p = 99; }));
+    EXPECT(value == 99);
+    present.reset();
+    EXPECT(present.is_null());
+}
+
 struct BorrowSlot {
     bool occupied = true;
     i64 value = 7;
@@ -250,6 +280,7 @@ int main() {
     test_byte_span();
     test_bounded_io();
     test_linear_typestate();
+    test_non_null();
     test_unique_ptr_and_borrow();
     ::printf("safecpp header tests passed\n");
     return 0;

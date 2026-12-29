@@ -35,8 +35,8 @@ if(RUT_AWSLC_SOURCE_DIR)
     list(APPEND _rut_awslc_source_args SOURCE_DIR "${RUT_AWSLC_SOURCE_DIR}")
 else()
     list(APPEND _rut_awslc_source_args
-        URL https://github.com/rutlang-ai/aws-lc/archive/2cfbbc442160ea7e392a598de312b50e93692493.tar.gz
-        URL_HASH SHA256=85f3964263f1b7f94ab939ecf9102b8af0da23ede99ba32515fa08d6522d0eed
+        URL https://github.com/rutlang-ai/aws-lc/archive/33ee5e6db8c876297c9cec66a3751dd9dbd8949f.tar.gz
+        URL_HASH SHA256=27da42fdd22375e1130b5444189055b4532921cf2c9c23196920adf57be940d2
     )
 endif()
 

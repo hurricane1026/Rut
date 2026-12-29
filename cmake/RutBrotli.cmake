@@ -8,8 +8,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_brotli_source
-    URL https://github.com/rutlang-ai/brotli/archive/110c0aa79b196217756205869a785da973833d8b.tar.gz
-    URL_HASH SHA256=a1db4e874a21a8c1fbca11e4d5938b672863752a84ec15ab09b0b8f1f39ceb53
+    URL https://github.com/rutlang-ai/brotli/archive/d8d224134ebd5d7b284349aa6fc683a28afd3db1.tar.gz
+    URL_HASH SHA256=ec047627df039e95805a3c6f092e003fd7078ce2027d7dd07c849288b95df310
     SOURCE_SUBDIR rut_source_only
 )
 FetchContent_MakeAvailable(rut_brotli_source)

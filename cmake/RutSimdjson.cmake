@@ -11,8 +11,8 @@ if(POLICY CMP0135)
 endif()
 
 FetchContent_Declare(rut_simdjson_source
-    URL https://github.com/rutlang-ai/simdjson/archive/f17a9e8050dd3eab60730914589831b950b8b6fe.tar.gz
-    URL_HASH SHA256=3fc37e1d1c432aa3cd0f05819b358de8e4df3b6713ca05e1f2b572f5cdc43c38
+    URL https://github.com/rutlang-ai/simdjson/archive/ab588829e4fef4c87dd2ee88c9a5dfd679161ea7.tar.gz
+    URL_HASH SHA256=7482a519c492002acee41a4bdba1e382eedf5e0b5efac28f9b45257bbb6f726f
 )
 FetchContent_GetProperties(rut_simdjson_source)
 if(NOT rut_simdjson_source_POPULATED)

@@ -23,8 +23,8 @@ set(WITH_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
 
 FetchContent_Declare(rut_ws_zlib_source
-    URL https://codeload.github.com/rutlang-ai/zlib-ng/tar.gz/8bab86e0981e019133fcd518b4192e75b5e46f80
-    URL_HASH SHA256=95191671ebd1e0982394b914ec66131e181b9731eac4c7523cd35da39ec93b61
+    URL https://codeload.github.com/rutlang-ai/zlib-ng/tar.gz/0c519d181f45c3556ec5d6637c50b35841af89de
+    URL_HASH SHA256=2a74e922486352d1b6fa897c2e470313b9f87c8862e1f28a5af2bb11964725b8
 )
 FetchContent_MakeAvailable(rut_ws_zlib_source)
 
