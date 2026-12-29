@@ -110,7 +110,16 @@ bool OutlierPool::record_error(i64 host_idx, OutlierErrorKind kind, i64 now_ms) 
             threshold_reached = host.consecutive_5xx_count >= policy_.consecutive_5xx;
             break;
         case OutlierErrorKind::GatewayFailure:
-        case OutlierErrorKind::LocalOrigin:
+            // External HTTP 502/503/504 responses always count toward both
+            // consecutive_gateway_failure and consecutive_5xx, even when
+            // split_external_local_origin_errors is enabled.
+            bounded_increment(&host.consecutive_gateway_count, kMaxOutlierConsecutive);
+            bounded_increment(&host.consecutive_5xx_count, kMaxOutlierConsecutive);
+            threshold_reached =
+                host.consecutive_gateway_count >= policy_.consecutive_gateway_failure ||
+                host.consecutive_5xx_count >= policy_.consecutive_5xx;
+            break;
+        case OutlierErrorKind::LocalOriginFailure:
             bounded_increment(&host.consecutive_gateway_count, kMaxOutlierConsecutive);
             if (!policy_.split_external_local_origin_errors) {
                 bounded_increment(&host.consecutive_5xx_count, kMaxOutlierConsecutive);

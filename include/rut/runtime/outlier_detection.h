@@ -27,10 +27,10 @@ inline constexpr i64 kMaxPerTryTimeoutMs = 3600000;
 enum class OutlierErrorKind : u8 {
     // Generic upstream HTTP 5xx response.
     Http5xx = 0,
-    // Gateway failure (HTTP 502/503/504, connect failure, or timeout).
+    // External upstream HTTP gateway response (HTTP 502/503/504).
     GatewayFailure = 1,
     // Locally originated transport failure (connect error, reset, or timeout).
-    LocalOrigin = 2,
+    LocalOriginFailure = 2,
 };
 
 // Envoy-style passive outlier detection policy.

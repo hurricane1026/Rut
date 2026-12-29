@@ -161,27 +161,46 @@ TEST(outlier_detection, gateway_failure_and_split_origin_errors) {
     CHECK(pool.is_ejected(1, 1010));
 
     // A regular 5xx breaks a gateway failure streak, while combined mode still counts
-    // gateway failures toward consecutive_5xx.
+    // local-origin failures toward consecutive_5xx.
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1000));
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1010));
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1020));
     CHECK_FALSE(pool.record_error(2, OutlierErrorKind::Http5xx, 1030));
-    CHECK(pool.record_error(2, OutlierErrorKind::LocalOrigin, 1040));
+    CHECK(pool.record_error(2, OutlierErrorKind::LocalOriginFailure, 1040));
     CHECK(pool.is_ejected(2, 1040));
 
-    // With split_external_local_origin_errors = true, LocalOrigin does not advance 5xx.
-    OutlierPolicy split = combined;
+    // With split_external_local_origin_errors = true:
+    // - External GatewayFailure (502/503/504) still increments consecutive_5xx_count.
+    // - LocalOriginFailure (connect/timeout/reset) does NOT increment consecutive_5xx_count.
+    OutlierPolicy split{};
+    split.consecutive_5xx = 3;
+    split.consecutive_gateway_failure = 5;
+    split.base_ejection_time_ms = 5000;
+    split.max_ejection_time_ms = 50000;
+    split.max_ejection_percent = 50;
     split.split_external_local_origin_errors = true;
     REQUIRE(pool.init(split, 4));
-    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1000));
-    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1010));
-    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1020));
-    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::Http5xx, 1030));
-    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::LocalOrigin, 1040));
-    CHECK_FALSE(pool.is_ejected(0, 1040));
-    // A 2nd consecutive LocalOrigin still triggers gateway failure threshold (2).
-    CHECK(pool.record_error(0, OutlierErrorKind::LocalOrigin, 1050));
-    CHECK(pool.is_ejected(0, 1050));
+
+    // 3 external GatewayFailure responses eject host 0 via consecutive_5xx (3 < 5).
+    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::GatewayFailure, 1000));
+    CHECK_FALSE(pool.record_error(0, OutlierErrorKind::GatewayFailure, 1010));
+    CHECK(pool.record_error(0, OutlierErrorKind::GatewayFailure, 1020));
+    CHECK(pool.is_ejected(0, 1020));
+
+    // 3 LocalOriginFailure errors do NOT increment consecutive_5xx_count and do NOT eject.
+    CHECK_FALSE(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1000));
+    CHECK_FALSE(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1010));
+    CHECK_FALSE(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1020));
+    const OutlierHostState* local_st = pool.host_state(1);
+    REQUIRE(local_st != nullptr);
+    CHECK_EQ(local_st->consecutive_5xx_count, i64{0});
+    CHECK_EQ(local_st->consecutive_gateway_count, i64{3});
+    CHECK_FALSE(pool.is_ejected(1, 1020));
+
+    // 4th and 5th LocalOriginFailure eject host 1 via consecutive_gateway_failure (5).
+    CHECK_FALSE(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1030));
+    CHECK(pool.record_error(1, OutlierErrorKind::LocalOriginFailure, 1040));
+    CHECK(pool.is_ejected(1, 1040));
 }
 
 TEST(outlier_detection, max_ejection_percent_cap_and_envoy_minimum_rule) {
