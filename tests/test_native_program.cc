@@ -61,8 +61,8 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, jwe_layout_uses_version_48) {
-    CHECK_EQ(native::kVersion, 48u);
+TEST(native_program, method_rewrite_layout_uses_version_49) {
+    CHECK_EQ(native::kVersion, 49u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
@@ -70,6 +70,31 @@ TEST(native_program, jwe_layout_uses_version_48) {
     CHECK_NE(45u, native::kVersion);
     CHECK_NE(46u, native::kVersion);
     CHECK_NE(47u, native::kVersion);
+    CHECK_NE(48u, native::kVersion);
+}
+
+TEST(native_program, method_rewrite_metadata_rejects_invalid_route_shapes) {
+    RouteEntry route{};
+    route.forward_post_to_put = 2;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
+    route.forward_post_to_put = 1;
+    route.action = RouteAction::JitHandler;
+    route.method = kRouteMethodPost;
+    CHECK(forward_post_to_put_route_valid(route));
+    route.method = kRouteMethodGet;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
+    route.method = kRouteMethodPost;
+    route.needs_jwe = 1;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
+    route.needs_jwe = 0;
+    route.needs_req_body = true;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
+    route.needs_req_body = false;
+    route.ws_terminate = true;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
+    route.ws_terminate = false;
+    route.forward_preflight_mode = ForwardPreflightMode::EagerDirect;
+    CHECK_FALSE(forward_post_to_put_route_valid(route));
 }
 
 // native_program.cc rejects stream.version != native::kVersion before loading.
@@ -227,6 +252,25 @@ route GET "/plain" { return 204 }
         conn.json_arena.destroy();
         pool.destroy();
     }
+}
+
+TEST(native_program, method_rewrite_flag_round_trips_through_native_config) {
+    Source source;
+    REQUIRE(
+        source.append("upstream storage at \"127.0.0.1:9001\"\n"
+                      "route POST \"/objects/:id\" { return forward(storage, load_balance: "
+                      ".roundRobin, set_method: \"PUT\") }\n"));
+    Program owner;
+    REQUIRE(owner.p);
+    REQUIRE(load(source, *owner.p));
+    REQUIRE_EQ(owner.p->config.route_count, 1u);
+    const auto& route = owner.p->config.routes[0];
+    CHECK_EQ(route.forward_post_to_put, 1u);
+    CHECK(forward_post_to_put_route_valid(route));
+    REQUIRE(route.fn);
+    const auto result =
+        invoke(route, "POST /objects/1 HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n");
+    CHECK(result.action == jit::HandlerAction::Forward);
 }
 
 TEST(native_program, rate_limit_wide_fields_round_trip_through_native_config) {

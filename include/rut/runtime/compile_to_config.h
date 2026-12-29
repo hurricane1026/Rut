@@ -389,6 +389,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             const auto route_slot = route_count - range_constant<1>();
             auto& route = route_slot.at(target.routes);
             const auto route_index = route_slot.to<decltype(target.route_count)>();
+            route.forward_post_to_put = fn.forward_post_to_put;
             route.h2_buffer_forward_body = rir_function_buffers_h2_forward_body(fn, mod);
             route.needs_jwe = rir::function_uses_jwe(fn) ? 1 : 0;
             route.needs_password_gateway =
@@ -418,6 +419,7 @@ inline bool register_verified_jit_routes(RouteConfig& cfg,
             if (fn.throttle_down_bps > 0 &&
                 !target.set_route_throttle(route_index, fn.throttle_down_bps))
                 return false;
+            if (!forward_post_to_put_route_valid(route)) return false;
         }
         return true;
     };
