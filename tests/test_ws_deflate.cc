@@ -664,6 +664,8 @@ TEST(ws_deflate, invalid_decoded_prefix_rejected_before_fin) {
                    *sender.codec(), input, sizeof(input), compressed, sizeof(compressed), &length),
                WsDeflateStatus::Ok);
     const auto wire = frame(WsOpcode::Text, false, false, true, compressed, length);
+    range_int<0, 256> wire_size;
+    REQUIRE(wire_size.try_set(wire.size()));
     WsInspector inspector{};
     inspector.max_message_size = 32;
     const std::vector<u8> expected(input, input + sizeof(input));
@@ -672,7 +674,7 @@ TEST(ws_deflate, invalid_decoded_prefix_rejected_before_fin) {
     i64 consumed = 0, produced = 0;
     CHECK_EQ(ws_inspect(inspector,
                         wire.data(),
-                        wire.size(),
+                        wire_size.value(),
                         output,
                         sizeof(output),
                         message,

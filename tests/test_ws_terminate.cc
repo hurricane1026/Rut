@@ -1802,22 +1802,41 @@ TEST(ws_terminate, utf8_backpressure_retry_keeps_fragment_state) {
         const u8 last[] = {0x82, 0xac, 'b', 'b', 'b', 'b', 'b', 'b', 'b'};
         const u8 ping[] = {'p', 'i', 'n', 'g'};
         auto n = build(in, WsOpcode::Text, false, masked, first, sizeof(first));
+        range_int<0, sizeof(in) + 1> frame_len;
+        REQUIRE(frame_len.try_set(n));
         i64 consumed = 0, produced = 0;
-        REQUIRE(
-            ws_inspect(
-                st, in, n, out, sizeof(out), msg, sizeof(msg), record, &r, &consumed, &produced) ==
-            WsInspectStatus::Ok);
+        REQUIRE(ws_inspect(st,
+                           in,
+                           frame_len.value(),
+                           out,
+                           sizeof(out),
+                           msg,
+                           sizeof(msg),
+                           record,
+                           &r,
+                           &consumed,
+                           &produced) == WsInspectStatus::Ok);
         n = build(in, WsOpcode::Ping, true, masked, ping, sizeof(ping));
-        const auto ping_len = n;
+        range_int<0, sizeof(in) + 1> ping_len;
+        REQUIRE(ping_len.try_set(n));
         append_ws_frame(in, n, WsOpcode::Continuation, true, masked, last, sizeof(last));
-        REQUIRE(
-            ws_inspect(st, in, n, out, 24, msg, sizeof(msg), record, &r, &consumed, &produced) ==
-            WsInspectStatus::Ok);
-        CHECK_EQ(consumed, ping_len);
+        REQUIRE(frame_len.try_set(n));
+        REQUIRE(ws_inspect(st,
+                           in,
+                           frame_len.value(),
+                           out,
+                           24,
+                           msg,
+                           sizeof(msg),
+                           record,
+                           &r,
+                           &consumed,
+                           &produced) == WsInspectStatus::Ok);
+        CHECK_EQ(consumed, ping_len.value());
         CHECK_EQ(r.calls, 0);
         REQUIRE(ws_inspect(st,
                            in + consumed,
-                           remaining_ws_fixture_bytes(n, consumed),
+                           remaining_ws_fixture_bytes(frame_len.value(), consumed),
                            out,
                            sizeof(out),
                            msg,
@@ -2004,10 +2023,12 @@ TEST(ws_terminate, utf8_scalar_split_between_fragments_and_empty_final) {
                                 samples[which.index()] + split.index(),
                                 tail.to_u64());
                 append_ws_frame(in, n, WsOpcode::Continuation, true, masked, nullptr, 0);
+                range_int<0, sizeof(in) + 1> frame_len;
+                REQUIRE(frame_len.try_set(n));
                 i64 consumed = 0, produced = 0;
                 CHECK(ws_inspect(st,
                                  in,
-                                 n,
+                                 frame_len.value(),
                                  out,
                                  sizeof(out),
                                  msg,
@@ -2031,10 +2052,12 @@ TEST(ws_terminate, incomplete_and_invalid_continuations_fail_at_consumption) {
             const u8 lead[] = {0xe0};
             const u8 bad[] = {0x9f};
             auto n = build(in, WsOpcode::Text, false, masked, lead, sizeof(lead));
+            range_int<0, sizeof(in) + 1> frame_len;
+            REQUIRE(frame_len.try_set(n));
             i64 consumed = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                in,
-                               n,
+                               frame_len.value(),
                                out,
                                sizeof(out),
                                msg,
@@ -2050,9 +2073,10 @@ TEST(ws_terminate, incomplete_and_invalid_continuations_fail_at_consumption) {
                       masked,
                       truncated ? nullptr : bad,
                       truncated ? 0 : sizeof(bad));
+            REQUIRE(frame_len.try_set(n));
             CHECK(ws_inspect(st,
                              in,
-                             n,
+                             frame_len.value(),
                              out,
                              sizeof(out),
                              msg,
@@ -2080,10 +2104,12 @@ TEST(ws_terminate, utf8_restricted_lead_second_byte_bounds) {
             Recorder r;
             u8 in[32], out[64], msg[64];
             auto n = build(in, WsOpcode::Text, false, masked, valid[i.index()], 2);
+            range_int<0, sizeof(in) + 1> frame_len;
+            REQUIRE(frame_len.try_set(n));
             i64 consumed = 0, produced = 0;
             REQUIRE(ws_inspect(st,
                                in,
-                               n,
+                               frame_len.value(),
                                out,
                                sizeof(out),
                                msg,
@@ -2094,9 +2120,10 @@ TEST(ws_terminate, utf8_restricted_lead_second_byte_bounds) {
                                &produced) == WsInspectStatus::Ok);
             const size_t tail = i.value() < 2 ? 1 : 2;
             n = build(in, WsOpcode::Continuation, true, masked, valid[i.index()] + 2, tail);
+            REQUIRE(frame_len.try_set(n));
             CHECK(ws_inspect(st,
                              in,
-                             n,
+                             frame_len.value(),
                              out,
                              sizeof(out),
                              msg,
@@ -2109,9 +2136,10 @@ TEST(ws_terminate, utf8_restricted_lead_second_byte_bounds) {
             WsInspector bad = make_state(masked);
             Recorder rejected;
             n = build(in, WsOpcode::Text, false, masked, invalid[i.index()], 2);
+            REQUIRE(frame_len.try_set(n));
             CHECK(ws_inspect(bad,
                              in,
-                             n,
+                             frame_len.value(),
                              out,
                              sizeof(out),
                              msg,
