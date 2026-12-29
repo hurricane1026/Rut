@@ -367,8 +367,11 @@ TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
         CHECK_EQ(h2.retire_calls, 0);
 
         // Step 1: reconcile_step queues rollback batch back to cfg1 on a fresh ticket.
+        // While rollback is queued or in flight, reclaim_after_pin_scan must fail closed.
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 0);
         CHECK(coord.reconcile_step() == HotloadCommitState::ReconcilingRollback);
         CHECK(coord.phase() == HotloadPhase::ReconcilingRollbackActive);
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 0);
 
         u64 rb0 = 0;
         u64 rb1 = 0;
@@ -649,6 +652,85 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
         CHECK(coord.poll_commit() == HotloadCommitState::Ack);
         CHECK_EQ(coord.active_generation(), 2u);
     }
+
+    shards[0].thread_spawned = false;
+    shards[1].thread_spawned = false;
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
+}
+
+TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_inflight) {
+    static Shard<RealLoop> shards[2];
+    MappedArray<RouteConfig> configs;
+    REQUIRE(configs.init(3).has_value());
+    auto* cfg1 = &configs[0];
+    auto* cfg2 = &configs[1];
+    auto* cfg3 = &configs[2];
+
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+    shards[0].thread_spawned = true;
+    shards[1].thread_spawned = true;
+
+    FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
+    FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
+    FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
+    {
+        HotloadCoordinator<RealLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+
+        // First commit: gen 1 -> gen 2, parking h1 in retired_ring_.
+        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
+        u64 t0 = 0;
+        u64 t1 = 0;
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg2);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg2);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        REQUIRE(coord.poll_commit() == HotloadCommitState::Ack);
+        CHECK_EQ(coord.retired_count(), 1);
+        CHECK_EQ(h1.retire_calls, 0);
+
+        // Start a second commit (gen 2 -> gen 3). While Prepared or Committing,
+        // reclaim_after_pin_scan must fail closed and return 0 without touching h1.
+        REQUIRE(coord.prepare(3, cfg3, &h3, fake_retire_fn) == HotloadStatus::Ok);
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 0);
+        CHECK_EQ(h1.retire_calls, 0);
+
+        REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
+        CHECK(coord.poll_commit() == HotloadCommitState::Pending);
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 0);
+        CHECK_EQ(h1.retire_calls, 0);
+
+        // Complete second commit -> coordinator returns to Idle, now both h1 and h2
+        // are retired and can be reclaimed once in-flight request pins drain.
+        REQUIRE(shards[0].control.claim_tracked(&t0) == cfg3);
+        REQUIRE(shards[1].control.claim_tracked(&t1) == cfg3);
+        shards[0].control.finish_tracked(t0, true);
+        shards[1].control.finish_tracked(t1, true);
+        REQUIRE(coord.poll_commit() == HotloadCommitState::Ack);
+        CHECK(coord.phase() == HotloadPhase::Idle);
+        CHECK_EQ(coord.retired_count(), 2);
+
+        const RouteConfig* pinned[1] = {cfg2};
+        CHECK_EQ(coord.reclaim_after_pin_scan(pinned, 1), 1);
+        CHECK_EQ(h1.retire_calls, 1);
+        CHECK_EQ(h2.retire_calls, 0);
+
+        CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 1);
+        CHECK_EQ(h2.retire_calls, 1);
+        CHECK_EQ(coord.retired_count(), 0);
+    }
+
+    CHECK_EQ(h1.retire_calls, 1);
+    CHECK_EQ(h2.retire_calls, 1);
+    CHECK_EQ(h3.retire_calls, 1);
 
     shards[0].thread_spawned = false;
     shards[1].thread_spawned = false;

@@ -116,8 +116,7 @@ public:
                        const RouteConfig* initial_cfg = nullptr,
                        void* initial_handle = nullptr,
                        HotloadRetireFn initial_retire_fn = nullptr)
-        : shards_(shards),
-          batch_(shards, raw_shard_count),
+        : batch_(shards, raw_shard_count),
           active_generation_(initial_generation),
           active_config_(initial_cfg),
           active_handle_(initial_handle),
@@ -127,7 +126,7 @@ public:
         if (valid_count_) {
             u64 max_existing_ticket = 0;
             for (const auto index : indices_) {
-                const u64 shard_ticket = index.at(shards_).control.tracked_ticket();
+                const u64 shard_ticket = index.at(shards).control.tracked_ticket();
                 if (shard_ticket > max_existing_ticket) max_existing_ticket = shard_ticket;
             }
             if (max_existing_ticket >= ShardControlBlock::kTrackedMaxTicket) {
@@ -349,20 +348,19 @@ public:
         return retired_ring_.reclaim_by_mask(shard_still_referencing_old, shard_count_.value());
     }
 
-    // Reclaims retired artifacts only after confirming that neither any shard's
-    // active_config nor any in-flight request's pinned config (e.g.
-    // conn.request_config) still references them. Inspecting shard.active_config
-    // alone is insufficient because in-flight requests can retain an older pin
-    // after every shard adopts the replacement config.
+    // Reclaims retired artifacts only when the coordinator is Idle (so all shards
+    // have synchronized on active_config_ through ConfigReloadBatch completion)
+    // AND neither active_config_ nor any in-flight request's pinned config (e.g.
+    // conn.request_config) still references them. Avoids any cross-thread read of
+    // worker-owned non-atomic Shard::active_config and fails closed (returns 0)
+    // whenever a commit, rollback, or degraded state is active.
     [[nodiscard]] i64 reclaim_after_pin_scan(const RouteConfig* const* inflight_request_configs,
                                              i64 inflight_request_count) {
-        if (!valid_count_) return 0;
-        const RouteConfig* active_ptrs[N]{};
-        for (const auto index : indices_) {
-            index.at(active_ptrs) = index.at(shards_).active_config.config_ptr();
-        }
+        if (!valid_count_ || phase_ != HotloadPhase::Idle) return 0;
+        const RouteConfig* active_ptrs[1] = {active_config_};
+        const i64 active_count = active_config_ != nullptr ? 1 : 0;
         return retired_ring_.reclaim_unreferenced(
-            active_ptrs, shard_count_.value(), inflight_request_configs, inflight_request_count);
+            active_ptrs, active_count, inflight_request_configs, inflight_request_count);
     }
 
 private:
@@ -380,7 +378,6 @@ private:
         if (fn != nullptr) fn(handle);
     }
 
-    Shard<Loop> (&shards_)[N];
     ConfigReloadBatch<Loop, N> batch_;
     checked_index_range<N> indices_{};
     range_int<0, __int128_t{N} + 1> shard_count_{};
