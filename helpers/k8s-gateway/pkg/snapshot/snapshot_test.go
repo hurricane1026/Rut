@@ -407,3 +407,47 @@ func TestBuildEndpointSnapshotWithServicesPortMapping(t *testing.T) {
 		t.Fatalf("expected mapped ports 8080 and 9090, got %d and %d", snap.Endpoints[0].Port, snap.Endpoints[1].Port)
 	}
 }
+
+func TestBuildEndpointSnapshotSelectsTCPPortOnly(t *testing.T) {
+	services := []model.Service{{
+		Metadata: model.ObjectMeta{Name: "mixed", Namespace: "prod"},
+		Spec: model.ServiceSpec{
+			Ports: []model.ServicePort{
+				{Name: "udp-alt", Protocol: "UDP", Port: 80, TargetPort: model.IntOrString{IntVal: 9090}},
+				{Name: "http", Protocol: "TCP", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}},
+			},
+		},
+	}}
+	slices := []model.EndpointSlice{
+		{
+			Metadata:    model.ObjectMeta{Name: "mixed-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "mixed"}},
+			AddressType: "IPv4",
+			Ports: []model.EndpointPort{
+				{Name: "udp-alt", Protocol: "UDP", Port: 9090},
+				{Name: "http", Protocol: "TCP", Port: 8080},
+			},
+			Endpoints: []model.Endpoint{{Addresses: []string{"10.10.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+		},
+		{
+			Metadata:    model.ObjectMeta{Name: "udp-only-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "udp-only"}},
+			AddressType: "IPv4",
+			Ports:       []model.EndpointPort{{Name: "dns", Protocol: "UDP", Port: 53}},
+			Endpoints:   []model.Endpoint{{Addresses: []string{"10.10.0.2"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+		},
+	}
+	upstreamIDs := map[model.BackendKey]uint32{
+		{Namespace: "prod", Service: "mixed", Port: 80}:    1,
+		{Namespace: "prod", Service: "udp-only", Port: 53}: 2,
+	}
+
+	snap, err := BuildEndpointSnapshotWithServices(6, slices, services, upstreamIDs, nil)
+	if err != nil {
+		t.Fatalf("BuildEndpointSnapshotWithServices failed: %v", err)
+	}
+	if len(snap.Groups) != 2 || snap.Groups[0].Count != 1 || snap.Groups[1].Count != 0 {
+		t.Fatalf("expected mixed=1 TCP endpoint and udp-only=0 endpoints, got groups=%+v", snap.Groups)
+	}
+	if snap.Endpoints[0].Port != 8080 {
+		t.Fatalf("expected TCP target port 8080, got %d", snap.Endpoints[0].Port)
+	}
+}

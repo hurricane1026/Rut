@@ -2585,3 +2585,355 @@ func TestServiceExistsWithoutEndpointSlices(t *testing.T) {
 		t.Fatalf("expected return 500 for missing Service port:\n%s", badRes.RutSource)
 	}
 }
+
+func TestHTTPRouteWithoutParentRefsRejectedWhenGatewayPresent(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{{
+			Metadata: model.ObjectMeta{Name: "edge", Namespace: "prod"},
+			Spec: model.GatewaySpec{
+				Listeners: []model.Listener{{Name: "http", Port: 8080, Protocol: "HTTP", Hostname: "allowed.example.com"}},
+			},
+		}},
+		Services: []model.Service{{
+			Metadata: model.ObjectMeta{Name: "orphan-svc", Namespace: "prod"},
+			Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Port: 8080}}},
+		}},
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "orphan-svc", 8080, "10.12.0.1"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "orphan-redirect", Namespace: "other"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https"},
+						}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "orphan-backend", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"forbidden.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/secret"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "orphan-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if res.GatewayStatuses[0].Listeners[0].AttachedRoutes != 0 {
+		t.Fatalf("expected 0 attached routes, got %d", res.GatewayStatuses[0].Listeners[0].AttachedRoutes)
+	}
+	if len(res.HTTPRouteStatuses) != 2 {
+		t.Fatalf("expected 2 route statuses, got %+v", res.HTTPRouteStatuses)
+	}
+	for _, st := range res.HTTPRouteStatuses {
+		if st.Accepted || st.Reason != ReasonNoMatchingParent {
+			t.Fatalf("expected unattached route %s/%s rejected with NoMatchingParent, got %+v", st.Namespace, st.Name, st)
+		}
+	}
+	if len(res.Routes) != 0 || len(res.UpstreamIDs) != 0 {
+		t.Fatalf("unattached routes must not be emitted: routes=%d upstreams=%d", len(res.Routes), len(res.UpstreamIDs))
+	}
+	if strings.Contains(res.RutSource, "redirectAuthorityHost") || strings.Contains(res.RutSource, "forbidden.example.com") || strings.Contains(res.RutSource, "/secret") {
+		t.Fatalf("unattached route leaked into generated .rut:\n%s", res.RutSource)
+	}
+}
+
+func TestExactPathFallbackFromGlobalHostScope(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "host-svc", 8080, "10.12.1.1"),
+			makeEndpointSlice("default", "global-exact-svc", 8080, "10.12.1.2"),
+			makeEndpointSlice("default", "global-root-svc", 8080, "10.12.1.3"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "host-exact", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "Exact", Value: "/api"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Flag", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "host-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-exact", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-exact-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-root-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	hostID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "host-svc", Port: 8080}]
+	globalExactID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-exact-svc", Port: 8080}]
+	globalRootID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-root-svc", Port: 8080}]
+
+	hostFwd := "return forward(svc_" + itoaUint32(hostID) + ", load_balance: .roundRobin)"
+	globalExactFwd := "return forward(svc_" + itoaUint32(globalExactID) + ", load_balance: .roundRobin)"
+	globalRootFwd := "return forward(svc_" + itoaUint32(globalRootID) + ", load_balance: .roundRobin)"
+
+	start := strings.Index(res.RutSource, `@host("api.example.com") route "/api" {`)
+	if start < 0 {
+		t.Fatalf("missing host-scoped /api route:\n%s", res.RutSource)
+	}
+	end := strings.Index(res.RutSource[start:], "\n}\n")
+	block := res.RutSource[start : start+end+2]
+
+	hostIdx := strings.Index(block, hostFwd)
+	exactIdx := strings.Index(block, globalExactFwd)
+	rootIdx := strings.Index(block, globalRootFwd)
+	if hostIdx < 0 || exactIdx < 0 || rootIdx < 0 || !(hostIdx < exactIdx && exactIdx < rootIdx) {
+		t.Fatalf("expected host Exact(header) -> global Exact -> global / fallback order:\n%s", block)
+	}
+	if !strings.Contains(block, `if req.pathOnly == "/api" {`) {
+		t.Fatalf("exact fallback must keep explicit req.pathOnly guard:\n%s", block)
+	}
+	if strings.Contains(block, "return 404") {
+		t.Fatalf("host-scoped /api route must not return 404 when global fallback exists:\n%s", block)
+	}
+}
+
+func TestStaticUpstreamBackendLimitValidation(t *testing.T) {
+	// 8 ready IPv4 endpoints (plus 1 unready endpoint) succeeds.
+	okSnap := &model.ClusterSnapshot{
+		Services: []model.Service{{
+			Metadata: model.ObjectMeta{Name: "api", Namespace: "prod"},
+			Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Port: 8080}}},
+		}},
+		EndpointSlices: []model.EndpointSlice{{
+			Metadata:    model.ObjectMeta{Name: "api-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "api"}},
+			AddressType: "IPv4",
+			Ports:       []model.EndpointPort{{Port: 8080}},
+			Endpoints: []model.Endpoint{
+				{Addresses: []string{"10.13.0.1", "10.13.0.2", "10.13.0.3", "10.13.0.4", "10.13.0.5", "10.13.0.6", "10.13.0.7", "10.13.0.8"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}},
+				{Addresses: []string{"10.13.0.9"}, Conditions: model.EndpointConditions{Ready: boolPtr(false)}},
+			},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "api-route", Namespace: "prod"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "api", Port: 8080}}}},
+			},
+		}},
+	}
+	if _, err := Translate(okSnap); err != nil {
+		t.Fatalf("expected 8 ready IPv4 endpoints to succeed, got error: %v", err)
+	}
+
+	// 9 ready IPv4 endpoints fails before output files can be replaced.
+	tooManySnap := &model.ClusterSnapshot{
+		Services: okSnap.Services,
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("prod", "api", 8080,
+				"10.13.0.1", "10.13.0.2", "10.13.0.3",
+				"10.13.0.4", "10.13.0.5", "10.13.0.6",
+				"10.13.0.7", "10.13.0.8", "10.13.0.9",
+			),
+		},
+		HTTPRoutes: okSnap.HTTPRoutes,
+	}
+	_, err := Translate(tooManySnap)
+	if err == nil {
+		t.Fatal("expected error for 9 ready IPv4 endpoints exceeding static upstream limit of 8, got nil")
+	}
+	if !strings.Contains(err.Error(), "prod/api:8080") || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "8") {
+		t.Fatalf("unexpected error message for backend limit violation: %v", err)
+	}
+}
+
+func TestHTTPBackendSelectsTCPPortAndRejectsNonTCP(t *testing.T) {
+	// Service exposes UDP port 80 -> 9090 before TCP port 80 -> 8080; must select TCP 8080.
+	snap := &model.ClusterSnapshot{
+		Services: []model.Service{
+			{
+				Metadata: model.ObjectMeta{Name: "mixed", Namespace: "prod"},
+				Spec: model.ServiceSpec{
+					Ports: []model.ServicePort{
+						{Name: "udp-alt", Protocol: "UDP", Port: 80, TargetPort: model.IntOrString{IntVal: 9090}},
+						{Name: "http", Protocol: "TCP", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}},
+					},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "default-proto", Namespace: "prod"},
+				Spec: model.ServiceSpec{
+					Ports: []model.ServicePort{
+						{Port: 80, TargetPort: model.IntOrString{IntVal: 8081}},
+					},
+				},
+			},
+		},
+		EndpointSlices: []model.EndpointSlice{
+			{
+				Metadata:    model.ObjectMeta{Name: "mixed-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "mixed"}},
+				AddressType: "IPv4",
+				Ports: []model.EndpointPort{
+					{Name: "udp-alt", Protocol: "UDP", Port: 9090},
+					{Name: "http", Protocol: "TCP", Port: 8080},
+				},
+				Endpoints: []model.Endpoint{{Addresses: []string{"10.14.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+			},
+			{
+				Metadata:    model.ObjectMeta{Name: "default-proto-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "default-proto"}},
+				AddressType: "IPv4",
+				Ports: []model.EndpointPort{
+					{Protocol: "UDP", Port: 8081},
+					{Port: 8081},
+				},
+				Endpoints: []model.Endpoint{{Addresses: []string{"10.14.0.2"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+			},
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "mixed-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/mixed"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "mixed", Port: 80}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "default-proto-route", Namespace: "prod"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/default"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "default-proto", Port: 80}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if res.HasRefErrors() {
+		t.Fatalf("expected HasRefErrors=false, got %+v", res.HTTPRouteStatuses)
+	}
+	if !strings.Contains(res.RutSource, `"10.14.0.1:8080"`) || strings.Contains(res.RutSource, "9090") {
+		t.Fatalf("expected TCP target 10.14.0.1:8080 and no UDP port 9090:\n%s", res.RutSource)
+	}
+	if !strings.Contains(res.RutSource, `"10.14.0.2:8081"`) {
+		t.Fatalf("expected omitted protocol to default to TCP 10.14.0.2:8081:\n%s", res.RutSource)
+	}
+
+	// UDP-only Service must be rejected with BackendNotFound.
+	udpOnlySnap := &model.ClusterSnapshot{
+		Services: []model.Service{{
+			Metadata: model.ObjectMeta{Name: "dns", Namespace: "prod"},
+			Spec: model.ServiceSpec{
+				Ports: []model.ServicePort{{Name: "dns", Protocol: "UDP", Port: 53, TargetPort: model.IntOrString{IntVal: 5353}}},
+			},
+		}},
+		EndpointSlices: []model.EndpointSlice{{
+			Metadata:    model.ObjectMeta{Name: "dns-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "dns"}},
+			AddressType: "IPv4",
+			Ports:       []model.EndpointPort{{Name: "dns", Protocol: "UDP", Port: 5353}},
+			Endpoints:   []model.Endpoint{{Addresses: []string{"10.14.0.3"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "udp-route", Namespace: "prod"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{BackendRefs: []model.HTTPBackendRef{{Name: "dns", Port: 53}}}},
+			},
+		}},
+	}
+	udpRes, err := Translate(udpOnlySnap)
+	if err != nil {
+		t.Fatalf("Translate(udpOnlySnap) failed: %v", err)
+	}
+	if !udpRes.HasRefErrors() || udpRes.HTTPRouteStatuses[0].Reason != ReasonBackendNotFound {
+		t.Fatalf("expected UDP-only Service rejected with BackendNotFound, got %+v", udpRes.HTTPRouteStatuses)
+	}
+	if strings.Contains(udpRes.RutSource, "10.14.0.3") {
+		t.Fatalf("UDP endpoint must not be emitted:\n%s", udpRes.RutSource)
+	}
+
+	// EndpointSlice-only snapshot with only a UDP port must also be rejected.
+	udpSliceOnlySnap := &model.ClusterSnapshot{
+		EndpointSlices: udpOnlySnap.EndpointSlices,
+		HTTPRoutes:     udpOnlySnap.HTTPRoutes,
+	}
+	udpSliceRes, err := Translate(udpSliceOnlySnap)
+	if err != nil {
+		t.Fatalf("Translate(udpSliceOnlySnap) failed: %v", err)
+	}
+	if !udpSliceRes.HasRefErrors() || udpSliceRes.HTTPRouteStatuses[0].Reason != ReasonBackendNotFound {
+		t.Fatalf("expected UDP-only EndpointSlice rejected with BackendNotFound, got %+v", udpSliceRes.HTTPRouteStatuses)
+	}
+
+	// Ingress named defaultBackend port lookup must skip non-TCP ports.
+	ingSnap := &model.ClusterSnapshot{
+		Services: []model.Service{{
+			Metadata: model.ObjectMeta{Name: "svc", Namespace: "web"},
+			Spec: model.ServiceSpec{
+				Ports: []model.ServicePort{
+					{Name: "web", Protocol: "UDP", Port: 90, TargetPort: model.IntOrString{IntVal: 9090}},
+					{Name: "web", Protocol: "TCP", Port: 80, TargetPort: model.IntOrString{IntVal: 8080}},
+				},
+			},
+		}},
+		EndpointSlices: []model.EndpointSlice{{
+			Metadata:    model.ObjectMeta{Name: "svc-slice", Namespace: "web", Labels: map[string]string{ServiceNameLabel: "svc"}},
+			AddressType: "IPv4",
+			Ports: []model.EndpointPort{
+				{Name: "web", Protocol: "UDP", Port: 9090},
+				{Name: "web", Protocol: "TCP", Port: 8080},
+			},
+			Endpoints: []model.Endpoint{{Addresses: []string{"10.14.0.4"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+		}},
+		Ingresses: []model.Ingress{{
+			Metadata: model.ObjectMeta{Name: "ing", Namespace: "web"},
+			Spec: model.IngressSpec{
+				DefaultBackend: &model.IngressBackend{
+					Service: &model.IngressServiceBackend{
+						Name: "svc",
+						Port: model.ServiceBackendPort{Name: "web"},
+					},
+				},
+			},
+		}},
+	}
+	ingRes, err := Translate(ingSnap)
+	if err != nil {
+		t.Fatalf("Translate(ingSnap) failed: %v", err)
+	}
+	if len(ingRes.OrderedBackends) != 1 || ingRes.OrderedBackends[0].Key.Port != 80 ||
+		len(ingRes.OrderedBackends[0].IPv4Endpoints) != 1 || ingRes.OrderedBackends[0].IPv4Endpoints[0] != "10.14.0.4:8080" {
+		t.Fatalf("expected Ingress named port to resolve TCP 80 -> 8080, got %+v", ingRes.OrderedBackends)
+	}
+}

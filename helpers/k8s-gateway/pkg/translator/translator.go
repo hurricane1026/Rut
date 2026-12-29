@@ -16,6 +16,10 @@ const (
 	GatewayAPIGroup  = "gateway.networking.k8s.io"
 	ServiceNameLabel = "kubernetes.io/service-name"
 
+	// MaxStaticUpstreamBackends matches Rut's default AstLimits.max_upstream_backends
+	// and UpstreamTarget::kMaxBackends for static .rut upstream declarations.
+	MaxStaticUpstreamBackends = 8
+
 	ReasonAccepted                   = "Accepted"
 	ReasonResolvedRefs               = "ResolvedRefs"
 	ReasonRefNotPermitted            = "RefNotPermitted"
@@ -238,7 +242,7 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 
 		// Validate parentRefs, listener protocol/port, AllowedRoutes, and hostname intersection when Gateways are present.
 		hostnames := canonicalHostnames(hr.Spec.Hostnames)
-		if len(hr.Spec.ParentRefs) > 0 && len(snap.Gateways) > 0 {
+		if len(snap.Gateways) > 0 {
 			foundParent := false
 			allowedByAnyListener := false
 			matchedAnyHostname := false
@@ -295,7 +299,11 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 			if !foundParent {
 				accepted = false
 				acceptedReason = ReasonNoMatchingParent
-				acceptedMsg = "no matching Gateway found for parentRefs"
+				if len(hr.Spec.ParentRefs) == 0 {
+					acceptedMsg = "no parentRefs specified to attach HTTPRoute to a Gateway listener"
+				} else {
+					acceptedMsg = "no matching Gateway found for parentRefs"
+				}
 			} else if !allowedByAnyListener {
 				accepted = false
 				acceptedReason = ReasonNotAllowedByListeners
@@ -604,7 +612,7 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 				if svc.Port.Name != "" {
 					if svcObj := servicesByKey[svcKey{ns: ingNS, svc: svc.Name}]; svcObj != nil {
 						for _, sp := range svcObj.Spec.Ports {
-							if sp.Name == svc.Port.Name && sp.Port > 0 {
+							if sp.Name == svc.Port.Name && sp.Port > 0 && model.IsTCPProtocol(sp.Protocol) {
 								portNum = sp.Port
 								break
 							}
@@ -660,6 +668,14 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		uid := uint32(idx + 1)
 		upstreamIDs[key] = uid
 		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
+		if len(v4) > MaxStaticUpstreamBackends {
+			return nil, fmt.Errorf(
+				"backend %s has %d ready IPv4 endpoints, exceeding Rut static upstream limit of %d",
+				key.String(),
+				len(v4),
+				MaxStaticUpstreamBackends,
+			)
+		}
 		orderedBackends = append(orderedBackends, BackendBinding{
 			Key:           key,
 			UpstreamID:    uid,
@@ -851,7 +867,7 @@ func backendExists(
 			return false
 		}
 		for _, sp := range svcObj.Spec.Ports {
-			if sp.Port == key.Port {
+			if sp.Port == key.Port && model.IsTCPProtocol(sp.Protocol) {
 				return true
 			}
 		}
@@ -1477,9 +1493,6 @@ func emitRutSource(
 			if candNode == nk && (collapseNode[nk] || cand.route.Method == gk.method) {
 				continue
 			}
-			if cand.route.PathType != "PathPrefix" {
-				continue
-			}
 			// Host scope must match the group's hostScope, a matching wildcard scope,
 			// or global "".
 			if !hostScopeMatchesCandidate(cand, gk.hostScope) {
@@ -1490,7 +1503,7 @@ func emitRutSource(
 			if gk.method != "" && cand.route.Method != gk.method && cand.route.Method != "" {
 				continue
 			}
-			isAncestor := isStrictSegmentPrefix(candTriePath, gk.path)
+			isAncestor := cand.route.PathType == "PathPrefix" && isStrictSegmentPrefix(candTriePath, gk.path)
 			isLessSpecificSamePath := candTriePath == gk.path &&
 				(cand.hostScope != gk.hostScope || cand.route.Method != gk.method)
 			if !isAncestor && !isLessSpecificSamePath {

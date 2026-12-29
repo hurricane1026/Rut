@@ -333,14 +333,20 @@ type ClusterSnapshot struct {
 	EndpointSlices  []EndpointSlice  `json:"endpointSlices,omitempty"`
 }
 
-// ResolveEndpointSlicePort resolves the target endpoint port for a Service port
-// against an EndpointSlice, using the Service's Port -> (Name / TargetPort)
-// mapping when available.
+// IsTCPProtocol reports whether a Kubernetes Service or EndpointSlice port
+// protocol is TCP (treating an omitted protocol as TCP per Kubernetes defaults).
+func IsTCPProtocol(protocol string) bool {
+	return protocol == "" || protocol == "TCP"
+}
+
+// ResolveEndpointSlicePort resolves the target TCP endpoint port for a Service
+// port against an EndpointSlice, using the Service's Port -> (Name / TargetPort)
+// mapping when available. Non-TCP ports (e.g. UDP, SCTP) are ignored.
 func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16) (uint16, bool) {
 	if svc != nil {
 		var matchedSP *ServicePort
 		for i := range svc.Spec.Ports {
-			if svc.Spec.Ports[i].Port == servicePort {
+			if svc.Spec.Ports[i].Port == servicePort && IsTCPProtocol(svc.Spec.Ports[i].Protocol) {
 				matchedSP = &svc.Spec.Ports[i]
 				break
 			}
@@ -360,7 +366,7 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 		// Match by ServicePort name first (Kubernetes EndpointSlice port names mirror ServicePort names).
 		if matchedSP.Name != "" {
 			for _, p := range es.Ports {
-				if p.Name == matchedSP.Name && p.Port > 0 {
+				if p.Name == matchedSP.Name && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 					return p.Port, true
 				}
 			}
@@ -368,7 +374,7 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 		// Match by named TargetPort if specified.
 		if matchedSP.TargetPort.StrVal != "" {
 			for _, p := range es.Ports {
-				if p.Name == matchedSP.TargetPort.StrVal && p.Port > 0 {
+				if p.Name == matchedSP.TargetPort.StrVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 					return p.Port, true
 				}
 			}
@@ -376,21 +382,21 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 		// Match by numeric TargetPort if specified.
 		if matchedSP.TargetPort.IntVal > 0 {
 			for _, p := range es.Ports {
-				if p.Port == matchedSP.TargetPort.IntVal && p.Port > 0 {
+				if p.Port == matchedSP.TargetPort.IntVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 					return p.Port, true
 				}
 			}
 		}
 		// Fallback to matching numeric ServicePort directly.
 		for _, p := range es.Ports {
-			if p.Port == servicePort && p.Port > 0 {
+			if p.Port == servicePort && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 				return p.Port, true
 			}
 		}
 		return 0, false
 	}
 
-	// No Service object supplied: match by port number or single-port EndpointSlice.
+	// No Service object supplied: match by TCP port number or single TCP port EndpointSlice.
 	if len(es.Ports) == 0 {
 		if servicePort == 0 {
 			return 0, false
@@ -398,11 +404,11 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 		return servicePort, true
 	}
 	for _, p := range es.Ports {
-		if p.Port == servicePort && p.Port > 0 {
+		if p.Port == servicePort && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 			return p.Port, true
 		}
 	}
-	if len(es.Ports) == 1 && es.Ports[0].Port > 0 {
+	if len(es.Ports) == 1 && IsTCPProtocol(es.Ports[0].Protocol) && es.Ports[0].Port > 0 {
 		return es.Ports[0].Port, true
 	}
 	return 0, false
