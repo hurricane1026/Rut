@@ -63,7 +63,10 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				ClusterName: "api",
 				Endpoints: []xds.LocalityLbEndpoints{
 					{Zone: "az-b", Priority: 1, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.2", Port: 8080}}},
-					{Zone: "az-a", Priority: 0, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.3", Port: 8080, HealthStatus: "BOGUS"}}},
+					{Zone: "az-a", Priority: 0, LbEndpoints: []xds.LbEndpoint{
+						{Address: "10.0.0.3", Port: 8080, HealthStatus: "BOGUS"},
+						{Address: "10.0.0.4", Port: 8080, HealthStatus: "DEGRADED"},
+					}},
 				},
 			},
 		},
@@ -192,6 +195,7 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 		{"cluster", "connect_timeout_ms:500"},
 		{"endpoint", "priority:1"},
 		{"endpoint", "health_status:BOGUS"},
+		{"endpoint", "health_status:DEGRADED"},
 	} {
 		if !hasFinding(report.Unsupported, want[0], want[1]) {
 			t.Errorf("expected unsupported %s/%s", want[0], want[1])
@@ -215,6 +219,14 @@ func TestAnalyzeSnapshotReadyForDirectMigration(t *testing.T) {
 		},
 		Clusters: []xds.Cluster{
 			{Name: "backend", Type: "EDS", LbPolicy: "ROUND_ROBIN"},
+		},
+		Endpoints: []xds.ClusterLoadAssignment{
+			{
+				ClusterName: "backend",
+				Endpoints: []xds.LocalityLbEndpoints{
+					{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.10", Port: 8080, HealthStatus: "HEALTHY"}}},
+				},
+			},
 		},
 		RouteConfigs: []xds.RouteConfiguration{
 			{
@@ -241,5 +253,38 @@ func TestAnalyzeSnapshotReadyForDirectMigration(t *testing.T) {
 	}
 	if report.Summary.UnsupportedCount != 0 || report.Summary.AdaptedCount != 1 {
 		t.Fatalf("unexpected summary: %+v", report.Summary)
+	}
+}
+
+func TestAnalyzeSnapshotFlagsReferencedClusterWithNoReadyIPv4Endpoints(t *testing.T) {
+	snap := &xds.Snapshot{
+		VersionInfo: "v1",
+		Listeners:   []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:    []xds.Cluster{{Name: "ipv6_only", Type: "EDS"}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "ipv6_only",
+			Endpoints: []xds.LocalityLbEndpoints{{
+				LbEndpoints: []xds.LbEndpoint{{Address: "2001:db8::1", Port: 8080, HealthStatus: "HEALTHY"}},
+			}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "main",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "default",
+				Domains: []string{"*"},
+				Routes: []xds.Route{{
+					Match: xds.RouteMatch{Prefix: "/"},
+					Route: &xds.RouteAction{Cluster: "ipv6_only"},
+				}},
+			}},
+		}},
+	}
+
+	report := AnalyzeSnapshot(snap)
+	if report.ReadyForDirectMigration {
+		t.Fatalf("expected ReadyForDirectMigration=false when referenced cluster has no ready IPv4 endpoints")
+	}
+	if !hasFinding(report.Unsupported, "cluster", "no_ready_ipv4_endpoints") {
+		t.Fatalf("expected unsupported cluster/no_ready_ipv4_endpoints, got %+v", report.Unsupported)
 	}
 }

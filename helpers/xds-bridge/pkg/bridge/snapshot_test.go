@@ -28,7 +28,7 @@ func TestDualStackEDSEndpointSnapshotAndControlFrameRoundTrip(t *testing.T) {
 					Zone: "us-west-2a",
 					LbEndpoints: []xds.LbEndpoint{
 						{Address: "10.20.0.1", Port: 8080, Weight: 2, HealthStatus: "DRAINING"},
-						{Address: "10.20.0.3", Port: 8080, Weight: 3, HealthStatus: "DEGRADED"},
+						{Address: "10.20.0.3", Port: 8080, Weight: 3, HealthStatus: "UNKNOWN"},
 						{Address: "2001:db8::42", Port: 8443, Weight: 4, HealthStatus: "HEALTHY"},
 					},
 				},
@@ -132,7 +132,7 @@ func TestDualStackEDSEndpointSnapshotAndControlFrameRoundTrip(t *testing.T) {
 	}
 	ep2 := decoded.Endpoints[2]
 	if ep2.Family != EndpointFamilyIPv4 || !ep2.IsEligible() || ep2.ZoneID != 1 || ep2.Weight != 3 {
-		t.Fatalf("unexpected ep2 (10.20.0.3 degraded): %+v", ep2)
+		t.Fatalf("unexpected ep2 (10.20.0.3 unknown/active): %+v", ep2)
 	}
 	ep3 := decoded.Endpoints[3]
 	wantV6 := netip.MustParseAddr("2001:db8::42").As16()
@@ -273,5 +273,23 @@ func TestBuildEndpointSnapshotRejectsNonzeroPriority(t *testing.T) {
 	_, err := BuildEndpointSnapshot(1, assignments, map[string]uint32{"payments": 0}, nil)
 	if !errors.Is(err, ErrInvalidEndpoint) {
 		t.Fatalf("expected ErrInvalidEndpoint for nonzero EDS priority, got %v", err)
+	}
+}
+
+func TestBuildEndpointSnapshotRejectsDegradedHealthStatus(t *testing.T) {
+	assignments := []xds.ClusterLoadAssignment{
+		{
+			ClusterName: "payments",
+			Endpoints: []xds.LocalityLbEndpoints{
+				{
+					Zone:        "us-west-2a",
+					LbEndpoints: []xds.LbEndpoint{{Address: "10.20.0.1", Port: 8080, HealthStatus: "DEGRADED"}},
+				},
+			},
+		},
+	}
+	_, err := BuildEndpointSnapshot(1, assignments, map[string]uint32{"payments": 0}, nil)
+	if !errors.Is(err, ErrInvalidEndpoint) {
+		t.Fatalf("expected ErrInvalidEndpoint for DEGRADED health_status, got %v", err)
 	}
 }

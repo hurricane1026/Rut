@@ -296,12 +296,14 @@ func BuildEndpointSnapshot(
 
 func endpointFlagsFromHealthStatus(status string) (uint8, bool, error) {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case "", "UNKNOWN", "HEALTHY", "DEGRADED":
+	case "", "UNKNOWN", "HEALTHY":
 		return EndpointFlagNone, true, nil
 	case "DRAINING":
 		return EndpointFlagDraining, true, nil
 	case "UNHEALTHY", "TIMEOUT":
 		return 0, false, nil
+	case "DEGRADED":
+		return 0, false, fmt.Errorf("%w: DEGRADED health_status is unsupported (fail-closed; Rut does not model Envoy degraded-priority spillover)", ErrInvalidEndpoint)
 	default:
 		return 0, false, fmt.Errorf("%w: unsupported health_status %q", ErrInvalidEndpoint, status)
 	}

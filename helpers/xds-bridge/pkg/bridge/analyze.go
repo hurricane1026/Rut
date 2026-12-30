@@ -90,6 +90,8 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 		}
 	}
 
+	referencedClusters := make(map[string]struct{})
+
 	// 1. Analyze Listeners (LDS).
 	primaryPort := uint16(0)
 	primaryAddr := ""
@@ -377,6 +379,7 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 									Remediation: "Include the target cluster definition in CDS snapshot",
 								})
 							} else {
+								referencedClusters[target] = struct{}{}
 								add(CompatibilityFinding{
 									Category: "route",
 									Resource: rRes,
@@ -405,6 +408,7 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 								Remediation: "Include the target cluster definition in CDS snapshot",
 							})
 						} else {
+							referencedClusters[r.Route.Cluster] = struct{}{}
 							add(CompatibilityFinding{
 								Category: "route",
 								Resource: rRes,
@@ -593,14 +597,18 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 						Feature:     fmt.Sprintf("health_status:%s", ep.HealthStatus),
 						Level:       SupportLevelUnsupported,
 						Note:        err.Error(),
-						Remediation: "Use standard Envoy health_status values (HEALTHY, DEGRADED, DRAINING, UNHEALTHY, TIMEOUT, UNKNOWN)",
+						Remediation: "Use standard Envoy health_status values (HEALTHY, UNKNOWN, DRAINING, UNHEALTHY, TIMEOUT)",
 					})
 				}
 			}
 		}
 	}
 	for _, c := range snap.Clusters {
-		if _, v4, _, err := collectReadyIPv4Endpoints(edsByCluster[c.Name]); err == nil && len(v4) > MaxStaticUpstreamBackends {
+		_, v4, _, err := collectReadyIPv4Endpoints(edsByCluster[c.Name])
+		if err != nil {
+			continue
+		}
+		if len(v4) > MaxStaticUpstreamBackends {
 			add(CompatibilityFinding{
 				Category:    "cluster",
 				Resource:    fmt.Sprintf("cluster/%s", c.Name),
@@ -608,6 +616,16 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				Level:       SupportLevelUnsupported,
 				Note:        fmt.Sprintf("Cluster has %d ready IPv4 endpoints, exceeding Rut static .rut limit of %d", len(v4), MaxStaticUpstreamBackends),
 				Remediation: "Use RUTE v1 fast-path endpoint snapshots for clusters with >8 backends",
+			})
+		}
+		if _, isRef := referencedClusters[c.Name]; isRef && len(v4) == 0 {
+			add(CompatibilityFinding{
+				Category:    "cluster",
+				Resource:    fmt.Sprintf("cluster/%s", c.Name),
+				Feature:     "no_ready_ipv4_endpoints",
+				Level:       SupportLevelUnsupported,
+				Note:        "Referenced cluster has no ready IPv4 endpoints for static .rut upstream declaration",
+				Remediation: "Provide at least one HEALTHY/UNKNOWN IPv4 endpoint in EDS for the referenced cluster",
 			})
 		}
 	}

@@ -782,6 +782,19 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 			wantSub: `port-qualified wildcard domain "*:8080" is unsupported`,
 		},
 		{
+			name: "degraded_health_status_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080, HealthStatus: "DEGRADED"}},
+					}},
+				}},
+			},
+			wantSub: "DEGRADED health_status is unsupported",
+		},
+		{
 			name: "unknown_health_status_rejected",
 			snap: &xds.Snapshot{
 				Clusters: baseCluster,
