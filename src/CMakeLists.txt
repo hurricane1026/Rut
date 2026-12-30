@@ -219,6 +219,7 @@ add_library(rut_runtime STATIC
     runtime/route_table.cc
     runtime/route_trie.cc
     runtime/endpoint_table.cc
+    runtime/dynamic_endpoint_updater.cc
     runtime/outlier_detection.cc
     runtime/peak_ewma.cc
     runtime/transparent_proxy.cc

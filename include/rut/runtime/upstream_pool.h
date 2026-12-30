@@ -245,7 +245,9 @@ struct UpstreamPool {
     }
 
     // Create a non-blocking upstream socket. Returns fd on success, -1 on failure.
-    static i32 create_socket() { return platform::stream_socket(); }
+    [[nodiscard]] static i32 create_socket(int family = AF_INET) {
+        return platform::stream_socket(family);
+    }
 
 private:
     [[nodiscard]] static u64 clock_us() {

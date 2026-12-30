@@ -449,6 +449,15 @@ target_include_directories(test_hotload_uds PRIVATE
 add_test(NAME test_hotload_uds COMMAND test_hotload_uds)
 set_tests_properties(test_hotload_uds PROPERTIES LABELS "unit" TIMEOUT 30)
 
+add_executable(test_dynamic_endpoint_loop test_dynamic_endpoint_loop.cc)
+target_link_libraries(test_dynamic_endpoint_loop PRIVATE rut_runtime Threads::Threads)
+target_include_directories(test_dynamic_endpoint_loop PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+)
+add_test(NAME test_dynamic_endpoint_loop COMMAND test_dynamic_endpoint_loop)
+set_tests_properties(test_dynamic_endpoint_loop PROPERTIES LABELS "unit" TIMEOUT 30)
+
 add_executable(test_outlier_detection test_outlier_detection.cc)
 target_link_libraries(test_outlier_detection PRIVATE rut_runtime)
 target_include_directories(test_outlier_detection PRIVATE

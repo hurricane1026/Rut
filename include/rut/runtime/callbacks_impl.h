@@ -3376,9 +3376,9 @@ template <typename Loop>
         cur_config = pinned_config_ptr(loop->config_ptr);
         check_config = true;
     }
-    bool draining = false;
+    bool draining = conn.dynamic_endpoint_addr_len != 0;
     if constexpr (requires { loop->is_draining(); }) {
-        draining = loop->is_draining();
+        draining = draining || loop->is_draining();
     }
     return UpstreamReuseLedger::try_prove_upstream_reuse(conn, check_config, cur_config, draining);
 }
@@ -4830,69 +4830,101 @@ void dispatch_matched_h1_request(Loop* loop,
         // (terminate-mode config is set unconditionally above, for every request)
         conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
         conn.upstream_start_us = monotonic_us();
-        const auto kBackend =
-            (target.hc_require_initial_success || !target.failover_mask.empty()) &&
-                    !current_health_generation(loop, conn.request_config.config_ptr())
-                ? target.addr_count
-                : select_forward_backend(conn.request_config.config_ptr(),
-                                         conn.shard_id,
-                                         conn.forward_load_balance,
-                                         route->upstream_id,
-                                         target.addr_count,
-                                         conn.upstream_start_us);
-        detail::BackendSlot selected_backend;
-        if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
-            release_upstream_slot(loop, conn);
-            conn.pending_handler_fn = nullptr;
-            conn.resp_status = 503;
-            format_static_response(conn,
-                                   503,
-                                   false,
-                                   http1_request_is_head(conn),
-                                   ordinary_local_response_version(conn));
-            conn.keep_alive = false;
-            conn.transition_to_sending(&on_response_sent<Loop>);
-            send_terminal_response(loop, conn);
-            return;
+        bool dynamic_endpoint_target = false;
+        if constexpr (requires { loop->has_dynamic_endpoint_group(i64{0}); }) {
+            dynamic_endpoint_target = loop->has_dynamic_endpoint_group(route->upstream_id);
         }
-        conn.upstream_backend_idx = selected_backend.to<u8>();
-        conn.upstream_attempted_backends = detail::backend_bit(selected_backend);
-        hold_backend_active(conn);
-
-        // Idle reuse: borrow a live keep-alive socket to this endpoint from the
-        // per-shard pool and skip the TCP connect, driving the post-connect path
-        // directly with a synthetic success. On a miss, fall through to a fresh
-        // connect. `upstream_reused` lets a send/recv failure before any response
-        // byte fall back to a fresh connect (idempotent methods only).
-        if constexpr (requires {
-                          loop->reuse_idle_upstream(
-                              conn, route->upstream_id, selected_backend.to<u8>());
-                      }) {
-            if (h1_tls_take(loop, conn) ||
-                loop->reuse_idle_upstream(conn, route->upstream_id, selected_backend.to<u8>())) {
-                conn.upstream_reused = true;
-                // Driving on_upstream_connected inline skips the UpstreamConnect
-                // dispatch that refreshes the wheel to upstream_timeout, so refresh
-                // here — else a reused send that parks (EPOLLOUT) or a stalled
-                // backend would wait the longer keepalive deadline.
-                if constexpr (requires { loop->timer.refresh(&conn, loop->upstream_timeout); }) {
-                    loop->timer.refresh(&conn, loop->upstream_timeout);
-                }
-                on_upstream_connected<Loop>(static_cast<void*>(loop),
-                                            conn,
-                                            IoEvent{conn.id,
-                                                    0,
-                                                    0,
-                                                    0,
-                                                    IoEventType::UpstreamConnect,
-                                                    0,
-                                                    0,
-                                                    conn.upstream_episode});
+        if (dynamic_endpoint_target) {
+            bool pinned = false;
+            if constexpr (requires { loop->pin_dynamic_endpoint(conn, i64{0}); }) {
+                pinned = loop->pin_dynamic_endpoint(conn, route->upstream_id);
+            }
+            if (!pinned) {
+                release_upstream_slot(loop, conn);
+                conn.pending_handler_fn = nullptr;
+                conn.resp_status = 503;
+                format_static_response(conn,
+                                       503,
+                                       false,
+                                       http1_request_is_head(conn),
+                                       ordinary_local_response_version(conn));
+                conn.keep_alive = false;
+                conn.transition_to_sending(&on_response_sent<Loop>);
+                send_terminal_response(loop, conn);
                 return;
+            }
+            conn.upstream_backend_idx = 0;
+            conn.upstream_attempted_backends = detail::backend_bit(detail::BackendSlot{});
+        } else {
+            const auto kBackend =
+                (target.hc_require_initial_success || !target.failover_mask.empty()) &&
+                        !current_health_generation(loop, conn.request_config.config_ptr())
+                    ? target.addr_count
+                    : select_forward_backend(conn.request_config.config_ptr(),
+                                             conn.shard_id,
+                                             conn.forward_load_balance,
+                                             route->upstream_id,
+                                             target.addr_count,
+                                             conn.upstream_start_us);
+            detail::BackendSlot selected_backend;
+            if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
+                release_upstream_slot(loop, conn);
+                conn.pending_handler_fn = nullptr;
+                conn.resp_status = 503;
+                format_static_response(conn,
+                                       503,
+                                       false,
+                                       http1_request_is_head(conn),
+                                       ordinary_local_response_version(conn));
+                conn.keep_alive = false;
+                conn.transition_to_sending(&on_response_sent<Loop>);
+                send_terminal_response(loop, conn);
+                return;
+            }
+            conn.upstream_backend_idx = selected_backend.to<u8>();
+            conn.upstream_attempted_backends = detail::backend_bit(selected_backend);
+            hold_backend_active(conn);
+
+            // Idle reuse: borrow a live keep-alive socket to this endpoint from the
+            // per-shard pool and skip the TCP connect, driving the post-connect path
+            // directly with a synthetic success. On a miss, fall through to a fresh
+            // connect. `upstream_reused` lets a send/recv failure before any response
+            // byte fall back to a fresh connect (idempotent methods only).
+            if constexpr (requires {
+                              loop->reuse_idle_upstream(
+                                  conn, route->upstream_id, selected_backend.to<u8>());
+                          }) {
+                if (h1_tls_take(loop, conn) ||
+                    loop->reuse_idle_upstream(
+                        conn, route->upstream_id, selected_backend.to<u8>())) {
+                    conn.upstream_reused = true;
+                    // Driving on_upstream_connected inline skips the UpstreamConnect
+                    // dispatch that refreshes the wheel to upstream_timeout, so refresh
+                    // here — else a reused send that parks (EPOLLOUT) or a stalled
+                    // backend would wait the longer keepalive deadline.
+                    if constexpr (requires {
+                                      loop->timer.refresh(&conn, loop->upstream_timeout);
+                                  }) {
+                        loop->timer.refresh(&conn, loop->upstream_timeout);
+                    }
+                    on_upstream_connected<Loop>(static_cast<void*>(loop),
+                                                conn,
+                                                IoEvent{conn.id,
+                                                        0,
+                                                        0,
+                                                        0,
+                                                        IoEventType::UpstreamConnect,
+                                                        0,
+                                                        0,
+                                                        conn.upstream_episode});
+                    return;
+                }
             }
         }
 
-        const i32 kUpstreamFd = UpstreamPool::create_socket();
+        const int kSocketFamily =
+            dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
+        const i32 kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
         if (kUpstreamFd < 0) {
             conn.release_backend_active();
             conn.resp_status = kStatusBadGateway;
@@ -4904,7 +4936,9 @@ void dispatch_matched_h1_request(Loop* loop,
         }
         conn.upstream_fd = kUpstreamFd;
         conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
-        if (!loop->submit_connect(conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
+        const u32 kConnectIdx = dynamic_endpoint_target ? 0u : conn.upstream_backend_idx;
+        if (!loop->submit_connect(
+                conn, &target.addrs[kConnectIdx], sizeof(target.addrs[kConnectIdx]))) {
             detach_upstream_close(loop, conn);
             conn.upstream_idx = 0;
             conn.resp_status = kStatusBadGateway;
@@ -6483,9 +6517,33 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             conn.set_live_dns_pinned(false);
+            conn.set_dynamic_endpoint_pinned(false);
+            conn.dynamic_endpoint_addr_len = 0;
             bool live_dns_target = false;
             if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
                 live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
+            bool dynamic_endpoint_target = false;
+            if (!live_dns_target) {
+                if constexpr (requires { loop->has_dynamic_endpoint_group(i64{0}); })
+                    dynamic_endpoint_target = loop->has_dynamic_endpoint_group(outcome.upstream_id);
+            }
+            if (dynamic_endpoint_target) {
+                bool pinned = false;
+                if constexpr (requires { loop->pin_dynamic_endpoint(conn, i64{0}); })
+                    pinned = loop->pin_dynamic_endpoint(conn, outcome.upstream_id);
+                if (!pinned) {
+                    conn.resp_status = 503;
+                    format_static_response(conn,
+                                           503,
+                                           false,
+                                           http1_request_is_head(conn),
+                                           ordinary_local_response_version(conn));
+                    conn.keep_alive = false;
+                    conn.transition_to_sending(&on_response_sent<Loop>);
+                    send_terminal_response(loop, conn);
+                    return;
+                }
+            }
             if (post_to_put && live_dns_target) {
                 reject_request_policy(loop, conn);
                 return;
@@ -7224,7 +7282,7 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             const auto kBackend =
-                live_dns_target ? 0
+                (live_dns_target || dynamic_endpoint_target) ? 0
                 : (target.hc_require_initial_success || !target.failover_mask.empty()) &&
                         !current_health_generation(loop, config)
                     ? target.addr_count
@@ -7514,7 +7572,7 @@ void handle_jit_outcome(Loop* loop,
             conn.upstream_attempts = 1;  // initial attempt; on_upstream_connected retries
             conn.upstream_start_us = monotonic_us();
             conn.upstream_backend_idx = selected_backend.to<u8>();
-            if (!live_dns_target) hold_backend_active(conn);
+            if (!live_dns_target && !dynamic_endpoint_target) hold_backend_active(conn);
 
             conn.request_policy_id = outcome.request_policy_id;
             if (conn.request_policy_id != 0 && !request_policy_prepared) {
@@ -7570,7 +7628,7 @@ void handle_jit_outcome(Loop* loop,
                               loop->reuse_idle_upstream(
                                   conn, kUpstreamId, selected_backend.to<u8>());
                           }) {
-                if (!live_dns_target &&
+                if (!live_dns_target && !dynamic_endpoint_target &&
                     (conn.response_read_deadline_state == ResponseReadDeadlineState::None ||
                      (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated &&
                       bounded_get_upstream_reuse_is_admitted(conn))) &&
@@ -7600,7 +7658,9 @@ void handle_jit_outcome(Loop* loop,
                 }
             }
 
-            const i32 kUpstreamFd = UpstreamPool::create_socket();
+            const int kSocketFamily =
+                dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
+            const i32 kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
             if (kUpstreamFd < 0) {
                 conn.release_backend_active();
                 if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated) {
