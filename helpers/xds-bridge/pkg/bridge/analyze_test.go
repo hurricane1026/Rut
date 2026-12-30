@@ -1,6 +1,7 @@
 package bridge
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/hurricane1026/Rut/helpers/xds-bridge/pkg/xds"
@@ -316,5 +317,36 @@ func TestAnalyzeSnapshotFlagsReferencedClusterWithNoReadyIPv4Endpoints(t *testin
 	}
 	if !hasFinding(report.Unsupported, "route_config", "port_sensitive_vhost_with_wildcard") {
 		t.Fatalf("expected unsupported route_config/port_sensitive_vhost_with_wildcard, got %+v", report.Unsupported)
+	}
+}
+
+func TestAnalyzeSnapshotRejectsExceedingMaxRoutesCapacity(t *testing.T) {
+	routes := make([]xds.Route, 0, MaxRoutes+1)
+	for i := 0; i < MaxRoutes+1; i++ {
+		routes = append(routes, xds.Route{
+			Name:           fmt.Sprintf("r_%03d", i),
+			Match:          xds.RouteMatch{Path: fmt.Sprintf("/p/%03d", i)},
+			DirectResponse: &xds.DirectResponseAction{Status: 200},
+		})
+	}
+	snap := &xds.Snapshot{
+		VersionInfo: "v1",
+		Listeners:   []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "main",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "default",
+				Domains: []string{"*"},
+				Routes:  routes,
+			}},
+		}},
+	}
+
+	report := AnalyzeSnapshot(snap)
+	if report.ReadyForDirectMigration {
+		t.Fatalf("expected ReadyForDirectMigration=false when emitted routes exceed MaxRoutes (%d)", MaxRoutes)
+	}
+	if !hasFinding(report.Unsupported, "translation", "translation_capacity_or_constraint") {
+		t.Fatalf("expected unsupported translation/translation_capacity_or_constraint, got %+v", report.Unsupported)
 	}
 }

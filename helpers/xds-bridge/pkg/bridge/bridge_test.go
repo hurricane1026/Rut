@@ -537,6 +537,51 @@ func TestTranslateSnapshotPortSensitiveHostGuardAndHostOnlyRedirect(t *testing.T
 	}
 }
 
+func TestTranslateSnapshotEmitsTimeoutHealthCheckAndOutlierWarnings(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters: []xds.Cluster{{
+			Name:             "svc",
+			HealthChecks:     []xds.HealthCheck{{Path: "/healthz"}},
+			OutlierDetection: &xds.OutlierDetection{Consecutive5xx: 5},
+		}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "svc",
+			Endpoints:   []xds.LocalityLbEndpoints{{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080}}}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "vh",
+				Domains: []string{"*"},
+				Routes: []xds.Route{{
+					Name:  "timed",
+					Match: xds.RouteMatch{Prefix: "/"},
+					Route: &xds.RouteAction{Cluster: "svc", TimeoutMs: 1500},
+				}},
+			}},
+		}},
+	}
+
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	codes := make(map[string]bool)
+	for _, d := range res.Diagnostics {
+		codes[d.Code] = true
+	}
+	for _, want := range []string{
+		"route_timeout_not_emitted",
+		"cluster_health_check_not_emitted",
+		"cluster_outlier_detection_not_emitted",
+	} {
+		if !codes[want] {
+			t.Errorf("expected diagnostic warning code %q, got diagnostics=%+v", want, res.Diagnostics)
+		}
+	}
+}
+
 func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 	baseCluster := []xds.Cluster{{Name: "svc_a", Type: "EDS"}}
 	baseEndpoints := []xds.ClusterLoadAssignment{{

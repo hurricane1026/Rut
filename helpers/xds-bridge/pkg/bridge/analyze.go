@@ -666,6 +666,32 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 		}
 	}
 
+	// 6. Final translation cross-check: verify emitted route/upstream/guard
+	// capacity and structural constraints match TranslateSnapshot. HTTP filters
+	// have already been classified above (including Adapted filters), so strip
+	// them on the shallow copy used for structural/capacity verification.
+	if len(report.Unsupported) == 0 {
+		checkSnap := *snap
+		checkSnap.HttpFilters = nil
+		if len(snap.Listeners) > 0 {
+			checkSnap.Listeners = make([]xds.Listener, len(snap.Listeners))
+			for i, l := range snap.Listeners {
+				l.HttpFilters = nil
+				checkSnap.Listeners[i] = l
+			}
+		}
+		if _, err := TranslateSnapshot(&checkSnap); err != nil {
+			add(CompatibilityFinding{
+				Category:    "translation",
+				Resource:    "snapshot",
+				Feature:     "translation_capacity_or_constraint",
+				Level:       SupportLevelUnsupported,
+				Note:        err.Error(),
+				Remediation: "Reduce route/upstream/guard counts within Rut compiler limits or resolve the reported translation constraint",
+			})
+		}
+	}
+
 	sortFindings(report.Supported)
 	sortFindings(report.Adapted)
 	sortFindings(report.Unsupported)

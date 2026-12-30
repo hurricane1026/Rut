@@ -24,6 +24,7 @@ const (
 // Diagnostic reports a structured error or warning produced during translation.
 type Diagnostic struct {
 	Severity string `json:"severity"` // "error" or "warning"
+	Code     string `json:"code,omitempty"`
 	Resource string `json:"resource"`
 	Message  string `json:"message"`
 }
@@ -295,8 +296,25 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 		if adaptedNote != "" {
 			warnings = append(warnings, Diagnostic{
 				Severity: "warning",
+				Code:     "lb_policy_adapted",
 				Resource: fmt.Sprintf("cluster/%s", name),
 				Message:  adaptedNote,
+			})
+		}
+		if len(c.HealthChecks) > 0 {
+			warnings = append(warnings, Diagnostic{
+				Severity: "warning",
+				Code:     "cluster_health_check_not_emitted",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  fmt.Sprintf("cluster %q active health_checks (%d) are not emitted in static .rut output; configure Rut active health probes separately", name, len(c.HealthChecks)),
+			})
+		}
+		if c.OutlierDetection != nil {
+			warnings = append(warnings, Diagnostic{
+				Severity: "warning",
+				Code:     "cluster_outlier_detection_not_emitted",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  fmt.Sprintf("cluster %q outlier_detection is not emitted in static .rut output; configure Rut circuit-breaker policy separately", name),
 			})
 		}
 		orderedClusters = append(orderedClusters, ClusterBinding{
@@ -631,6 +649,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 							continue
 						}
 						prefixRewrite = r.Route.PrefixRewrite
+					}
+					if r.Route.TimeoutMs > 0 {
+						warnings = append(warnings, Diagnostic{
+							Severity: "warning",
+							Code:     "route_timeout_not_emitted",
+							Resource: rRes,
+							Message:  fmt.Sprintf("route timeout_ms=%d is not emitted in static .rut output; configure explicit runtime timeout policy", r.Route.TimeoutMs),
+						})
 					}
 				}
 
