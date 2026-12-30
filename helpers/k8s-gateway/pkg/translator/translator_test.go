@@ -3174,12 +3174,17 @@ func TestGeneratedStatementLimits(t *testing.T) {
 		t.Fatalf("expected 8 req.set + forward (9 stmts) in conditional block to fail with limit error, got: %v", err)
 	}
 
-	// Conditional Exact /api block with redirect (2 guards + 3 resp stmts = 5): 3 + 5 = 8 allowed, 4 + 5 = 9 rejected.
-	if _, err := Translate(makeSnap("Exact", "/api", 3, true)); err != nil {
-		t.Fatalf("expected 3 req.set + redirect (8 stmts) in conditional block to succeed, got: %v", err)
+	// Conditional Exact /api redirect emits top-level guards + direct Response
+	// terminator (never inside an `if` block), and skips dead req.set mutations.
+	redirRes, err := Translate(makeSnap("Exact", "/api", 3, true))
+	if err != nil {
+		t.Fatalf("expected conditional Exact /api redirect to succeed, got: %v", err)
 	}
-	if _, err := Translate(makeSnap("Exact", "/api", 4, true)); err == nil || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "8") {
-		t.Fatalf("expected 4 req.set + redirect (9 stmts) in conditional block to fail with limit error, got: %v", err)
+	if strings.Contains(redirRes.RutSource, `if req.pathOnly == "/api"`) {
+		t.Fatalf("conditional redirect must use top-level guard rather than if block:\n%s", redirRes.RutSource)
+	}
+	if !strings.Contains(redirRes.RutSource, `guard req.pathOnly == "/api" else { return 404 }`) {
+		t.Fatalf("conditional redirect missing top-level guard:\n%s", redirRes.RutSource)
 	}
 
 	// Unconditional PathPrefix / route body uses MaxRouteStatements (20): 8+1=9 allowed, 20+1=21 rejected.
@@ -3188,6 +3193,33 @@ func TestGeneratedStatementLimits(t *testing.T) {
 	}
 	if _, err := Translate(makeSnap("PathPrefix", "/", 20, false)); err == nil || !strings.Contains(err.Error(), "21") || !strings.Contains(err.Error(), "20") {
 		t.Fatalf("expected unconditional 20 req.set + forward (21 route stmts) to fail with limit error, got: %v", err)
+	}
+
+	// Route with 19 conditional if rules + fallback return 404 = 20 (allowed), 20+1 = 21 (rejected).
+	makeMultiRuleSnap := func(n int) *model.ClusterSnapshot {
+		rules := make([]model.HTTPRouteRule, n)
+		for i := 0; i < n; i++ {
+			rules[i] = model.HTTPRouteRule{
+				Matches: []model.HTTPRouteMatch{{
+					Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/multi"},
+					Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-R", Value: itoaUint32(uint32(i))}},
+				}},
+				BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+			}
+		}
+		return &model.ClusterSnapshot{
+			EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.18.0.1")},
+			HTTPRoutes: []model.HTTPRoute{{
+				Metadata: model.ObjectMeta{Name: "multi-rule", Namespace: "default"},
+				Spec:     model.HTTPRouteSpec{Rules: rules},
+			}},
+		}
+	}
+	if _, err := Translate(makeMultiRuleSnap(19)); err != nil {
+		t.Fatalf("expected 19 conditional rules + return 404 (20 route stmts) to succeed, got: %v", err)
+	}
+	if _, err := Translate(makeMultiRuleSnap(20)); err == nil || !strings.Contains(err.Error(), "21") || !strings.Contains(err.Error(), "20") {
+		t.Fatalf("expected 20 conditional rules + return 404 (21 route stmts) to fail with limit error, got: %v", err)
 	}
 }
 
@@ -3363,5 +3395,313 @@ func TestPathOnlyRedirectAnchoredToOriginalAuthority(t *testing.T) {
 	want80 := `resp.set("Location", "http://" + redirectHost + replacePathPrefix(req.path, req.pathOnly, "/old", "/old/", "/"))`
 	if !strings.Contains(res80.RutSource, want80) {
 		t.Fatalf("expected %q on listener port 80:\n%s", want80, res80.RutSource)
+	}
+}
+
+func TestUnnamedServicePortWithNamedTargetPort(t *testing.T) {
+	svc := &model.Service{
+		Metadata: model.ObjectMeta{Name: "web", Namespace: "prod"},
+		Spec: model.ServiceSpec{
+			Ports: []model.ServicePort{
+				{Port: 80, TargetPort: model.IntOrString{StrVal: "http"}},
+			},
+		},
+	}
+	unnamedSlice := model.EndpointSlice{
+		Metadata:    model.ObjectMeta{Name: "web-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "web"}},
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Port: 8080}},
+		Endpoints:   []model.Endpoint{{Addresses: []string{"10.19.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+	}
+
+	if port, ok := model.ResolveEndpointSlicePort(unnamedSlice, svc, 80); !ok || port != 8080 {
+		t.Fatalf("unnamed ServicePort 80 with targetPort=http should resolve unnamed EndpointPort 8080, got (%d, %v)", port, ok)
+	}
+
+	mixedProtoSlice := model.EndpointSlice{
+		Metadata:    unnamedSlice.Metadata,
+		AddressType: "IPv4",
+		Ports: []model.EndpointPort{
+			{Protocol: "UDP", Port: 9090},
+			{Protocol: "TCP", Port: 8080},
+		},
+		Endpoints: unnamedSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(mixedProtoSlice, svc, 80); !ok || port != 8080 {
+		t.Fatalf("should skip UDP and resolve single unnamed TCP EndpointPort 8080, got (%d, %v)", port, ok)
+	}
+
+	ambiguousSlice := model.EndpointSlice{
+		Metadata:    unnamedSlice.Metadata,
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Port: 8080}, {Port: 8081}},
+		Endpoints:   unnamedSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(ambiguousSlice, svc, 80); ok || port != 0 {
+		t.Fatalf("multiple unnamed TCP EndpointPorts must fail closed, got (%d, %v)", port, ok)
+	}
+
+	metricsSlice := model.EndpointSlice{
+		Metadata:    unnamedSlice.Metadata,
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Name: "metrics", Port: 80}},
+		Endpoints:   unnamedSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(metricsSlice, svc, 80); ok || port != 0 {
+		t.Fatalf("unnamed ServicePort must not match named metrics:80, got (%d, %v)", port, ok)
+	}
+
+	snap := &model.ClusterSnapshot{
+		Services:       []model.Service{*svc},
+		EndpointSlices: []model.EndpointSlice{unnamedSlice},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "web", Namespace: "prod"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{
+					Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+					BackendRefs: []model.HTTPBackendRef{{Name: "web", Port: 80}},
+				}},
+			},
+		}},
+	}
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if res.HasRefErrors() {
+		t.Fatalf("expected HasRefErrors=false, got %+v", res.HTTPRouteStatuses)
+	}
+	if !strings.Contains(res.RutSource, `"10.19.0.1:8080"`) || strings.Contains(res.RutSource, "return 503") {
+		t.Fatalf("expected upstream 10.19.0.1:8080 instead of 503:\n%s", res.RutSource)
+	}
+}
+
+func TestExactAncestorMaterializesDescendantFallback(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "host-api-svc", 8080, "10.20.0.1"),
+			makeEndpointSlice("default", "global-users-svc", 8080, "10.20.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "host-api", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "host-api-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-users", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api/users"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-users-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	hostAPIFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "host-api-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	globalUsersFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-users-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+
+	start := strings.Index(res.RutSource, `@host("api.example.com") route "/api/users" {`)
+	if start < 0 {
+		t.Fatalf("missing materialized @host(\"api.example.com\") route \"/api/users\":\n%s", res.RutSource)
+	}
+	end := strings.Index(res.RutSource[start:], "\n}\n")
+	block := res.RutSource[start : start+end+2]
+	if !strings.Contains(block, `if req.pathOnly == "/api/users" {`) || !strings.Contains(block, globalUsersFwd) {
+		t.Fatalf("materialized /api/users block missing guarded global Exact /api/users:\n%s", block)
+	}
+	if strings.Contains(block, hostAPIFwd) {
+		t.Fatalf("Exact /api ancestor must not match /api/users:\n%s", block)
+	}
+}
+
+func TestGuardedRedirectUsesDirectRouteTerminator(t *testing.T) {
+	// 1. Exact /old + RequestRedirect to new.example.com (no fallback -> return 404).
+	exactSnap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "exact-redir", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{
+					Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/old"}}},
+					Filters: []model.HTTPRouteFilter{{
+						Type: "RequestRedirect",
+						RequestRedirect: &model.HTTPRequestRedirect{
+							Scheme:   "https",
+							Hostname: "new.example.com",
+						},
+					}},
+				}},
+			},
+		}},
+	}
+	exactRes, err := Translate(exactSnap)
+	if err != nil {
+		t.Fatalf("Translate(exactSnap) failed: %v", err)
+	}
+	for _, want := range []string{
+		`route "/old" {`,
+		`    guard req.pathOnly == "/old" else { return 404 }`,
+		`    let resp = response(302)`,
+		`    resp.set("Location", "https://new.example.com" + req.path)`,
+		`    return resp`,
+	} {
+		if !strings.Contains(exactRes.RutSource, want) {
+			t.Errorf("exact redirect missing %q:\n%s", want, exactRes.RutSource)
+		}
+	}
+	if strings.Contains(exactRes.RutSource, `if req.pathOnly == "/old"`) {
+		t.Fatalf("redirect Response builder must not be placed inside an if block:\n%s", exactRes.RutSource)
+	}
+
+	// 2. Exact /old + scheme-only https redirect + unconditional "/" fallback.
+	fallbackSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.21.0.1")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "redir-with-fallback", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https"},
+						}},
+					},
+					{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+				},
+			},
+		}},
+	}
+	fbRes, err := Translate(fallbackSnap)
+	if err != nil {
+		t.Fatalf("Translate(fallbackSnap) failed: %v", err)
+	}
+	start := strings.Index(fbRes.RutSource, `route "/old" {`)
+	end := strings.Index(fbRes.RutSource[start:], "\n}\n")
+	block := fbRes.RutSource[start : start+end+2]
+	wantGuard := `    guard req.pathOnly == "/old" else { return forward(svc_1, load_balance: .roundRobin) }`
+	if !strings.Contains(block, wantGuard) ||
+		!strings.Contains(block, `    guard let rawRedirectHost = req.host else { return 400 }`) ||
+		!strings.Contains(block, `    return resp`) {
+		t.Fatalf("unexpected guarded redirect block with fallback:\n%s", block)
+	}
+
+	// 3. Preceding higher-specificity non-redirect rule + conditional redirect + conditional fallback.
+	mixedSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.21.0.2")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "mixed-redir", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "Exact", Value: "/old"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Bypass", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "new.example.com"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Alt", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+				},
+			},
+		}},
+	}
+	mixedRes, err := Translate(mixedSnap)
+	if err != nil {
+		t.Fatalf("Translate(mixedSnap) failed: %v", err)
+	}
+	mStart := strings.Index(mixedRes.RutSource, `route "/old" {`)
+	mEnd := strings.Index(mixedRes.RutSource[mStart:], "\n}\n")
+	mBlock := mixedRes.RutSource[mStart : mStart+mEnd+2]
+	if !strings.Contains(mBlock, `guard !(req.pathOnly == "/old" && req.header("X-Bypass") != nil && req.header("X-Bypass").or("") == "1") else { return forward(svc_1, load_balance: .roundRobin) }`) ||
+		!strings.Contains(mBlock, `guard req.pathOnly == "/old" else { if req.header("X-Alt") != nil && req.header("X-Alt").or("") == "1" { return forward(svc_1, load_balance: .roundRobin) } else { return 404 } }`) {
+		t.Fatalf("unexpected mixed guarded redirect block:\n%s", mBlock)
+	}
+
+	// 4. Multiple RequestRedirect rules in the same route handler must fail closed.
+	multiRedirSnap := &model.ClusterSnapshot{
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "multi-redir", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "Exact", Value: "/old"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-A", Value: "1"}},
+						}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "a.example.com"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "b.example.com"},
+						}},
+					},
+				},
+			},
+		}},
+	}
+	if _, err := Translate(multiRedirSnap); err == nil || !strings.Contains(err.Error(), "multiple RequestRedirect") {
+		t.Fatalf("expected fail-closed error for multiple RequestRedirect rules in one route, got: %v", err)
+	}
+
+	// 5. Non-redirect RequestHeaderModifier fallback combined with conditional RequestRedirect fails closed.
+	hdrFallbackSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.21.0.3")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "hdr-fallback", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:            "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "new.example.com"},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:                  "RequestHeaderModifier",
+							RequestHeaderModifier: &model.HTTPHeaderFilter{Set: []model.HTTPHeader{{Name: "X-Added", Value: "1"}}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+				},
+			},
+		}},
+	}
+	if _, err := Translate(hdrFallbackSnap); err == nil || !strings.Contains(err.Error(), "RequestHeaderModifier") {
+		t.Fatalf("expected fail-closed error for RequestHeaderModifier fallback with conditional RequestRedirect, got: %v", err)
 	}
 }

@@ -363,34 +363,38 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 			}
 			return 0, false
 		}
-		// When the Service port is named (or targets a named port), require a
-		// matching EndpointSlice port name instead of falling back to a numeric
-		// port that may belong to an unrelated port.
-		if matchedSP.Name != "" || matchedSP.TargetPort.StrVal != "" {
-			if matchedSP.Name != "" {
-				for _, p := range es.Ports {
-					if p.Name == matchedSP.Name && IsTCPProtocol(p.Protocol) && p.Port > 0 {
-						return p.Port, true
-					}
-				}
-			}
-			if matchedSP.TargetPort.StrVal != "" {
-				for _, p := range es.Ports {
-					if p.Name == matchedSP.TargetPort.StrVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
-						return p.Port, true
-					}
+		// EndpointSlice port names mirror ServicePort.Name (including empty
+		// string for unnamed single-port Services), not TargetPort.StrVal.
+		if matchedSP.Name != "" {
+			for _, p := range es.Ports {
+				if p.Name == matchedSP.Name && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+					return p.Port, true
 				}
 			}
 			return 0, false
 		}
-		// Unnamed Service port: match only unnamed EndpointPorts by numeric
-		// TargetPort, then numeric ServicePort.
+		// Unnamed Service port: match only unnamed TCP EndpointPorts.
 		if matchedSP.TargetPort.IntVal > 0 {
 			for _, p := range es.Ports {
 				if p.Name == "" && p.Port == matchedSP.TargetPort.IntVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 					return p.Port, true
 				}
 			}
+			return 0, false
+		}
+		if matchedSP.TargetPort.StrVal != "" {
+			var resolved uint16
+			matches := 0
+			for _, p := range es.Ports {
+				if p.Name == "" && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+					resolved = p.Port
+					matches++
+				}
+			}
+			if matches == 1 {
+				return resolved, true
+			}
+			return 0, false
 		}
 		for _, p := range es.Ports {
 			if p.Name == "" && p.Port == servicePort && IsTCPProtocol(p.Protocol) && p.Port > 0 {

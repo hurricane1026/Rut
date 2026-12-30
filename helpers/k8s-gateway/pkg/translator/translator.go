@@ -1448,7 +1448,7 @@ func emitRutSource(
 	}
 	nodeHasAny := make(map[routeNodeKey]bool)
 	nodeHasSpecific := make(map[routeNodeKey]bool)
-	hostPrefixPaths := make(map[string]map[string]struct{})
+	hostTriePaths := make(map[string]map[string]struct{})
 	hostScopeSet := make(map[string]struct{})
 	for _, sr := range expanded {
 		triePath := routeTrieKey(sr.route.PathValue)
@@ -1460,18 +1460,19 @@ func emitRutSource(
 		}
 		if sr.hostScope != "" {
 			hostScopeSet[sr.hostScope] = struct{}{}
-			if sr.route.PathType == "PathPrefix" {
-				if hostPrefixPaths[sr.hostScope] == nil {
-					hostPrefixPaths[sr.hostScope] = make(map[string]struct{})
-				}
-				hostPrefixPaths[sr.hostScope][triePath] = struct{}{}
+			// Both PathPrefix and Exact register prefix-matching RouteTrie nodes in
+			// RouteConfig::match_canonical, so either can intercept descendant paths
+			// belonging to a fallback host scope.
+			if hostTriePaths[sr.hostScope] == nil {
+				hostTriePaths[sr.hostScope] = make(map[string]struct{})
 			}
+			hostTriePaths[sr.hostScope][triePath] = struct{}{}
 		}
 	}
 
 	// Materialize synthetic dispatch nodes for descendant candidates in less-
 	// specific host scopes (wildcard or global "") whenever a more-specific
-	// hostScope declares a strict PathPrefix ancestor. RouteConfig::match_canonical
+	// hostScope declares a strict ancestor dispatch node. RouteConfig::match_canonical
 	// picks the higher-scoring hostScope trie before running handler guards and
 	// never retries fallback hostScopes afterward.
 	sortedHostScopes := make([]string, 0, len(hostScopeSet))
@@ -1488,8 +1489,8 @@ func emitRutSource(
 	var syntheticEntries []syntheticEntry
 	syntheticSeen := make(map[syntheticEntry]struct{})
 	for _, hs := range sortedHostScopes {
-		prefixes := hostPrefixPaths[hs]
-		if len(prefixes) == 0 {
+		ancestors := hostTriePaths[hs]
+		if len(ancestors) == 0 {
 			continue
 		}
 		for _, cand := range expanded {
@@ -1498,7 +1499,7 @@ func emitRutSource(
 			}
 			candTriePath := routeTrieKey(cand.route.PathValue)
 			intercepted := false
-			for p := range prefixes {
+			for p := range ancestors {
 				if isStrictSegmentPrefix(p, candTriePath) {
 					intercepted = true
 					break
@@ -1611,41 +1612,92 @@ func emitRutSource(
 			fmt.Fprintf(&routesBuf, "route %s {\n", strconv.Quote(gk.path))
 		}
 
+		active := make([]activeRule, 0, len(combined))
+		var redirectIndices []int
 		unconditionalEmitted := false
-		routeStmtCount := 0
 		for _, sr := range combined {
 			conds := buildRouteConditions(sr, gk.hostScope, gk.method)
-			if len(conds) == 0 {
-				actionStmts, err := emitRouteAction(&routesBuf, "    ", listenPort, sr.route, backendByID, &state)
-				if err != nil {
-					return "", err
+			var redir *model.HTTPRequestRedirect
+			for _, f := range sr.route.Filters {
+				if f.Type == "RequestRedirect" && f.RequestRedirect != nil {
+					redir = f.RequestRedirect
 				}
-				routeStmtCount += actionStmts
+			}
+			if redir != nil {
+				redirectIndices = append(redirectIndices, len(active))
+			}
+			active = append(active, activeRule{sr: sr, conds: conds, redirect: redir})
+			if len(conds) == 0 {
 				unconditionalEmitted = true
 				break
 			}
-			fmt.Fprintf(&routesBuf, "    if %s {\n", strings.Join(conds, " && "))
-			actionStmts, err := emitRouteAction(&routesBuf, "        ", listenPort, sr.route, backendByID, &state)
-			if err != nil {
-				return "", err
-			}
-			if actionStmts > MaxBlockStatements {
-				return "", fmt.Errorf(
-					"route %s/%s (%s %s): generated conditional block has %d statements, exceeding Rut limit of %d",
-					sr.route.SourceNamespace,
-					sr.route.SourceName,
-					sr.route.PathType,
-					sr.route.PathValue,
-					actionStmts,
-					MaxBlockStatements,
-				)
-			}
-			routeStmtCount++
-			routesBuf.WriteString("    }\n")
 		}
-		if !unconditionalEmitted {
-			routesBuf.WriteString("    return 404\n")
-			routeStmtCount++
+
+		routeStmtCount := 0
+		if len(redirectIndices) > 1 {
+			return "", fmt.Errorf(
+				"route handler %q (host=%q): multiple RequestRedirect rules (%d) in one route are unsupported because Rut allows at most one dynamic Response builder per route",
+				gk.path,
+				gk.hostScope,
+				len(redirectIndices),
+			)
+		}
+		if len(redirectIndices) == 1 {
+			// Emit dynamic Response redirects as the direct route terminator after
+			// guards (never inside an `if` block), matching src/compiler/analyze.cc.
+			redirIdx := redirectIndices[0]
+			for i := 0; i < redirIdx; i++ {
+				term, err := formatNonRedirectTerminator(active[i].sr.route, backendByID)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&routesBuf, "    guard !(%s) else { %s }\n", strings.Join(active[i].conds, " && "), term)
+				routeStmtCount++
+			}
+			redir := active[redirIdx]
+			if len(redir.conds) > 0 {
+				tail := active[redirIdx+1:]
+				elseBody, err := formatRedirectElseBody(tail, unconditionalEmitted, backendByID, gk.path, gk.hostScope)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&routesBuf, "    guard %s else { %s }\n", strings.Join(redir.conds, " && "), elseBody)
+				routeStmtCount++
+			}
+			routeStmtCount += emitRedirectAction(&routesBuf, "    ", listenPort, redir.sr.route, redir.redirect, &state)
+		} else {
+			for _, ar := range active {
+				if len(ar.conds) == 0 {
+					actionStmts, err := emitRouteAction(&routesBuf, "    ", listenPort, ar.sr.route, backendByID, &state)
+					if err != nil {
+						return "", err
+					}
+					routeStmtCount += actionStmts
+					break
+				}
+				fmt.Fprintf(&routesBuf, "    if %s {\n", strings.Join(ar.conds, " && "))
+				actionStmts, err := emitRouteAction(&routesBuf, "        ", listenPort, ar.sr.route, backendByID, &state)
+				if err != nil {
+					return "", err
+				}
+				if actionStmts > MaxBlockStatements {
+					return "", fmt.Errorf(
+						"route %s/%s (%s %s): generated conditional block has %d statements, exceeding Rut limit of %d",
+						ar.sr.route.SourceNamespace,
+						ar.sr.route.SourceName,
+						ar.sr.route.PathType,
+						ar.sr.route.PathValue,
+						actionStmts,
+						MaxBlockStatements,
+					)
+				}
+				routeStmtCount++
+				routesBuf.WriteString("    }\n")
+			}
+			if !unconditionalEmitted {
+				routesBuf.WriteString("    return 404\n")
+				routeStmtCount++
+			}
 		}
 		if routeStmtCount > MaxRouteStatements {
 			return "", fmt.Errorf(
@@ -1703,6 +1755,109 @@ func buildRouteConditions(sr scopedRoute, groupHostScope, groupMethod string) []
 		conds = append(conds, fmt.Sprintf("req.header(%s) != nil && req.header(%s).or(\"\") == %s", qName, qName, qVal))
 	}
 	return conds
+}
+
+type activeRule struct {
+	sr       scopedRoute
+	conds    []string
+	redirect *model.HTTPRequestRedirect
+}
+
+func formatRedirectElseBody(
+	tail []activeRule,
+	unconditionalTail bool,
+	backendByID map[uint32]BackendBinding,
+	routePath string,
+	hostScope string,
+) (string, error) {
+	if !unconditionalTail {
+		switch len(tail) {
+		case 0:
+			return "return 404", nil
+		case 1:
+			term, err := formatNonRedirectTerminator(tail[0].sr.route, backendByID)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("if %s { %s } else { return 404 }", strings.Join(tail[0].conds, " && "), term), nil
+		default:
+			return "", fmt.Errorf(
+				"route handler %q (host=%q): too many conditional fallback rules (%d) after RequestRedirect for Rut guard terminator",
+				routePath, hostScope, len(tail),
+			)
+		}
+	}
+	switch len(tail) {
+	case 1:
+		return formatNonRedirectTerminator(tail[0].sr.route, backendByID)
+	case 2:
+		term1, err := formatNonRedirectTerminator(tail[0].sr.route, backendByID)
+		if err != nil {
+			return "", err
+		}
+		term2, err := formatNonRedirectTerminator(tail[1].sr.route, backendByID)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("if %s { %s } else { %s }", strings.Join(tail[0].conds, " && "), term1, term2), nil
+	default:
+		return "", fmt.Errorf(
+			"route handler %q (host=%q): too many conditional fallback rules (%d) after RequestRedirect for Rut guard terminator",
+			routePath, hostScope, len(tail)-1,
+		)
+	}
+}
+
+func formatNonRedirectTerminator(
+	r ResolvedRoute,
+	backendByID map[uint32]BackendBinding,
+) (string, error) {
+	for _, f := range r.Filters {
+		if f.Type == "RequestHeaderModifier" && f.RequestHeaderModifier != nil &&
+			(len(f.RequestHeaderModifier.Set) > 0 || len(f.RequestHeaderModifier.Add) > 0 || len(f.RequestHeaderModifier.Remove) > 0) {
+			return "", fmt.Errorf(
+				"route %s/%s (%s %s): RequestHeaderModifier cannot be combined with a conditional RequestRedirect in the same route handler",
+				r.SourceNamespace, r.SourceName, r.PathType, r.PathValue,
+			)
+		}
+	}
+	var rewriteFilter *model.HTTPURLRewrite
+	for _, f := range r.Filters {
+		if f.Type == "URLRewrite" && f.URLRewrite != nil {
+			rewriteFilter = f.URLRewrite
+		}
+	}
+	if len(r.Backends) == 0 {
+		return "return 500", nil
+	}
+	primary := r.Backends[0]
+	if primary.RefError != "" {
+		return "return 500", nil
+	}
+	be, ok := backendByID[primary.UpstreamID]
+	if !ok || len(be.IPv4Endpoints) == 0 {
+		return "return 503", nil
+	}
+	if rewriteFilter != nil && rewriteFilter.Path != nil && rewriteFilter.Path.Type == "ReplacePrefixMatch" {
+		plan := planPrefixReplacement(r.PathValue, rewriteFilter.Path.ReplacePrefixMatch)
+		switch plan.mode {
+		case prefixReplaceNoOp:
+			return fmt.Sprintf("return forward(%s, load_balance: .roundRobin)", be.UpstreamName), nil
+		case prefixReplaceSingle:
+			return fmt.Sprintf(
+				"return forward(%s, load_balance: .roundRobin, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })",
+				be.UpstreamName,
+				strconv.Quote(plan.matchTrim),
+				strconv.Quote(plan.replace),
+			), nil
+		case prefixReplaceSplitBoundary:
+			return "", fmt.Errorf(
+				"route %s/%s (%s %s): split-boundary URLRewrite cannot be combined with a conditional RequestRedirect in the same route handler",
+				r.SourceNamespace, r.SourceName, r.PathType, r.PathValue,
+			)
+		}
+	}
+	return fmt.Sprintf("return forward(%s, load_balance: .roundRobin)", be.UpstreamName), nil
 }
 
 func emitRouteAction(

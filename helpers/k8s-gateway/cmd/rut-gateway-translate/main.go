@@ -68,6 +68,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	// Build and encode all requested outputs in memory before replacing any
+	// destination files so validation failures leave previous outputs intact.
+	var encodedEndpoints []byte
+	if *outEndpointsPath != "" {
+		epSnap, err := snapshot.BuildEndpointSnapshotWithServices(*generation, clusterSnap.EndpointSlices, clusterSnap.Services, res.UpstreamIDs, nil)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: build endpoint snapshot: %v\n", err)
+			return 1
+		}
+		encodedEndpoints, err = snapshot.EncodeEndpointSnapshot(epSnap)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: encode endpoint snapshot: %v\n", err)
+			return 1
+		}
+	}
+
+	var statusBytes []byte
+	if *outStatusPath != "" {
+		statusBytes, err = json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			fmt.Fprintf(stderr, "error: marshal status: %v\n", err)
+			return 1
+		}
+		statusBytes = append(statusBytes, '\n')
+	}
+
 	if *outRutPath != "" {
 		if *outRutPath == "-" {
 			if _, err := io.WriteString(stdout, res.RutSource); err != nil {
@@ -83,29 +109,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *outEndpointsPath != "" {
-		epSnap, err := snapshot.BuildEndpointSnapshotWithServices(*generation, clusterSnap.EndpointSlices, clusterSnap.Services, res.UpstreamIDs, nil)
-		if err != nil {
-			fmt.Fprintf(stderr, "error: build endpoint snapshot: %v\n", err)
-			return 1
-		}
-		encoded, err := snapshot.EncodeEndpointSnapshot(epSnap)
-		if err != nil {
-			fmt.Fprintf(stderr, "error: encode endpoint snapshot: %v\n", err)
-			return 1
-		}
-		if err := snapshot.WriteAtomicSnapshot(*outEndpointsPath, encoded); err != nil {
+		if err := snapshot.WriteAtomicSnapshot(*outEndpointsPath, encodedEndpoints); err != nil {
 			fmt.Fprintf(stderr, "error: write endpoint snapshot: %v\n", err)
 			return 1
 		}
 	}
 
 	if *outStatusPath != "" {
-		statusBytes, err := json.MarshalIndent(res, "", "  ")
-		if err != nil {
-			fmt.Fprintf(stderr, "error: marshal status: %v\n", err)
-			return 1
-		}
-		statusBytes = append(statusBytes, '\n')
 		if err := snapshot.WriteAtomicSnapshot(*outStatusPath, statusBytes); err != nil {
 			fmt.Fprintf(stderr, "error: write status: %v\n", err)
 			return 1

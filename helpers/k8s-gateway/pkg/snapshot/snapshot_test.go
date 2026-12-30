@@ -480,3 +480,34 @@ func TestBuildEndpointSnapshotNamedServicePortMismatch(t *testing.T) {
 		t.Fatalf("expected 0 endpoints when named frontend:80 port is absent, got groups=%+v endpoints=%+v", snap.Groups, snap.Endpoints)
 	}
 }
+
+func TestBuildEndpointSnapshotUnnamedServicePortNamedTargetPort(t *testing.T) {
+	services := []model.Service{{
+		Metadata: model.ObjectMeta{Name: "web", Namespace: "prod"},
+		Spec: model.ServiceSpec{
+			Ports: []model.ServicePort{
+				{Port: 80, TargetPort: model.IntOrString{StrVal: "http"}},
+			},
+		},
+	}}
+	slices := []model.EndpointSlice{{
+		Metadata:    model.ObjectMeta{Name: "web-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "web"}},
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Port: 8080}},
+		Endpoints:   []model.Endpoint{{Addresses: []string{"10.10.0.5"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+	}}
+	upstreamIDs := map[model.BackendKey]uint32{
+		{Namespace: "prod", Service: "web", Port: 80}: 1,
+	}
+
+	snap, err := BuildEndpointSnapshotWithServices(8, slices, services, upstreamIDs, nil)
+	if err != nil {
+		t.Fatalf("BuildEndpointSnapshotWithServices failed: %v", err)
+	}
+	if len(snap.Groups) != 1 || snap.Groups[0].Count != 1 || len(snap.Endpoints) != 1 {
+		t.Fatalf("expected 1 endpoint for unnamed Service port with named targetPort, got groups=%+v endpoints=%+v", snap.Groups, snap.Endpoints)
+	}
+	if snap.Endpoints[0].Port != 8080 {
+		t.Fatalf("expected resolved unnamed EndpointPort 8080, got %d", snap.Endpoints[0].Port)
+	}
+}
