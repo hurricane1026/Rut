@@ -21,7 +21,8 @@ namespace rut {
 
 namespace {
 
-static_assert(sizeof(sockaddr_un::sun_path) <= HotloadUdsServer::kMaxPathCapacity);
+static_assert(range_constant<sizeof(sockaddr_un::sun_path)>().value() <=
+              HotloadUdsServer::kMaxPathCapacity);
 static_assert(kHotloadUdsMaxPayloadBytes <= HotloadControlHeader::kMaxPayloadLen);
 
 constexpr i64 kMaxMonotonicSec = 9000000000000000LL;
