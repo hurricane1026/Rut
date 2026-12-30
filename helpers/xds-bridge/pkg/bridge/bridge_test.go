@@ -496,25 +496,38 @@ func TestTranslateSnapshotPortSensitiveHostGuardAndHostOnlyRedirect(t *testing.T
 		RouteConfigs: []xds.RouteConfiguration{{
 			Name:                     "rc",
 			IgnorePortInHostMatching: false,
-			VirtualHosts: []xds.VirtualHost{{
-				Name:    "strict_vh",
-				Domains: []string{"admin.example.com"},
-				Routes: []xds.Route{
-					{
-						Name:  "api",
-						Match: xds.RouteMatch{Prefix: "/api/"},
-						Route: &xds.RouteAction{Cluster: "svc"},
-					},
-					{
-						Name:  "host_only_redirect",
-						Match: xds.RouteMatch{Path: "/move"},
-						Redirect: &xds.RedirectAction{
-							HostRedirect: "new.example.com",
-							ResponseCode: 302,
+			VirtualHosts: []xds.VirtualHost{
+				{
+					Name:    "strict_vh",
+					Domains: []string{"admin.example.com"},
+					Routes: []xds.Route{
+						{
+							Name:  "api",
+							Match: xds.RouteMatch{Prefix: "/api/"},
+							Route: &xds.RouteAction{Cluster: "svc"},
+						},
+						{
+							Name:  "host_only_redirect",
+							Match: xds.RouteMatch{Path: "/move"},
+							Redirect: &xds.RedirectAction{
+								HostRedirect: "new.example.com",
+								ResponseCode: 302,
+							},
 						},
 					},
 				},
-			}},
+				{
+					Name:    "ipv6_vh",
+					Domains: []string{"[2001:db8::1]"},
+					Routes: []xds.Route{
+						{
+							Name:  "v6_root",
+							Match: xds.RouteMatch{Prefix: "/"},
+							Route: &xds.RouteAction{Cluster: "svc"},
+						},
+					},
+				},
+			},
 		}},
 	}
 
@@ -527,6 +540,10 @@ func TestTranslateSnapshotPortSensitiveHostGuardAndHostOnlyRedirect(t *testing.T
 	// 1. Unqualified vhost with IgnorePortInHostMatching==false must reject Host with ':port'.
 	if !strings.Contains(src, `req.host != nil && !req.host.or("").contains(":")`) {
 		t.Errorf("expected strict no-port host guard in generated .rut:\n%s", src)
+	}
+	// 2. Bracketed IPv6 vhost must check ']:' rather than ':' so IPv6 colons are not rejected.
+	if !strings.Contains(src, `@host("[2001:db8::1]")`) || !strings.Contains(src, `req.host != nil && !req.host.or("").contains("]:")`) {
+		t.Errorf("expected bracketed IPv6 no-port guard using ']:' in generated .rut:\n%s", src)
 	}
 	// 2. Host-only redirect (PortRedirect==0) must NOT append local listener port :8080.
 	if !strings.Contains(src, `"http://new.example.com" + req.path`) {

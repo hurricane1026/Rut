@@ -74,18 +74,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	needTranslate := *outRutPath != "" || *outEndpointsPath != "" || *outFramePath != "" || !*analyze
-	if !needTranslate {
+	needRut := *outRutPath != "" || (!*analyze && *outEndpointsPath == "" && *outFramePath == "")
+	needBinary := *outEndpointsPath != "" || *outFramePath != ""
+	if !needRut && !needBinary {
 		return 0
 	}
 
-	res, err := bridge.TranslateSnapshot(snap)
-	if err != nil {
-		fmt.Fprintf(stderr, "error: translate: %v\n", err)
-		return 1
-	}
-	for _, d := range res.Diagnostics {
-		fmt.Fprintf(stderr, "warning: [%s] %s: %s\n", d.Severity, d.Resource, d.Message)
+	var res *bridge.TranslationResult
+	var clusterIDs map[string]uint32
+	if needRut {
+		res, err = bridge.TranslateSnapshot(snap)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: translate: %v\n", err)
+			return 1
+		}
+		for _, d := range res.Diagnostics {
+			fmt.Fprintf(stderr, "warning: [%s] %s: %s\n", d.Severity, d.Resource, d.Message)
+		}
+		clusterIDs = res.ClusterIDs
+	} else {
+		clusterIDs, err = bridge.AssignClusterIDs(snap)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: assign cluster IDs: %v\n", err)
+			return 1
+		}
 	}
 
 	// Build and encode all requested outputs in memory before atomically
@@ -94,8 +106,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var encodedEndpoints []byte
 	var encodedFrame []byte
 
-	if *outEndpointsPath != "" || *outFramePath != "" {
-		epSnap, err = bridge.BuildEndpointSnapshot(*generation, snap.Endpoints, res.ClusterIDs, nil)
+	if needBinary {
+		epSnap, err = bridge.BuildEndpointSnapshot(*generation, snap.Endpoints, clusterIDs, nil)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: build endpoint snapshot: %v\n", err)
 			return 1

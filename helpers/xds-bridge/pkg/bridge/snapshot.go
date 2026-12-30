@@ -143,6 +143,51 @@ func EncodedSize(groupCount, endpointCount int) int {
 		endpointCount*EndpointSnapshotEndpointRecordBytes
 }
 
+// AssignClusterIDs assigns deterministic 0-based upstream_ids sorted
+// lexicographically by cluster name for standalone RUTE/RUTH fast-path builds
+// without invoking static .rut translation limits.
+func AssignClusterIDs(snap *xds.Snapshot) (map[string]uint32, error) {
+	if snap == nil {
+		return nil, errors.New("xds bridge: nil snapshot")
+	}
+	seen := make(map[string]struct{})
+	names := make([]string, 0)
+	if len(snap.Clusters) > 0 {
+		for i, c := range snap.Clusters {
+			if strings.TrimSpace(c.Name) == "" {
+				return nil, fmt.Errorf("cluster[%d]: cluster name must not be empty", i)
+			}
+			if err := validateControlName("cluster", c.Name); err != nil {
+				return nil, fmt.Errorf("cluster[%d]: %w", i, err)
+			}
+			if _, dup := seen[c.Name]; dup {
+				return nil, fmt.Errorf("cluster/%s: duplicate cluster name", c.Name)
+			}
+			seen[c.Name] = struct{}{}
+			names = append(names, c.Name)
+		}
+	} else {
+		for i, cla := range snap.Endpoints {
+			if strings.TrimSpace(cla.ClusterName) == "" {
+				return nil, fmt.Errorf("endpoint[%d]: cluster_name must not be empty", i)
+			}
+			if err := validateControlName("endpoint cluster_name", cla.ClusterName); err != nil {
+				return nil, fmt.Errorf("endpoint[%d]: %w", i, err)
+			}
+			if _, dup := seen[cla.ClusterName]; !dup {
+				seen[cla.ClusterName] = struct{}{}
+				names = append(names, cla.ClusterName)
+			}
+		}
+	}
+	sort.Strings(names)
+	ids := make(map[string]uint32, len(names))
+	for i, name := range names {
+		ids[name] = uint32(i)
+	}
+	return ids, nil
+}
+
 // BuildEndpointSnapshot converts Envoy EDS ClusterLoadAssignments and a
 // deterministic cluster-name -> upstream_id map into a validated, sorted RUTE v1
 // EndpointSnapshot. If zoneMap is nil, non-empty zones are assigned

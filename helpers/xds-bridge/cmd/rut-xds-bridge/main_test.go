@@ -175,3 +175,73 @@ func TestCLIFailClosedAndHelp(t *testing.T) {
 		t.Fatalf("expected unsupported finding in report: %+v", report)
 	}
 }
+
+func TestCLIEndpointsOnlyBypassesStaticRutLimits(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "large-dual-stack.json")
+	outEp := filepath.Join(dir, "endpoints.bin")
+	outFrame := filepath.Join(dir, "frame.bin")
+
+	// 9 IPv4 endpoints + 1 IPv6 endpoint (>8 static .rut limit and mixed-family)
+	// must succeed when only --out-endpoints / --out-frame are requested.
+	largeJSON := `{
+  "version_info": "v10",
+  "clusters": [{ "name": "large_pool", "type": "EDS" }],
+  "endpoints": [{
+    "cluster_name": "large_pool",
+    "endpoints": [{
+      "zone": "us-east-1a",
+      "lb_endpoints": [
+        { "address": "10.0.0.1", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.2", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.3", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.4", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.5", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.6", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.7", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.8", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "10.0.0.9", "port": 8080, "health_status": "HEALTHY" },
+        { "address": "2001:db8::1", "port": 8080, "health_status": "HEALTHY" }
+      ]
+    }]
+  }]
+}`
+	if err := os.WriteFile(inPath, []byte(largeJSON), 0o644); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--input", inPath,
+		"--out-endpoints", outEp,
+		"--out-frame", outFrame,
+		"--generation", "10",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected endpoints-only exit 0, got %d (stderr=%s)", code, stderr.String())
+	}
+
+	epBytes, err := os.ReadFile(outEp)
+	if err != nil {
+		t.Fatalf("read outEp: %v", err)
+	}
+	epSnap, err := bridge.DecodeEndpointSnapshot(epBytes)
+	if err != nil {
+		t.Fatalf("DecodeEndpointSnapshot failed: %v", err)
+	}
+	if epSnap.Generation != 10 || len(epSnap.Groups) != 1 || epSnap.Groups[0].UpstreamID != 0 || len(epSnap.Endpoints) != 10 {
+		t.Fatalf("unexpected decoded endpoint snapshot: %+v", epSnap)
+	}
+
+	frameBytes, err := os.ReadFile(outFrame)
+	if err != nil {
+		t.Fatalf("read outFrame: %v", err)
+	}
+	hdr, payload, err := bridge.DecodeControlFrame(frameBytes)
+	if err != nil {
+		t.Fatalf("DecodeControlFrame failed: %v", err)
+	}
+	if hdr.Op != bridge.ControlOpApplyEndpointSnapshot || hdr.Generation != 10 || !bytes.Equal(payload, epBytes) {
+		t.Fatalf("control frame mismatch: hdr=%+v", hdr)
+	}
+}

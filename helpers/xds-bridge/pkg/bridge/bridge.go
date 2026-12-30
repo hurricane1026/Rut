@@ -1334,7 +1334,13 @@ func buildRouteConditions(r resolvedRoute) []string {
 	if r.strictNoPort {
 		// Enforce Envoy's default port-sensitive host matching for unqualified
 		// virtual-host domains when ignore_port_in_host_matching is false.
-		conds = append(conds, `req.host != nil && !req.host.or("").contains(":")`)
+		// Bracketed IPv6 literals contain colons inside [...], so an explicit
+		// authority port only appears as "]:".
+		if strings.HasPrefix(r.hostScope, "[") {
+			conds = append(conds, `req.host != nil && !req.host.or("").contains("]:")`)
+		} else {
+			conds = append(conds, `req.host != nil && !req.host.or("").contains(":")`)
+		}
 	}
 	if r.isExact {
 		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.pathValue)))
