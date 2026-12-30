@@ -219,6 +219,7 @@ add_library(rut_runtime STATIC
     runtime/route_trie.cc
     runtime/endpoint_table.cc
     runtime/outlier_detection.cc
+    runtime/peak_ewma.cc
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set_source_files_properties(
