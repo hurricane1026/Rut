@@ -3856,3 +3856,73 @@ func TestUpstreamCountLimitValidation(t *testing.T) {
 		t.Fatalf("expected 33 emitted upstreams to fail with limit error (33 > 32), got: %v", err)
 	}
 }
+
+func TestRouteCountLimitValidation(t *testing.T) {
+	makeRedirectSnap := func(nonRootCount int, includeGlobalRoot bool) *model.ClusterSnapshot {
+		rules := make([]model.HTTPRouteRule, 0, nonRootCount+1)
+		if includeGlobalRoot {
+			rules = append(rules, model.HTTPRouteRule{
+				Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+				Filters: []model.HTTPRouteFilter{{
+					Type:            "RequestRedirect",
+					RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "edge.example.com"},
+				}},
+			})
+		}
+		for i := 0; i < nonRootCount; i++ {
+			rules = append(rules, model.HTTPRouteRule{
+				Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/r-" + itoaUint32(uint32(i))}}},
+				Filters: []model.HTTPRouteFilter{{
+					Type:            "RequestRedirect",
+					RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "edge.example.com"},
+				}},
+			})
+		}
+		return &model.ClusterSnapshot{
+			HTTPRoutes: []model.HTTPRoute{{
+				Metadata: model.ObjectMeta{Name: "many-routes", Namespace: "default"},
+				Spec:     model.HTTPRouteSpec{Rules: rules},
+			}},
+		}
+	}
+
+	// 127 distinct non-root routes + auto root fallback = 128 handlers (allowed).
+	if _, err := Translate(makeRedirectSnap(127, false)); err != nil {
+		t.Fatalf("expected 127 non-root routes + root fallback (128 handlers) to succeed, got: %v", err)
+	}
+	// 128 distinct non-root routes + auto root fallback = 129 handlers (rejected).
+	if _, err := Translate(makeRedirectSnap(128, false)); err == nil || !strings.Contains(err.Error(), "129") || !strings.Contains(err.Error(), "128") {
+		t.Fatalf("expected 128 non-root routes + root fallback (129 handlers) to fail with limit error, got: %v", err)
+	}
+	// 127 non-root routes + explicit global root = 128 handlers with no extra fallback (allowed).
+	if _, err := Translate(makeRedirectSnap(127, true)); err != nil {
+		t.Fatalf("expected 127 non-root routes + explicit global root (128 handlers) to succeed, got: %v", err)
+	}
+
+	// Synthetic hostname dispatch entries pushing total over 128 must fail closed.
+	// 1 host-scoped "/" + 1 global "/" + 63 global "/p-N" + 63 synthetic "@host /p-N" = 128 (allowed);
+	// 64 global "/p-N" yields 130 handlers (rejected).
+	makeSyntheticSnap := func(nonRootGlobalCount int) *model.ClusterSnapshot {
+		snap := makeRedirectSnap(nonRootGlobalCount, true)
+		snap.HTTPRoutes = append(snap.HTTPRoutes, model.HTTPRoute{
+			Metadata: model.ObjectMeta{Name: "host-root", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Hostnames: []string{"api.example.com"},
+				Rules: []model.HTTPRouteRule{{
+					Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+					Filters: []model.HTTPRouteFilter{{
+						Type:            "RequestRedirect",
+						RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https", Hostname: "api.example.com"},
+					}},
+				}},
+			},
+		})
+		return snap
+	}
+	if _, err := Translate(makeSyntheticSnap(63)); err != nil {
+		t.Fatalf("expected 128 total handlers including synthetic entries to succeed, got: %v", err)
+	}
+	if _, err := Translate(makeSyntheticSnap(64)); err == nil || !strings.Contains(err.Error(), "130") || !strings.Contains(err.Error(), "128") {
+		t.Fatalf("expected 130 total handlers including synthetic entries to fail with limit error, got: %v", err)
+	}
+}

@@ -16,11 +16,12 @@ const (
 	GatewayAPIGroup  = "gateway.networking.k8s.io"
 	ServiceNameLabel = "kubernetes.io/service-name"
 
-	// MaxStaticUpstreamBackends, MaxUpstreams, MaxRouteStatements,
+	// MaxStaticUpstreamBackends, MaxUpstreams, MaxRoutes, MaxRouteStatements,
 	// MaxBlockStatements, and MaxRouteGuards match Rut's default compiler/HIR
 	// limits for static .rut source emission.
 	MaxStaticUpstreamBackends = 8
 	MaxUpstreams              = 32
+	MaxRoutes                 = 128
 	MaxRouteStatements        = 20
 	MaxBlockStatements        = 8
 	MaxRouteGuards            = 8
@@ -1576,6 +1577,18 @@ func emitRutSource(
 			groupOrder = append(groupOrder, k)
 			groups[k] = nil
 		}
+	}
+
+	emittedRoutes := len(groupOrder)
+	if !hasGlobalRootCatchAll {
+		emittedRoutes++
+	}
+	if emittedRoutes > MaxRoutes {
+		return "", fmt.Errorf(
+			"generated config has %d route handlers, exceeding Rut limit of %d",
+			emittedRoutes,
+			MaxRoutes,
+		)
 	}
 
 	var routesBuf strings.Builder
