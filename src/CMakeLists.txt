@@ -183,6 +183,7 @@ add_library(rut_runtime STATIC
     runtime/jit_dispatch.cc
     runtime/callbacks.cc
     runtime/hotload_controller.cc
+    runtime/hotload_uds.cc
     runtime/shard.cc
     ${RUT_IO_SOURCES}
     runtime/yield_heap.cc
