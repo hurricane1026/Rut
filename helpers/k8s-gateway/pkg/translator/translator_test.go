@@ -3046,34 +3046,148 @@ func TestDescendantPathFallbackFromLessSpecificHostScopes(t *testing.T) {
 		return res.RutSource[start : start+end+2]
 	}
 
-	// Materialized @host("api.example.com") route "/api" must check global Exact /api before host / and global /.
+	// Materialized @host("api.example.com") route "/api" must evaluate hostname-specific
+	// host / before falling back to global Exact /api and global /.
 	apiBlock := extractBlock(`@host("api.example.com") route "/api" {`)
-	exactIdx := strings.Index(apiBlock, globalExactFwd)
 	hostIdx := strings.Index(apiBlock, hostRootFwd)
+	exactIdx := strings.Index(apiBlock, globalExactFwd)
 	rootIdx := strings.Index(apiBlock, globalRootFwd)
-	if exactIdx < 0 || hostIdx < 0 || rootIdx < 0 || !(exactIdx < hostIdx && hostIdx < rootIdx) {
-		t.Fatalf("expected global Exact /api -> host / -> global / order:\n%s", apiBlock)
+	if hostIdx < 0 || exactIdx < 0 || rootIdx < 0 || !(hostIdx < exactIdx && exactIdx < rootIdx) {
+		t.Fatalf("expected host / -> global Exact /api -> global / order:\n%s", apiBlock)
 	}
 	if !strings.Contains(apiBlock, `if req.pathOnly == "/api" {`) || strings.Contains(apiBlock, "return 404") {
 		t.Fatalf("materialized /api block missing pathOnly guard or returned 404:\n%s", apiBlock)
 	}
 
-	// Materialized @host("api.example.com") route "/v1" must preserve unconditional wildcard /v1 (stopping after break).
+	// Materialized @host("api.example.com") route "/v1" must evaluate guarded host /
+	// before falling back to unconditional wildcard /v1.
 	v1Block := extractBlock(`@host("api.example.com") route "/v1" {`)
-	if !strings.Contains(v1Block, wildV1Fwd) || strings.Contains(v1Block, hostRootFwd) || strings.Contains(v1Block, "return 404") {
-		t.Fatalf("expected unconditional wildcard /v1 forward:\n%s", v1Block)
+	v1HostIdx := strings.Index(v1Block, hostRootFwd)
+	v1WildIdx := strings.Index(v1Block, wildV1Fwd)
+	if v1HostIdx < 0 || v1WildIdx < 0 || !(v1HostIdx < v1WildIdx) || strings.Contains(v1Block, "return 404") {
+		t.Fatalf("expected guarded host / -> wildcard /v1 order:\n%s", v1Block)
 	}
 
-	// Direct @host("api.example.com") GET Exact /m must collapse with global methodless Exact /m so POST /m hits global /m.
+	// Direct @host("api.example.com") GET Exact /m must collapse with global methodless Exact /m,
+	// preferring more-specific host matches (host GET Exact /m -> host /) before global Exact /m.
 	if strings.Contains(res.RutSource, `@host("api.example.com") route GET "/m"`) {
 		t.Fatalf("expected /m to collapse into methodless handler:\n%s", res.RutSource)
 	}
 	mBlock := extractBlock(`@host("api.example.com") route "/m" {`)
 	mGetIdx := strings.Index(mBlock, hostGetMFwd)
-	mGlobalIdx := strings.Index(mBlock, globalMFwd)
 	mRootIdx := strings.Index(mBlock, hostRootFwd)
-	if mGetIdx < 0 || mGlobalIdx < 0 || mRootIdx < 0 || !(mGetIdx < mGlobalIdx && mGlobalIdx < mRootIdx) {
-		t.Fatalf("expected host GET Exact /m -> global Exact /m -> host / order:\n%s", mBlock)
+	mGlobalIdx := strings.Index(mBlock, globalMFwd)
+	if mGetIdx < 0 || mRootIdx < 0 || mGlobalIdx < 0 || !(mGetIdx < mRootIdx && mRootIdx < mGlobalIdx) {
+		t.Fatalf("expected host GET Exact /m -> host / -> global Exact /m order:\n%s", mBlock)
+	}
+}
+
+func TestUnconditionalHostRouteBeatsGlobalExactDescendant(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "host-svc", 8080, "10.17.0.1"),
+			makeEndpointSlice("default", "global-exact-svc", 8080, "10.17.0.2"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "host-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "host-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-exact", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-exact-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	hostFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "host-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	globalExactFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-exact-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+
+	start := strings.Index(res.RutSource, `@host("api.example.com") route "/api" {`)
+	if start < 0 {
+		t.Fatalf("missing @host(\"api.example.com\") route \"/api\":\n%s", res.RutSource)
+	}
+	end := strings.Index(res.RutSource[start:], "\n}\n")
+	block := res.RutSource[start : start+end+2]
+	if !strings.Contains(block, hostFwd) || strings.Contains(block, globalExactFwd) {
+		t.Fatalf("unconditional host route must beat hostless Exact /api:\n%s", block)
+	}
+}
+
+func TestGeneratedStatementLimits(t *testing.T) {
+	makeHeaders := func(n int) []model.HTTPHeader {
+		out := make([]model.HTTPHeader, n)
+		for i := 0; i < n; i++ {
+			out[i] = model.HTTPHeader{Name: "X-H-" + itoaUint32(uint32(i)), Value: "v"}
+		}
+		return out
+	}
+	makeSnap := func(pathType, pathValue string, setCount int, redirect bool) *model.ClusterSnapshot {
+		filters := []model.HTTPRouteFilter{{
+			Type:                  "RequestHeaderModifier",
+			RequestHeaderModifier: &model.HTTPHeaderFilter{Set: makeHeaders(setCount)},
+		}}
+		var backends []model.HTTPBackendRef
+		if redirect {
+			filters = append(filters, model.HTTPRouteFilter{
+				Type:            "RequestRedirect",
+				RequestRedirect: &model.HTTPRequestRedirect{Scheme: "https"},
+			})
+		} else {
+			backends = []model.HTTPBackendRef{{Name: "svc", Port: 8080}}
+		}
+		return &model.ClusterSnapshot{
+			EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.18.0.1")},
+			HTTPRoutes: []model.HTTPRoute{{
+				Metadata: model.ObjectMeta{Name: "hdr-route", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: pathType, Value: pathValue}}},
+						Filters:     filters,
+						BackendRefs: backends,
+					}},
+				},
+			}},
+		}
+	}
+
+	// Conditional Exact /api block: 7 req.set + return forward = 8 (allowed).
+	if _, err := Translate(makeSnap("Exact", "/api", 7, false)); err != nil {
+		t.Fatalf("expected 7 req.set + forward (8 stmts) in conditional block to succeed, got: %v", err)
+	}
+	// Conditional Exact /api block: 8 req.set + return forward = 9 > 8 (rejected).
+	if _, err := Translate(makeSnap("Exact", "/api", 8, false)); err == nil || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "8") {
+		t.Fatalf("expected 8 req.set + forward (9 stmts) in conditional block to fail with limit error, got: %v", err)
+	}
+
+	// Conditional Exact /api block with redirect (2 guards + 3 resp stmts = 5): 3 + 5 = 8 allowed, 4 + 5 = 9 rejected.
+	if _, err := Translate(makeSnap("Exact", "/api", 3, true)); err != nil {
+		t.Fatalf("expected 3 req.set + redirect (8 stmts) in conditional block to succeed, got: %v", err)
+	}
+	if _, err := Translate(makeSnap("Exact", "/api", 4, true)); err == nil || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "8") {
+		t.Fatalf("expected 4 req.set + redirect (9 stmts) in conditional block to fail with limit error, got: %v", err)
+	}
+
+	// Unconditional PathPrefix / route body uses MaxRouteStatements (20): 8+1=9 allowed, 20+1=21 rejected.
+	if _, err := Translate(makeSnap("PathPrefix", "/", 8, false)); err != nil {
+		t.Fatalf("expected unconditional 8 req.set + forward (9 route stmts) to succeed, got: %v", err)
+	}
+	if _, err := Translate(makeSnap("PathPrefix", "/", 20, false)); err == nil || !strings.Contains(err.Error(), "21") || !strings.Contains(err.Error(), "20") {
+		t.Fatalf("expected unconditional 20 req.set + forward (21 route stmts) to fail with limit error, got: %v", err)
 	}
 }
 
