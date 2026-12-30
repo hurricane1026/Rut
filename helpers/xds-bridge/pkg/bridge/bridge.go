@@ -816,11 +816,14 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 					continue
 				}
 				if ep.Port == 0 {
-					continue
+					return nil, nil, 0, 0, fmt.Errorf("endpoint %q: %w (port must be > 0)", ep.Address, ErrInvalidEndpoint)
 				}
 				addr, err := netip.ParseAddr(strings.TrimSpace(ep.Address))
-				if err != nil || addr.Zone() != "" {
-					continue
+				if err != nil {
+					return nil, nil, 0, 0, fmt.Errorf("endpoint %q: %w (%v)", ep.Address, ErrInvalidEndpoint, err)
+				}
+				if addr.Zone() != "" {
+					return nil, nil, 0, 0, fmt.Errorf("endpoint %q: %w (scoped IPv6 zone not supported)", ep.Address, ErrInvalidEndpoint)
 				}
 				total++
 				if addr.Is4() {

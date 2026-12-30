@@ -1045,6 +1045,54 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 			wantSub: "contains 1 active IPv6 endpoints",
 		},
 		{
+			name: "unparseable_active_endpoint_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{
+							{Address: "10.0.0.1", Port: 9000, HealthStatus: "HEALTHY"},
+							{Address: "backend.internal", Port: 9000, HealthStatus: "HEALTHY"},
+						},
+					}},
+				}},
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes:  []xds.Route{{Match: xds.RouteMatch{Prefix: "/"}, Route: &xds.RouteAction{Cluster: "svc_a"}}},
+					}},
+				}},
+			},
+			wantSub: `endpoint "backend.internal": endpoint snapshot: invalid endpoint record`,
+		},
+		{
+			name: "zero_port_active_endpoint_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{
+							{Address: "10.0.0.1", Port: 9000, HealthStatus: "HEALTHY"},
+							{Address: "10.0.0.2", Port: 0, HealthStatus: "HEALTHY"},
+						},
+					}},
+				}},
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes:  []xds.Route{{Match: xds.RouteMatch{Prefix: "/"}, Route: &xds.RouteAction{Cluster: "svc_a"}}},
+					}},
+				}},
+			},
+			wantSub: "port must be > 0",
+		},
+		{
 			name: "newline_in_cluster_name_rejected",
 			snap: &xds.Snapshot{
 				Clusters: []xds.Cluster{{Name: "svc\nlisten :9999"}},

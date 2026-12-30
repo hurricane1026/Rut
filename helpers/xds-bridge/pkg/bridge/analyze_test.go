@@ -350,3 +350,39 @@ func TestAnalyzeSnapshotRejectsExceedingMaxRoutesCapacity(t *testing.T) {
 		t.Fatalf("expected unsupported translation/translation_capacity_or_constraint, got %+v", report.Unsupported)
 	}
 }
+
+func TestAnalyzeSnapshotRejectsUnparseableActiveEndpoint(t *testing.T) {
+	snap := &xds.Snapshot{
+		VersionInfo: "v1",
+		Listeners:   []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:    []xds.Cluster{{Name: "svc", Type: "EDS"}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "svc",
+			Endpoints: []xds.LocalityLbEndpoints{{
+				LbEndpoints: []xds.LbEndpoint{
+					{Address: "10.0.0.1", Port: 9000, HealthStatus: "HEALTHY"},
+					{Address: "backend.internal", Port: 9000, HealthStatus: "HEALTHY"},
+				},
+			}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "main",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "default",
+				Domains: []string{"*"},
+				Routes: []xds.Route{{
+					Match: xds.RouteMatch{Prefix: "/"},
+					Route: &xds.RouteAction{Cluster: "svc"},
+				}},
+			}},
+		}},
+	}
+
+	report := AnalyzeSnapshot(snap)
+	if report.ReadyForDirectMigration {
+		t.Fatalf("expected ReadyForDirectMigration=false for unparseable active endpoint")
+	}
+	if !hasFinding(report.Unsupported, "endpoint", "invalid_endpoint_address:backend.internal") {
+		t.Fatalf("expected unsupported endpoint/invalid_endpoint_address:backend.internal, got %+v", report.Unsupported)
+	}
+}

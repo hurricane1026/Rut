@@ -614,7 +614,8 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				})
 			}
 			for _, ep := range loc.LbEndpoints {
-				if _, _, err := endpointFlagsFromHealthStatus(ep.HealthStatus); err != nil {
+				_, include, err := endpointFlagsFromHealthStatus(ep.HealthStatus)
+				if err != nil {
 					add(CompatibilityFinding{
 						Category:    "endpoint",
 						Resource:    fmt.Sprintf("endpoint/%s", cla.ClusterName),
@@ -622,6 +623,29 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 						Level:       SupportLevelUnsupported,
 						Note:        err.Error(),
 						Remediation: "Use standard Envoy health_status values (HEALTHY, UNKNOWN, DRAINING, UNHEALTHY, TIMEOUT)",
+					})
+					continue
+				}
+				if !include {
+					continue
+				}
+				if ep.Port == 0 {
+					add(CompatibilityFinding{
+						Category:    "endpoint",
+						Resource:    fmt.Sprintf("endpoint/%s", cla.ClusterName),
+						Feature:     fmt.Sprintf("invalid_endpoint_port:%s", ep.Address),
+						Level:       SupportLevelUnsupported,
+						Note:        "Active endpoint port must be > 0",
+						Remediation: "Configure a valid TCP port in range 1..65535 for every active endpoint",
+					})
+				} else if _, err := parseEndpointRecord(ep.Address, ep.Port, 1, 0, 0); err != nil {
+					add(CompatibilityFinding{
+						Category:    "endpoint",
+						Resource:    fmt.Sprintf("endpoint/%s", cla.ClusterName),
+						Feature:     fmt.Sprintf("invalid_endpoint_address:%s", ep.Address),
+						Level:       SupportLevelUnsupported,
+						Note:        err.Error(),
+						Remediation: "Resolve hostnames to literal IPv4/IPv6 addresses in EDS before migration",
 					})
 				}
 			}
