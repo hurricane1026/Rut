@@ -1899,7 +1899,7 @@ func TestRequestRedirectReplaceFullPathPreservesQueryString(t *testing.T) {
 	}
 	for _, want := range []string{
 		`func appendQuery(_ path: str, _ query: str) -> str {`,
-		`resp.set("Location", appendQuery("/new", req.queryString.or("")))`,
+		`resp.set("Location", "http://" + redirectHost + ":8080" + appendQuery("/new", req.queryString.or("")))`,
 		`resp.set("Location", "https://" + redirectHost + appendQuery("/new", req.queryString.or("")))`,
 		`resp.set("Location", "https://" + redirectHost + ":8443" + appendQuery("/new", req.queryString.or("")))`,
 		`resp.set("Location", appendQuery("https://edge.example.com:8443/new", req.queryString.or("")))`,
@@ -2474,7 +2474,14 @@ func TestServiceExistsWithoutEndpointSlices(t *testing.T) {
 			},
 		},
 		EndpointSlices: []model.EndpointSlice{
-			makeEndpointSlice("prod", "healthy", 8080, "10.10.0.1"),
+			{
+				APIVersion:  "discovery.k8s.io/v1",
+				Kind:        "EndpointSlice",
+				Metadata:    model.ObjectMeta{Name: "healthy-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "healthy"}},
+				AddressType: "IPv4",
+				Ports:       []model.EndpointPort{{Name: "http", Port: 8080}},
+				Endpoints:   []model.Endpoint{{Addresses: []string{"10.10.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+			},
 		},
 		HTTPRoutes: []model.HTTPRoute{
 			{
@@ -2935,5 +2942,312 @@ func TestHTTPBackendSelectsTCPPortAndRejectsNonTCP(t *testing.T) {
 	if len(ingRes.OrderedBackends) != 1 || ingRes.OrderedBackends[0].Key.Port != 80 ||
 		len(ingRes.OrderedBackends[0].IPv4Endpoints) != 1 || ingRes.OrderedBackends[0].IPv4Endpoints[0] != "10.14.0.4:8080" {
 		t.Fatalf("expected Ingress named port to resolve TCP 80 -> 8080, got %+v", ingRes.OrderedBackends)
+	}
+}
+
+func TestDescendantPathFallbackFromLessSpecificHostScopes(t *testing.T) {
+	snap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "host-root-svc", 8080, "10.15.0.1"),
+			makeEndpointSlice("default", "global-exact-svc", 8080, "10.15.0.2"),
+			makeEndpointSlice("default", "wild-v1-svc", 8080, "10.15.0.3"),
+			makeEndpointSlice("default", "global-root-svc", 8080, "10.15.0.4"),
+			makeEndpointSlice("default", "host-get-m-svc", 8080, "10.15.0.5"),
+			makeEndpointSlice("default", "global-m-svc", 8080, "10.15.0.6"),
+		},
+		HTTPRoutes: []model.HTTPRoute{
+			{
+				Metadata: model.ObjectMeta{Name: "host-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Flag", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "host-root-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-exact", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-exact-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "wild-v1", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"*.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/v1"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "wild-v1-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-root", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-root-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "host-get-m", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Hostnames: []string{"api.example.com"},
+					Rules: []model.HTTPRouteRule{{
+						Matches: []model.HTTPRouteMatch{{
+							Path:   &model.HTTPPathMatch{Type: "Exact", Value: "/m"},
+							Method: "GET",
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "host-get-m-svc", Port: 8080}},
+					}},
+				},
+			},
+			{
+				Metadata: model.ObjectMeta{Name: "global-m", Namespace: "default"},
+				Spec: model.HTTPRouteSpec{
+					Rules: []model.HTTPRouteRule{{
+						Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/m"}}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "global-m-svc", Port: 8080}},
+					}},
+				},
+			},
+		},
+	}
+
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+
+	hostRootFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "host-root-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	globalExactFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-exact-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	wildV1Fwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "wild-v1-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	globalRootFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-root-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	hostGetMFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "host-get-m-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+	globalMFwd := "return forward(svc_" + itoaUint32(res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "global-m-svc", Port: 8080}]) + ", load_balance: .roundRobin)"
+
+	extractBlock := func(marker string) string {
+		start := strings.Index(res.RutSource, marker)
+		if start < 0 {
+			t.Fatalf("missing route block %s:\n%s", marker, res.RutSource)
+		}
+		end := strings.Index(res.RutSource[start:], "\n}\n")
+		if end < 0 {
+			t.Fatalf("unterminated route block %s:\n%s", marker, res.RutSource[start:])
+		}
+		return res.RutSource[start : start+end+2]
+	}
+
+	// Materialized @host("api.example.com") route "/api" must check global Exact /api before host / and global /.
+	apiBlock := extractBlock(`@host("api.example.com") route "/api" {`)
+	exactIdx := strings.Index(apiBlock, globalExactFwd)
+	hostIdx := strings.Index(apiBlock, hostRootFwd)
+	rootIdx := strings.Index(apiBlock, globalRootFwd)
+	if exactIdx < 0 || hostIdx < 0 || rootIdx < 0 || !(exactIdx < hostIdx && hostIdx < rootIdx) {
+		t.Fatalf("expected global Exact /api -> host / -> global / order:\n%s", apiBlock)
+	}
+	if !strings.Contains(apiBlock, `if req.pathOnly == "/api" {`) || strings.Contains(apiBlock, "return 404") {
+		t.Fatalf("materialized /api block missing pathOnly guard or returned 404:\n%s", apiBlock)
+	}
+
+	// Materialized @host("api.example.com") route "/v1" must preserve unconditional wildcard /v1 (stopping after break).
+	v1Block := extractBlock(`@host("api.example.com") route "/v1" {`)
+	if !strings.Contains(v1Block, wildV1Fwd) || strings.Contains(v1Block, hostRootFwd) || strings.Contains(v1Block, "return 404") {
+		t.Fatalf("expected unconditional wildcard /v1 forward:\n%s", v1Block)
+	}
+
+	// Direct @host("api.example.com") GET Exact /m must collapse with global methodless Exact /m so POST /m hits global /m.
+	if strings.Contains(res.RutSource, `@host("api.example.com") route GET "/m"`) {
+		t.Fatalf("expected /m to collapse into methodless handler:\n%s", res.RutSource)
+	}
+	mBlock := extractBlock(`@host("api.example.com") route "/m" {`)
+	mGetIdx := strings.Index(mBlock, hostGetMFwd)
+	mGlobalIdx := strings.Index(mBlock, globalMFwd)
+	mRootIdx := strings.Index(mBlock, hostRootFwd)
+	if mGetIdx < 0 || mGlobalIdx < 0 || mRootIdx < 0 || !(mGetIdx < mGlobalIdx && mGlobalIdx < mRootIdx) {
+		t.Fatalf("expected host GET Exact /m -> global Exact /m -> host / order:\n%s", mBlock)
+	}
+}
+
+func TestNamedServicePortDoesNotFallbackToUnrelatedNumericPort(t *testing.T) {
+	svc := &model.Service{
+		Metadata: model.ObjectMeta{Name: "web", Namespace: "prod"},
+		Spec: model.ServiceSpec{
+			Ports: []model.ServicePort{
+				{Name: "frontend", Port: 80, TargetPort: model.IntOrString{StrVal: "http"}},
+				{Name: "metrics", Port: 81, TargetPort: model.IntOrString{StrVal: "metrics"}},
+				{Name: "alt", Port: 82, TargetPort: model.IntOrString{IntVal: 8080}},
+				{Port: 83},
+			},
+		},
+	}
+	metricsSlice := model.EndpointSlice{
+		Metadata:    model.ObjectMeta{Name: "web-slice", Namespace: "prod", Labels: map[string]string{ServiceNameLabel: "web"}},
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Name: "metrics", Port: 80}},
+		Endpoints:   []model.Endpoint{{Addresses: []string{"10.16.0.1"}, Conditions: model.EndpointConditions{Ready: boolPtr(true)}}},
+	}
+
+	if port, ok := model.ResolveEndpointSlicePort(metricsSlice, svc, 80); ok || port != 0 {
+		t.Fatalf("named ServicePort frontend:80 must not match unrelated metrics:80, got (%d, %v)", port, ok)
+	}
+
+	metrics8080Slice := model.EndpointSlice{
+		Metadata:    metricsSlice.Metadata,
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Name: "metrics", Port: 8080}},
+		Endpoints:   metricsSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(metrics8080Slice, svc, 82); ok || port != 0 {
+		t.Fatalf("named ServicePort alt:82 must not match unrelated metrics:8080, got (%d, %v)", port, ok)
+	}
+
+	metrics83Slice := model.EndpointSlice{
+		Metadata:    metricsSlice.Metadata,
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Name: "metrics", Port: 83}},
+		Endpoints:   metricsSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(metrics83Slice, svc, 83); ok || port != 0 {
+		t.Fatalf("unnamed ServicePort 83 must not match named metrics:83, got (%d, %v)", port, ok)
+	}
+
+	unnamedSlice := model.EndpointSlice{
+		Metadata:    metricsSlice.Metadata,
+		AddressType: "IPv4",
+		Ports:       []model.EndpointPort{{Port: 83}},
+		Endpoints:   metricsSlice.Endpoints,
+	}
+	if port, ok := model.ResolveEndpointSlicePort(unnamedSlice, svc, 83); !ok || port != 83 {
+		t.Fatalf("unnamed ServicePort 83 should match unnamed EndpointPort 83, got (%d, %v)", port, ok)
+	}
+
+	// End-to-end translation must emit 503 (no ready frontend endpoints) instead of routing to metrics:80.
+	snap := &model.ClusterSnapshot{
+		Services:       []model.Service{*svc},
+		EndpointSlices: []model.EndpointSlice{metricsSlice},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "frontend", Namespace: "prod"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{
+					Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/"}}},
+					BackendRefs: []model.HTTPBackendRef{{Name: "web", Port: 80}},
+				}},
+			},
+		}},
+	}
+	res, err := Translate(snap)
+	if err != nil {
+		t.Fatalf("Translate failed: %v", err)
+	}
+	if res.HasRefErrors() {
+		t.Fatalf("expected Service frontend:80 to pass ref check, got %+v", res.HTTPRouteStatuses)
+	}
+	if strings.Contains(res.RutSource, "10.16.0.1:80") || !strings.Contains(res.RutSource, "return 503") {
+		t.Fatalf("expected 503 instead of misrouting frontend:80 to metrics 10.16.0.1:80:\n%s", res.RutSource)
+	}
+}
+
+func TestPathOnlyRedirectAnchoredToOriginalAuthority(t *testing.T) {
+	snap8080 := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{{
+			Metadata: model.ObjectMeta{Name: "gw", Namespace: "default"},
+			Spec: model.GatewaySpec{
+				Listeners: []model.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+			},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "path-redirects", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				ParentRefs: []model.ParentReference{{Name: "gw"}},
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/old"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/"},
+							},
+						}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/static"}}},
+						Filters: []model.HTTPRouteFilter{{
+							Type: "RequestRedirect",
+							RequestRedirect: &model.HTTPRequestRedirect{
+								Path: &model.HTTPPathModifier{Type: "ReplaceFullPath", ReplaceFullPath: "//attacker.example/path"},
+							},
+						}},
+					},
+				},
+			},
+		}},
+	}
+
+	res8080, err := Translate(snap8080)
+	if err != nil {
+		t.Fatalf("Translate(snap8080) failed: %v", err)
+	}
+	for _, want := range []string{
+		`guard let rawRedirectHost = req.host else { return 400 }`,
+		`guard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }`,
+		`resp.set("Location", "http://" + redirectHost + ":8080" + replacePathPrefix(req.path, req.pathOnly, "/old", "/old/", "/"))`,
+		`resp.set("Location", "http://" + redirectHost + ":8080" + appendQuery("//attacker.example/path", req.queryString.or("")))`,
+	} {
+		if !strings.Contains(res8080.RutSource, want) {
+			t.Errorf("generated .rut missing %q:\n%s", want, res8080.RutSource)
+		}
+	}
+
+	// Verify /old//attacker.example/path remains pinned to the original authority.
+	replaced := applyPrefixPlanModel("/old", "/", "/old//attacker.example/path")
+	host, ok := evalRedirectAuthorityHostModel("app.example.com:8080")
+	if !ok {
+		t.Fatal("expected valid authority host")
+	}
+	loc := "http://" + host + ":8080" + replaced
+	if loc != "http://app.example.com:8080//attacker.example/path" {
+		t.Fatalf("unexpected Location: %q", loc)
+	}
+
+	// On standard listener port 80, omit :80 while still anchoring to http:// + redirectHost.
+	snap80 := &model.ClusterSnapshot{
+		Gateways: []model.Gateway{{
+			Metadata: model.ObjectMeta{Name: "gw", Namespace: "default"},
+			Spec: model.GatewaySpec{
+				Listeners: []model.Listener{{Name: "http", Port: 80, Protocol: "HTTP"}},
+			},
+		}},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "path-redirect", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				ParentRefs: []model.ParentReference{{Name: "gw"}},
+				Rules: []model.HTTPRouteRule{{
+					Matches: []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/old"}}},
+					Filters: []model.HTTPRouteFilter{{
+						Type: "RequestRedirect",
+						RequestRedirect: &model.HTTPRequestRedirect{
+							Path: &model.HTTPPathModifier{Type: "ReplacePrefixMatch", ReplacePrefixMatch: "/"},
+						},
+					}},
+				}},
+			},
+		}},
+	}
+	res80, err := Translate(snap80)
+	if err != nil {
+		t.Fatalf("Translate(snap80) failed: %v", err)
+	}
+	want80 := `resp.set("Location", "http://" + redirectHost + replacePathPrefix(req.path, req.pathOnly, "/old", "/old/", "/"))`
+	if !strings.Contains(res80.RutSource, want80) {
+		t.Fatalf("expected %q on listener port 80:\n%s", want80, res80.RutSource)
 	}
 }

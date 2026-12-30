@@ -363,33 +363,37 @@ func ResolveEndpointSlicePort(es EndpointSlice, svc *Service, servicePort uint16
 			}
 			return 0, false
 		}
-		// Match by ServicePort name first (Kubernetes EndpointSlice port names mirror ServicePort names).
-		if matchedSP.Name != "" {
-			for _, p := range es.Ports {
-				if p.Name == matchedSP.Name && IsTCPProtocol(p.Protocol) && p.Port > 0 {
-					return p.Port, true
+		// When the Service port is named (or targets a named port), require a
+		// matching EndpointSlice port name instead of falling back to a numeric
+		// port that may belong to an unrelated port.
+		if matchedSP.Name != "" || matchedSP.TargetPort.StrVal != "" {
+			if matchedSP.Name != "" {
+				for _, p := range es.Ports {
+					if p.Name == matchedSP.Name && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+						return p.Port, true
+					}
 				}
 			}
-		}
-		// Match by named TargetPort if specified.
-		if matchedSP.TargetPort.StrVal != "" {
-			for _, p := range es.Ports {
-				if p.Name == matchedSP.TargetPort.StrVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
-					return p.Port, true
+			if matchedSP.TargetPort.StrVal != "" {
+				for _, p := range es.Ports {
+					if p.Name == matchedSP.TargetPort.StrVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+						return p.Port, true
+					}
 				}
 			}
+			return 0, false
 		}
-		// Match by numeric TargetPort if specified.
+		// Unnamed Service port: match only unnamed EndpointPorts by numeric
+		// TargetPort, then numeric ServicePort.
 		if matchedSP.TargetPort.IntVal > 0 {
 			for _, p := range es.Ports {
-				if p.Port == matchedSP.TargetPort.IntVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+				if p.Name == "" && p.Port == matchedSP.TargetPort.IntVal && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 					return p.Port, true
 				}
 			}
 		}
-		// Fallback to matching numeric ServicePort directly.
 		for _, p := range es.Ports {
-			if p.Port == servicePort && IsTCPProtocol(p.Protocol) && p.Port > 0 {
+			if p.Name == "" && p.Port == servicePort && IsTCPProtocol(p.Protocol) && p.Port > 0 {
 				return p.Port, true
 			}
 		}

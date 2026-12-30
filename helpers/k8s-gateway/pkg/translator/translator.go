@@ -1440,14 +1440,79 @@ func emitRutSource(
 	}
 	nodeHasAny := make(map[routeNodeKey]bool)
 	nodeHasSpecific := make(map[routeNodeKey]bool)
+	hostPrefixPaths := make(map[string]map[string]struct{})
+	hostScopeSet := make(map[string]struct{})
 	for _, sr := range expanded {
-		nk := routeNodeKey{hostScope: sr.hostScope, triePath: routeTrieKey(sr.route.PathValue)}
+		triePath := routeTrieKey(sr.route.PathValue)
+		nk := routeNodeKey{hostScope: sr.hostScope, triePath: triePath}
 		if sr.route.Method == "" {
 			nodeHasAny[nk] = true
 		} else {
 			nodeHasSpecific[nk] = true
 		}
+		if sr.hostScope != "" {
+			hostScopeSet[sr.hostScope] = struct{}{}
+			if sr.route.PathType == "PathPrefix" {
+				if hostPrefixPaths[sr.hostScope] == nil {
+					hostPrefixPaths[sr.hostScope] = make(map[string]struct{})
+				}
+				hostPrefixPaths[sr.hostScope][triePath] = struct{}{}
+			}
+		}
 	}
+
+	// Materialize synthetic dispatch nodes for descendant candidates in less-
+	// specific host scopes (wildcard or global "") whenever a more-specific
+	// hostScope declares a strict PathPrefix ancestor. RouteConfig::match_canonical
+	// picks the higher-scoring hostScope trie before running handler guards and
+	// never retries fallback hostScopes afterward.
+	sortedHostScopes := make([]string, 0, len(hostScopeSet))
+	for hs := range hostScopeSet {
+		sortedHostScopes = append(sortedHostScopes, hs)
+	}
+	sort.Strings(sortedHostScopes)
+
+	type syntheticEntry struct {
+		hostScope string
+		method    string
+		triePath  string
+	}
+	var syntheticEntries []syntheticEntry
+	syntheticSeen := make(map[syntheticEntry]struct{})
+	for _, hs := range sortedHostScopes {
+		prefixes := hostPrefixPaths[hs]
+		if len(prefixes) == 0 {
+			continue
+		}
+		for _, cand := range expanded {
+			if cand.hostScope == hs || !hostScopeMatchesCandidate(cand, hs) {
+				continue
+			}
+			candTriePath := routeTrieKey(cand.route.PathValue)
+			intercepted := false
+			for p := range prefixes {
+				if isStrictSegmentPrefix(p, candTriePath) {
+					intercepted = true
+					break
+				}
+			}
+			if !intercepted {
+				continue
+			}
+			nk := routeNodeKey{hostScope: hs, triePath: candTriePath}
+			if cand.route.Method == "" {
+				nodeHasAny[nk] = true
+			} else {
+				nodeHasSpecific[nk] = true
+			}
+			se := syntheticEntry{hostScope: hs, method: cand.route.Method, triePath: candTriePath}
+			if _, dup := syntheticSeen[se]; !dup {
+				syntheticSeen[se] = struct{}{}
+				syntheticEntries = append(syntheticEntries, se)
+			}
+		}
+	}
+
 	collapseNode := make(map[routeNodeKey]bool)
 	for nk := range nodeHasAny {
 		if nodeHasSpecific[nk] {
@@ -1468,10 +1533,23 @@ func emitRutSource(
 		k := routeGroupKey{hostScope: nk.hostScope, method: method, path: nk.triePath}
 		if _, exists := groups[k]; !exists {
 			groupOrder = append(groupOrder, k)
+			groups[k] = nil
 		}
 		groups[k] = append(groups[k], sr)
 		if k.hostScope == "" && k.method == "" && k.path == "/" {
 			hasGlobalRootCatchAll = true
+		}
+	}
+	for _, se := range syntheticEntries {
+		nk := routeNodeKey{hostScope: se.hostScope, triePath: se.triePath}
+		method := se.method
+		if collapseNode[nk] {
+			method = ""
+		}
+		k := routeGroupKey{hostScope: nk.hostScope, method: method, path: nk.triePath}
+		if _, exists := groups[k]; !exists {
+			groupOrder = append(groupOrder, k)
+			groups[k] = nil
 		}
 	}
 
@@ -1751,37 +1829,36 @@ func emitRedirectAction(
 		}
 	}
 
-	var locExpr string
+	// Always emit an absolute Location anchored to the resolved or original
+	// authority so path values beginning with "//" (e.g. /old//attacker.example)
+	// cannot be interpreted by clients as network-path (protocol-relative) URLs.
 	rawScheme := strings.ToLower(strings.TrimSpace(rf.Scheme))
-	if rawScheme != "" || rf.Hostname != "" || rf.Port != 0 {
-		scheme := rawScheme
-		if scheme == "" {
-			scheme = "http"
-		}
-		port := resolveRedirectPort(rawScheme, scheme, rf.Port, listenPort)
-		portSuffix := ""
-		if port != 0 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
-			portSuffix = fmt.Sprintf(":%d", port)
-		}
-		if rf.Hostname != "" {
-			hostPart := rf.Hostname + portSuffix
-			if isStaticPath {
-				locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))
-			} else {
-				locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
-			}
+	scheme := rawScheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	port := resolveRedirectPort(rawScheme, scheme, rf.Port, listenPort)
+	portSuffix := ""
+	if port != 0 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
+		portSuffix = fmt.Sprintf(":%d", port)
+	}
+	var locExpr string
+	if rf.Hostname != "" {
+		hostPart := rf.Hostname + portSuffix
+		if isStaticPath {
+			locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))
 		} else {
-			state.needsRedirectAuthorityHelper = true
-			fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
-			fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
-			if portSuffix != "" {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(portSuffix), pathExpr)
-			} else {
-				locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
-			}
+			locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
 		}
 	} else {
-		locExpr = pathExpr
+		state.needsRedirectAuthorityHelper = true
+		fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
+		fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
+		if portSuffix != "" {
+			locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(portSuffix), pathExpr)
+		} else {
+			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
+		}
 	}
 
 	fmt.Fprintf(b, "%slet resp = response(%d)\n", indent, status)
