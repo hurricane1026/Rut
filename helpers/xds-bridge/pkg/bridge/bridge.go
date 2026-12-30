@@ -48,15 +48,22 @@ func (e *TranslationError) Error() string {
 	return "xds bridge: " + strings.Join(parts, "; ")
 }
 
+// WeightedEndpoint pairs a ready IPv4 host:port with its Envoy load-balancing weight.
+type WeightedEndpoint struct {
+	Address string `json:"address"`
+	Weight  uint16 `json:"weight"`
+}
+
 // ClusterBinding binds an Envoy Cluster to a deterministic 0-based Rut upstream_id
 // matching src/compiler/analyze.cc upstream declaration order.
 type ClusterBinding struct {
-	Name           string   `json:"name"`
-	UpstreamID     uint32   `json:"upstreamId"`
-	UpstreamName   string   `json:"upstreamName"`
-	LbPolicy       string   `json:"lbPolicy"`
-	IPv4Endpoints  []string `json:"ipv4Endpoints,omitempty"`
-	TotalEndpoints int      `json:"totalEndpoints"`
+	Name           string             `json:"name"`
+	UpstreamID     uint32             `json:"upstreamId"`
+	UpstreamName   string             `json:"upstreamName"`
+	LbPolicy       string             `json:"lbPolicy"`
+	IPv4Endpoints  []string           `json:"ipv4Endpoints,omitempty"`
+	WeightedIPv4   []WeightedEndpoint `json:"weightedIpv4,omitempty"`
+	TotalEndpoints int                `json:"totalEndpoints"`
 }
 
 // TranslationResult is the deterministic output of TranslateSnapshot.
@@ -226,7 +233,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
 	for _, name := range clusterNames {
 		c := clusterByName[name]
-		v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
+		weightedV4, v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
 		if len(v4) == 0 {
 			continue
 		}
@@ -246,6 +253,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			UpstreamName:   fmt.Sprintf("cluster_%d", uid),
 			LbPolicy:       lbPolicy,
 			IPv4Endpoints:  v4,
+			WeightedIPv4:   weightedV4,
 			TotalEndpoints: total,
 		})
 	}
@@ -280,6 +288,8 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 
 	// 5. Validate and expand RDS VirtualHosts & Routes.
 	var routes []resolvedRoute
+	var declaredHostScopes []string
+	declaredHostScopeSeen := make(map[string]struct{})
 	origIdx := 0
 	claimedDomains := make(map[string]string)
 
@@ -322,6 +332,10 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 				if _, dup := seenDomain[norm]; !dup {
 					seenDomain[norm] = struct{}{}
 					hostScopes = append(hostScopes, norm)
+				}
+				if _, seen := declaredHostScopeSeen[norm]; !seen {
+					declaredHostScopeSeen[norm] = struct{}{}
+					declaredHostScopes = append(declaredHostScopes, norm)
 				}
 			}
 
@@ -560,7 +574,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 		return nil, &TranslationError{Diagnostics: errs}
 	}
 
-	rutSource, err := emitRutSource(listenAddr, listenPort, orderedClusters, routes)
+	rutSource, err := emitRutSource(listenAddr, listenPort, orderedClusters, declaredHostScopes, routes)
 	if err != nil {
 		return nil, &TranslationError{
 			Diagnostics: []Diagnostic{{
@@ -621,8 +635,8 @@ func mapLbPolicy(raw string) (string, string) {
 	}
 }
 
-func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]string, int) {
-	v4Set := make(map[string]struct{})
+func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]WeightedEndpoint, []string, int) {
+	v4Weights := make(map[string]uint16)
 	total := 0
 	for _, cla := range assignments {
 		for _, loc := range cla.Endpoints {
@@ -643,17 +657,28 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]strin
 				}
 				total++
 				if addr.Is4() {
-					v4Set[fmt.Sprintf("%s:%d", addr.String(), ep.Port)] = struct{}{}
+					key := fmt.Sprintf("%s:%d", addr.String(), ep.Port)
+					w := ep.Weight
+					if w == 0 {
+						w = 1
+					}
+					if _, exists := v4Weights[key]; !exists {
+						v4Weights[key] = w
+					}
 				}
 			}
 		}
 	}
-	v4 := make([]string, 0, len(v4Set))
-	for ep := range v4Set {
+	v4 := make([]string, 0, len(v4Weights))
+	for ep := range v4Weights {
 		v4 = append(v4, ep)
 	}
 	sort.Strings(v4)
-	return v4, total
+	weighted := make([]WeightedEndpoint, len(v4))
+	for i, ep := range v4 {
+		weighted[i] = WeightedEndpoint{Address: ep, Weight: v4Weights[ep]}
+	}
+	return weighted, v4, total
 }
 
 // normalizeEnvoyDomain normalizes an Envoy VirtualHost domain:
@@ -868,6 +893,7 @@ func emitRutSource(
 	listenAddr string,
 	listenPort uint16,
 	clusters []ClusterBinding,
+	declaredHostScopes []string,
 	routes []resolvedRoute,
 ) (string, error) {
 	var b strings.Builder
@@ -889,7 +915,13 @@ func emitRutSource(
 		if len(c.IPv4Endpoints) == 1 {
 			fmt.Fprintf(&b, "upstream %s at %s\n", c.UpstreamName, strconv.Quote(c.IPv4Endpoints[0]))
 		} else {
-			emitEps := c.IPv4Endpoints
+			emitEps := c.WeightedIPv4
+			if len(emitEps) == 0 {
+				emitEps = make([]WeightedEndpoint, len(c.IPv4Endpoints))
+				for i, ep := range c.IPv4Endpoints {
+					emitEps[i] = WeightedEndpoint{Address: ep, Weight: 1}
+				}
+			}
 			extra := 0
 			if len(emitEps) > MaxStaticUpstreamBackends {
 				extra = len(emitEps) - MaxStaticUpstreamBackends
@@ -898,6 +930,13 @@ func emitRutSource(
 			if extra > 0 {
 				fmt.Fprintf(&b, "// +%d additional endpoints managed via RUTE fast-path snapshot\n", extra)
 			}
+			useWeightedDict := false
+			for _, ep := range emitEps {
+				if ep.Weight != 1 {
+					useWeightedDict = true
+					break
+				}
+			}
 			b.WriteString("upstream ")
 			b.WriteString(c.UpstreamName)
 			b.WriteString(" {\n    backends: [")
@@ -905,7 +944,11 @@ func emitRutSource(
 				if i > 0 {
 					b.WriteString(", ")
 				}
-				b.WriteString(strconv.Quote(ep))
+				if useWeightedDict {
+					fmt.Fprintf(&b, "%s: %d", strconv.Quote(ep.Address), ep.Weight)
+				} else {
+					b.WriteString(strconv.Quote(ep.Address))
+				}
 			}
 			b.WriteString("]\n}\n")
 		}
@@ -921,9 +964,16 @@ func emitRutSource(
 
 	var groupOrder []routeGroupKey
 	groups := make(map[routeGroupKey][]resolvedRoute)
-	hostScopes := make([]string, 0)
-	hostScopeSeen := make(map[string]struct{})
+	hostScopes := make([]string, 0, len(declaredHostScopes))
+	hostScopeSeen := make(map[string]struct{}, len(declaredHostScopes))
 	hostHasRoot := make(map[string]bool)
+
+	for _, hs := range declaredHostScopes {
+		if _, seen := hostScopeSeen[hs]; !seen {
+			hostScopeSeen[hs] = struct{}{}
+			hostScopes = append(hostScopes, hs)
+		}
+	}
 
 	for _, r := range routes {
 		if _, seen := hostScopeSeen[r.hostScope]; !seen {
@@ -1092,11 +1142,11 @@ func buildRouteConditions(r resolvedRoute) []string {
 	for _, h := range r.headers {
 		qName := strconv.Quote(h.Name)
 		if h.ExactMatch != nil {
-			expr := fmt.Sprintf("req.header(%s) != nil && req.header(%s).or(\"\") == %s", qName, qName, strconv.Quote(*h.ExactMatch))
+			op := "=="
 			if h.InvertMatch {
-				expr = fmt.Sprintf("!(%s)", expr)
+				op = "!="
 			}
-			conds = append(conds, expr)
+			conds = append(conds, fmt.Sprintf("req.header(%s) != nil && req.header(%s).or(\"\") %s %s", qName, qName, op, strconv.Quote(*h.ExactMatch)))
 		} else if h.PresentMatch != nil {
 			wantPresent := *h.PresentMatch != h.InvertMatch
 			if wantPresent {
@@ -1396,12 +1446,18 @@ func emitRedirectAction(
 	}
 	staticPath := ""
 	isStaticPath := false
+	omitStaticQuery := rd.StripQuery
 
 	switch {
 	case rd.PathRedirect != "":
 		staticPath = rd.PathRedirect
 		isStaticPath = true
-		if rd.StripQuery {
+		// Per Envoy RedirectAction semantics, a query string in path_redirect
+		// overrides the incoming request query rather than appending it.
+		if strings.Contains(staticPath, "?") {
+			omitStaticQuery = true
+		}
+		if omitStaticQuery {
 			pathExpr = strconv.Quote(staticPath)
 		} else {
 			state.needsAppendQueryHelper = true
@@ -1438,7 +1494,7 @@ func emitRedirectAction(
 	if rd.HostRedirect != "" {
 		hostPart := rd.HostRedirect + portSuffix
 		if isStaticPath {
-			if rd.StripQuery {
+			if omitStaticQuery {
 				locExpr = strconv.Quote(scheme + "://" + hostPart + staticPath)
 			} else {
 				locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))

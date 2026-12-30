@@ -388,6 +388,97 @@ func TestTranslateSnapshotPreservesLiteralPrefixRewriteBoundaries(t *testing.T) 
 	}
 }
 
+func TestTranslateSnapshotInvertedHeaderEmptyVhostQueryRedirectAndWeightedBackends(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:  []xds.Cluster{{Name: "weighted_svc"}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "weighted_svc",
+			Endpoints: []xds.LocalityLbEndpoints{{
+				LbEndpoints: []xds.LbEndpoint{
+					{Address: "10.0.0.1", Port: 8080, Weight: 9, HealthStatus: "HEALTHY"},
+					{Address: "10.0.0.2", Port: 8080, Weight: 1, HealthStatus: "HEALTHY"},
+				},
+			}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{
+				{
+					// Empty virtual host must still emit @host("admin.example.com") route "/" { return 404 }
+					// rather than falling through to "*".
+					Name:    "empty_admin_vh",
+					Domains: []string{"admin.example.com"},
+				},
+				{
+					Name:    "main_vh",
+					Domains: []string{"*"},
+					Routes: []xds.Route{
+						{
+							Name: "inverted_exact_header",
+							Match: xds.RouteMatch{
+								Path: "/check",
+								Headers: []xds.HeaderMatcher{
+									{Name: "X-Mode", ExactMatch: strPtr("blocked"), InvertMatch: true},
+								},
+							},
+							Route: &xds.RouteAction{Cluster: "weighted_svc"},
+						},
+						{
+							Name: "redirect_with_explicit_query",
+							Match: xds.RouteMatch{
+								Path: "/go",
+							},
+							Redirect: &xds.RedirectAction{
+								SchemeRedirect: "https",
+								HostRedirect:   "target.example.com",
+								PathRedirect:   "/landing?src=envoy",
+								ResponseCode:   302,
+							},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	src := res.RutSource
+
+	// 1. Inverted exact header must keep presence check outside negation.
+	wantHeaderGuard := `req.header("X-Mode") != nil && req.header("X-Mode").or("") != "blocked"`
+	if !strings.Contains(src, wantHeaderGuard) {
+		t.Errorf("expected presence-preserving inverted header guard %q\n--- generated ---\n%s", wantHeaderGuard, src)
+	}
+	if strings.Contains(src, `!(req.header("X-Mode") != nil`) {
+		t.Errorf("inverted exact header must not negate presence check:\n%s", src)
+	}
+
+	// 2. Empty virtual host must emit its own 404 root catch-all.
+	wantEmptyVhost := `@host("admin.example.com") route "/" { return 404 }`
+	if !strings.Contains(src, wantEmptyVhost) {
+		t.Errorf("expected empty virtual host catch-all %q\n--- generated ---\n%s", wantEmptyVhost, src)
+	}
+
+	// 3. path_redirect containing '?' must override request query without appendQuery.
+	wantRedirectLoc := `resp.set("Location", "https://target.example.com/landing?src=envoy")`
+	if !strings.Contains(src, wantRedirectLoc) {
+		t.Errorf("expected static Location with query %q\n--- generated ---\n%s", wantRedirectLoc, src)
+	}
+	if strings.Contains(src, "appendQuery(") {
+		t.Errorf("expected no appendQuery when path_redirect already contains '?':\n%s", src)
+	}
+
+	// 4. Weighted backends must use Rut Swift dictionary literal syntax.
+	wantWeighted := `backends: ["10.0.0.1:8080": 9, "10.0.0.2:8080": 1]`
+	if !strings.Contains(src, wantWeighted) {
+		t.Errorf("expected weighted backends dictionary %q\n--- generated ---\n%s", wantWeighted, src)
+	}
+}
+
 func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 	baseCluster := []xds.Cluster{{Name: "svc_a", Type: "EDS"}}
 	baseEndpoints := []xds.ClusterLoadAssignment{{
