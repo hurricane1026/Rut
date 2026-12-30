@@ -807,6 +807,11 @@ target_link_libraries(tls_identity_fixture rut_runtime)
 
 add_executable(test_tls_identity_barrier test_tls_identity_barrier.cc)
 target_link_libraries(test_tls_identity_barrier PRIVATE rut_runtime)
+
+add_executable(test_sni_cert_table test_sni_cert_table.cc)
+target_link_libraries(test_sni_cert_table PRIVATE rut_runtime)
+add_test(NAME test_sni_cert_table COMMAND test_sni_cert_table)
+set_tests_properties(test_sni_cert_table PROPERTIES LABELS "unit;tls" TIMEOUT 30)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_tls_identity_barrier
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_identity_barrier.py

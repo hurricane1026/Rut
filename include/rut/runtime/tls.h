@@ -26,6 +26,50 @@ enum class AlpnProtocol : u8 {
     H2,
 };
 
+inline constexpr i64 kSniMaxExactEntries = 256;
+inline constexpr i64 kSniMaxWildcardEntries = 128;
+inline constexpr i64 kSniMaxHostnameLen = 253;
+
+void free_tls_ssl_ctx(SSL_CTX* context) noexcept;
+using SniSslCtx = UniquePtr<SSL_CTX, free_tls_ssl_ctx>;
+
+// Specification for one SNI certificate entry in a candidate SniCertTable.
+// Supports two mutually exclusive loading modes:
+//   1. Identity-file mode: `identity_path` non-null (`cert_path`/`key_path`
+//      null). Enforces strict single-file identity validation.
+//   2. Cert+key file mode: `cert_path` and `key_path` non-null
+//      (`identity_path` null). Loads PEM cert chain + private key and verifies
+//      the leaf certificate validity window and key match.
+struct SniCertEntrySpec {
+    const char* hostname = nullptr;
+    const char* identity_path = nullptr;
+    const char* cert_path = nullptr;
+    const char* key_path = nullptr;
+};
+
+struct SniCertEntry {
+    char name[kSniMaxHostnameLen + 1]{};
+    u16 name_len = 0;
+    SniSslCtx ssl_ctx;
+};
+
+// Immutable multi-certificate SNI snapshot owned by MappedUnique<SniCertTable>.
+struct SniCertTable {
+    u64 generation = 0;
+    u64 owner_context_id = 0;
+    SniSslCtx default_ctx;
+    SniCertEntry exact_entries[kSniMaxExactEntries]{};
+    i64 exact_count = 0;
+    SniCertEntry wildcard_entries[kSniMaxWildcardEntries]{};
+    i64 wildcard_count = 0;
+
+    SniCertTable() = default;
+    SniCertTable(const SniCertTable&) = delete;
+    [[nodiscard]] SniCertTable& operator=(const SniCertTable&) = delete;
+};
+
+using SniCertTableOwner = MappedUnique<SniCertTable>;
+
 struct TlsServerContext {
     // Owns the BIO methods used by SSL objects created from this context.
     // Keep the context alive until every SSL/TlsEngine using it is freed.
@@ -39,14 +83,20 @@ struct TlsServerContext {
     Method bridge_bio_method;
     Context retired_ctx;
     Context ssl_ctx;
+    SniCertTableOwner retired_sni_table;
+    SniCertTableOwner sni_table;
     std::atomic<SSL_CTX*> active_ctx{nullptr};
+    std::atomic<const SniCertTable*> active_sni_table{nullptr};
+    u64 context_id = 0;
     // Whether the ALPN select callback advertises "h2". When false the server
     // only ever selects "http/1.1", so an h2-capable client downgrades.
     bool offer_h2 = false;
     bool require_client_certificate = false;
     bool identity_file_mode = false;
 
-    // OpenSSL retains this object's address as the ALPN callback argument.
+    void reclaim_retired_sni_table() noexcept { retired_sni_table.reset(); }
+
+    // OpenSSL retains this object's address as the ALPN and SNI callback argument.
     TlsServerContext() = default;
     TlsServerContext(const TlsServerContext&) = delete;
     [[nodiscard]] TlsServerContext& operator=(const TlsServerContext&) = delete;
@@ -97,6 +147,43 @@ bool tls_handshake_finished(SSL* ssl);
     TlsServerContext& ctx, const char* path);
 [[nodiscard]] bool publish_tls_identity_context(TlsServerContext& ctx,
                                                 TlsServerContext::Context candidate);
+// Prepare an immutable candidate SniCertTable for atomic publication on `ctx`.
+// Fails closed if `ctx.require_client_certificate` is true (mTLS contexts do
+// not support SNI table switching), or if any entry or the default certificate
+// is invalid, duplicate, expired, has a mismatched key, or exceeds table
+// capacity; `ctx` is untouched.
+[[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table(
+    TlsServerContext& ctx,
+    u64 generation,
+    const char* default_identity_path,
+    const SniCertEntrySpec* entries,
+    i64 entry_count);
+[[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table_from_files(
+    TlsServerContext& ctx,
+    u64 generation,
+    const char* default_cert_path,
+    const char* default_key_path,
+    const SniCertEntrySpec* entries,
+    i64 entry_count);
+// Atomically publish a prepared SniCertTable on `ctx` with monotonic generation.
+// Fails closed (returns false) if `ctx.require_client_certificate` is true,
+// `ctx.context_id` is 0, `candidate` is null, `candidate->owner_context_id`
+// does not match `ctx.context_id`, `candidate->default_ctx` is null,
+// `ctx.retired_sni_table` has not yet been reclaimed, or `candidate->generation`
+// is not strictly greater than the active generation (or 0 if no table is
+// published yet).
+[[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate);
+void reclaim_retired_sni_cert_table(TlsServerContext& ctx) noexcept;
+
+// Pure SNI hostname matching helper (RFC 6125 / Kubernetes Gateway API).
+// `pattern` is either an exact DNS hostname ("api.example.com") or a
+// single-label wildcard ("*.example.com"). `sni` is the incoming TLS SNI
+// hostname (normalized to lowercase ASCII; a single trailing dot is stripped).
+[[nodiscard]] bool sni_match_hostname(const char* pattern, const char* sni);
+
+// Look up the matching SSL_CTX* in `table` for `sni` (exact > single-label
+// wildcard > default_ctx). Returns nullptr only when `table.default_ctx` is null.
+[[nodiscard]] SSL_CTX* sni_cert_table_lookup(const SniCertTable& table, const char* sni);
 [[nodiscard]] SSL* new_tls_server_ssl(TlsServerContext* ctx);
 [[nodiscard]] core::Expected<SSL*, Error> create_tls_server_ssl(TlsServerContext* ctx, int fd);
 void destroy_tls_session(SSL* ssl) noexcept;

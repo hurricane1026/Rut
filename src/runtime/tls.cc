@@ -456,6 +456,288 @@ int alpn_select_cb(
     return SSL_TLSEXT_ERR_NOACK;
 }
 
+[[nodiscard]] char ascii_lower(char c) noexcept {
+    range_int<'A', 'Z' + 1> upper;
+    if (upper.try_set(byte_value(c))) {
+        return (upper + range_constant<'a' - 'A'>()).to<char>();
+    }
+    return c;
+}
+
+[[nodiscard]] bool is_dns_label_char(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+}
+
+// Validate and lowercase a DNS hostname per RFC 1035 / RFC 1123:
+// - Total length 1..253 bytes (after optional single trailing dot strip when
+//   `allow_trailing_dot` is true).
+// - Each label is 1..63 bytes of [a-z0-9-], not starting or ending with '-'.
+// - Rejects empty labels, leading dot, double dot, wildcards, and non-ASCII.
+[[nodiscard]] bool normalize_dns_hostname(const char* raw,
+                                          bool allow_trailing_dot,
+                                          char out[kSniMaxHostnameLen + 1],
+                                          u16* out_len) noexcept {
+    if (!out_len) return false;
+    *out_len = 0;
+    out[0] = '\0';
+    if (!raw || raw[0] == '\0') return false;
+
+    constexpr auto kOne = range_constant<1>();
+    const i64 max_raw_len = allow_trailing_dot ? (kSniMaxHostnameLen + 1) : kSniMaxHostnameLen;
+    range_int<0, kSniMaxHostnameLen + 3> raw_len;
+    while (raw_len.value() <= max_raw_len && raw[raw_len.index()] != '\0') {
+        if (!raw_len.try_set((raw_len + kOne).value())) return false;
+    }
+    if (raw_len.value() == 0 || raw_len.value() > max_raw_len) return false;
+
+    range_int<0, kSniMaxHostnameLen + 2> trimmed_len;
+    if (!trimmed_len.try_set(raw_len.value())) return false;
+    if (allow_trailing_dot) {
+        range_int<0, kSniMaxHostnameLen + 1> last;
+        if (!last.try_set((trimmed_len - kOne).value())) return false;
+        if (raw[last.index()] == '.') {
+            if (!trimmed_len.try_set(last.value())) return false;
+        }
+    }
+    range_int<1, kSniMaxHostnameLen + 1> effective_len;
+    if (!effective_len.try_set(trimmed_len.value())) return false;
+
+    range_int<0, 64> label_len;
+    char prev_char = '\0';
+    range_int<0, kSniMaxHostnameLen> i;
+    while (i < effective_len.value()) {
+        const char c = ascii_lower(raw[i.index()]);
+        if (c == '.') {
+            if (label_len.value() == 0 || prev_char == '-') return false;
+            label_len = range_int<0, 64>{};
+        } else if (is_dns_label_char(c)) {
+            if (label_len.value() == 0 && c == '-') return false;
+            if (!label_len.try_set((label_len + kOne).value())) return false;
+        } else {
+            return false;
+        }
+        out[i.index()] = c;
+        prev_char = c;
+        if ((i + kOne).value() == effective_len.value()) break;
+        if (!i.try_set((i + kOne).value())) return false;
+    }
+    if (label_len.value() == 0 || prev_char == '-') return false;
+
+    out[effective_len.index()] = '\0';
+    *out_len = effective_len.to<u16>();
+    return true;
+}
+
+// Parse a configured SNI hostname pattern: either an exact DNS hostname
+// ("api.example.com") or a single-label wildcard ("*.example.com").
+// For wildcards, `out` receives the normalized lowercase suffix ("example.com").
+[[nodiscard]] bool parse_sni_pattern(const char* pattern,
+                                     bool* is_wildcard,
+                                     char out[kSniMaxHostnameLen + 1],
+                                     u16* out_len) noexcept {
+    if (!is_wildcard || !out_len) return false;
+    *is_wildcard = false;
+    *out_len = 0;
+    out[0] = '\0';
+    if (!pattern || pattern[0] == '\0') return false;
+    if (pattern[0] == '*') {
+        if (pattern[1] != '.' || pattern[2] == '\0') return false;
+        if (!normalize_dns_hostname(pattern + 2, false, out, out_len)) return false;
+        // Total pattern "*." + suffix must not exceed kSniMaxHostnameLen.
+        if (range_int{*out_len} > kSniMaxHostnameLen - 2) return false;
+        *is_wildcard = true;
+        return true;
+    }
+    return normalize_dns_hostname(pattern, false, out, out_len);
+}
+
+// SNI servername callback. arg points at the owning TlsServerContext.
+// Atomically loads active_sni_table and switches the SSL session to the
+// matching SSL_CTX (exact > single-label wildcard > table default).
+[[nodiscard]] int sni_servername_cb(SSL* ssl, int* /*ad*/, void* arg) {
+    const auto* ctx = reinterpret_cast<const TlsServerContext*>(arg);
+    if (!ctx || !ssl) return SSL_TLSEXT_ERR_NOACK;
+    const SniCertTable* table = ctx->active_sni_table.load(std::memory_order_acquire);
+    if (!table) return SSL_TLSEXT_ERR_NOACK;
+    const char* sni = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    SSL_CTX* matched = sni_cert_table_lookup(*table, sni);
+    if (!matched) return SSL_TLSEXT_ERR_ALERT_FATAL;
+    if (matched != SSL_get_SSL_CTX(ssl) && !SSL_set_SSL_CTX(ssl, matched)) {
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return (sni && sni[0] != '\0') ? SSL_TLSEXT_ERR_OK : SSL_TLSEXT_ERR_NOACK;
+}
+
+[[nodiscard]] core::Expected<SniSslCtx, Error> build_sni_ssl_ctx(TlsServerContext& ctx,
+                                                                 const char* identity_path,
+                                                                 const char* cert_path,
+                                                                 const char* key_path) {
+    const bool has_identity = identity_path && identity_path[0] != '\0';
+    const bool has_cert = cert_path && cert_path[0] != '\0';
+    const bool has_key = key_path && key_path[0] != '\0';
+    const bool identity_mode = has_identity && !cert_path && !key_path;
+    const bool files_mode = !identity_path && has_cert && has_key;
+    if (!identity_mode && !files_mode) {
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+
+    auto candidate = SniSslCtx::adopt(SSL_CTX_new(TLS_server_method()));
+    if (!candidate) {
+        ERR_clear_error();
+        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    }
+    SSL_CTX* ssl_ctx = candidate.get();
+    SSL_CTX_set_mode(ssl_ctx, SSL_MODE_RELEASE_BUFFERS);
+    SSL_CTX_set_session_cache_mode(ssl_ctx, SSL_SESS_CACHE_OFF);
+    SSL_CTX_set_options(ssl_ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
+    SSL_CTX_set_default_passwd_cb(ssl_ctx, no_client_key_password);
+    SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, &ctx);
+    SSL_CTX_set_tlsext_servername_callback(ssl_ctx, sni_servername_cb);
+    SSL_CTX_set_tlsext_servername_arg(ssl_ctx, &ctx);
+    if (SSL_CTX_set_min_proto_version(ssl_ctx, TLS1_2_VERSION) != 1 ||
+        SSL_CTX_set_num_tickets(ssl_ctx, 0) != 1) {
+        ERR_clear_error();
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+
+    if (identity_mode) {
+        if (!install_identity(ssl_ctx, identity_path) || SSL_CTX_check_private_key(ssl_ctx) != 1) {
+            ERR_clear_error();
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
+    } else {
+        if (SSL_CTX_use_certificate_chain_file(ssl_ctx, cert_path) != 1 ||
+            SSL_CTX_use_PrivateKey_file(ssl_ctx, key_path, SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_check_private_key(ssl_ctx) != 1) {
+            ERR_clear_error();
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
+        X509* leaf = SSL_CTX_get0_certificate(ssl_ctx);
+        const ASN1_TIME* before = leaf ? X509_get0_notBefore(leaf) : nullptr;
+        const ASN1_TIME* after = leaf ? X509_get0_notAfter(leaf) : nullptr;
+        if (!leaf || !before || !after || X509_cmp_current_time(before) >= 0 ||
+            X509_cmp_current_time(after) <= 0) {
+            ERR_clear_error();
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
+    }
+
+    ERR_clear_error();
+    return candidate;
+}
+
+[[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table_impl(
+    TlsServerContext& ctx,
+    u64 generation,
+    const char* default_identity_path,
+    const char* default_cert_path,
+    const char* default_key_path,
+    const SniCertEntrySpec* entries,
+    i64 entry_count) {
+    if (ctx.require_client_certificate || ctx.context_id == 0 || generation == 0 ||
+        entry_count < 0 || entry_count > kSniMaxExactEntries + kSniMaxWildcardEntries ||
+        (entry_count > 0 && !entries)) {
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+    }
+    if (OPENSSL_init_ssl(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1) {
+        return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
+    }
+
+    auto table = make_mapped<SniCertTable>();
+    if (!table) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
+
+    auto default_ctx =
+        build_sni_ssl_ctx(ctx, default_identity_path, default_cert_path, default_key_path);
+    if (!default_ctx) return core::make_unexpected(default_ctx.error());
+    table->default_ctx = default_ctx.value().take();
+
+    constexpr auto kOne = range_constant<1>();
+    range_int<0, kSniMaxExactEntries + 1> exact_count;
+    range_int<0, kSniMaxWildcardEntries + 1> wildcard_count;
+
+    if (entry_count > 0) {
+        using EntryCursor = range_int<0, kSniMaxExactEntries + kSniMaxWildcardEntries + 1>;
+        EntryCursor limit;
+        if (!limit.try_set(entry_count)) {
+            return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+        }
+        EntryCursor i;
+        while (i < limit.value()) {
+            const SniCertEntrySpec& spec = entries[i.index()];
+            bool is_wildcard = false;
+            char norm[kSniMaxHostnameLen + 1]{};
+            u16 norm_len = 0;
+            if (!parse_sni_pattern(spec.hostname, &is_wildcard, norm, &norm_len)) {
+                return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+            }
+
+            if (is_wildcard) {
+                range_int<0, kSniMaxWildcardEntries> dup;
+                while (dup < wildcard_count.value()) {
+                    const SniCertEntry& existing = table->wildcard_entries[dup.index()];
+                    if (existing.name_len == norm_len &&
+                        __builtin_memcmp(existing.name, norm, norm_len) == 0) {
+                        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                    }
+                    if (!dup.try_set((dup + kOne).value())) break;
+                }
+                range_int<0, kSniMaxWildcardEntries> slot;
+                if (!slot.try_set(wildcard_count.value())) {
+                    return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                }
+                auto entry_ctx =
+                    build_sni_ssl_ctx(ctx, spec.identity_path, spec.cert_path, spec.key_path);
+                if (!entry_ctx) return core::make_unexpected(entry_ctx.error());
+                SniCertEntry& dst = table->wildcard_entries[slot.index()];
+                __builtin_memcpy(dst.name, norm, norm_len);
+                dst.name[norm_len] = '\0';
+                dst.name_len = norm_len;
+                dst.ssl_ctx = entry_ctx.value().take();
+                if (!wildcard_count.try_set((wildcard_count + kOne).value())) {
+                    return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                }
+            } else {
+                range_int<0, kSniMaxExactEntries> dup;
+                while (dup < exact_count.value()) {
+                    const SniCertEntry& existing = table->exact_entries[dup.index()];
+                    if (existing.name_len == norm_len &&
+                        __builtin_memcmp(existing.name, norm, norm_len) == 0) {
+                        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                    }
+                    if (!dup.try_set((dup + kOne).value())) break;
+                }
+                range_int<0, kSniMaxExactEntries> slot;
+                if (!slot.try_set(exact_count.value())) {
+                    return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                }
+                auto entry_ctx =
+                    build_sni_ssl_ctx(ctx, spec.identity_path, spec.cert_path, spec.key_path);
+                if (!entry_ctx) return core::make_unexpected(entry_ctx.error());
+                SniCertEntry& dst = table->exact_entries[slot.index()];
+                __builtin_memcpy(dst.name, norm, norm_len);
+                dst.name[norm_len] = '\0';
+                dst.name_len = norm_len;
+                dst.ssl_ctx = entry_ctx.value().take();
+                if (!exact_count.try_set((exact_count + kOne).value())) {
+                    return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+                }
+            }
+
+            if (!i.try_set((i + kOne).value())) {
+                return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+            }
+        }
+    }
+
+    table->generation = generation;
+    table->owner_context_id = ctx.context_id;
+    table->exact_count = exact_count.to<i64>();
+    table->wildcard_count = wildcard_count.to<i64>();
+    return table;
+}
+
+std::atomic<u64> next_tls_server_context_id{1};
+
 }  // namespace
 
 AlpnProtocol alpn_pick(bool offer_h2, const u8* client_protos, u32 client_len) {
@@ -523,12 +805,102 @@ bool tls_capture_verified_client_fingerprint(SSL* ssl, char out_hex[64], bool& o
     return true;
 }
 
+void free_tls_ssl_ctx(SSL_CTX* context) noexcept {
+    SSL_CTX_free(context);
+}
+
 void TlsServerContext::free_method(BIO_METHOD* method) noexcept {
     BIO_meth_free(method);
 }
 
 void TlsServerContext::free_context(SSL_CTX* context) noexcept {
-    SSL_CTX_free(context);
+    free_tls_ssl_ctx(context);
+}
+
+[[nodiscard]] bool sni_match_hostname(const char* pattern, const char* sni) {
+    bool is_wildcard = false;
+    char norm_pat[kSniMaxHostnameLen + 1]{};
+    u16 pat_len = 0;
+    if (!parse_sni_pattern(pattern, &is_wildcard, norm_pat, &pat_len)) return false;
+
+    char norm_sni[kSniMaxHostnameLen + 1]{};
+    u16 sni_len = 0;
+    if (!normalize_dns_hostname(sni, true, norm_sni, &sni_len)) return false;
+
+    if (!is_wildcard) {
+        return sni_len == pat_len && __builtin_memcmp(norm_sni, norm_pat, pat_len) == 0;
+    }
+
+    constexpr auto kOne = range_constant<1>();
+    const range_int sni_limit{sni_len};
+    range_int<0, kSniMaxHostnameLen> dot;
+    while (dot < sni_limit.value()) {
+        if (norm_sni[dot.index()] == '.') {
+            range_int<1, kSniMaxHostnameLen + 1> suffix_start;
+            if (!suffix_start.try_set((dot + kOne).value())) return false;
+            const auto suffix_len = sni_limit - suffix_start;
+            return suffix_len == pat_len &&
+                   __builtin_memcmp(norm_sni + suffix_start.index(), norm_pat, pat_len) == 0;
+        }
+        if (dot + kOne == sni_limit) break;
+        if (!dot.try_set((dot + kOne).value())) return false;
+    }
+    return false;
+}
+
+[[nodiscard]] SSL_CTX* sni_cert_table_lookup(const SniCertTable& table, const char* sni) {
+    if (!table.default_ctx) return nullptr;
+    if (!sni || sni[0] == '\0') return table.default_ctx.get();
+
+    char norm[kSniMaxHostnameLen + 1]{};
+    u16 norm_len = 0;
+    if (!normalize_dns_hostname(sni, true, norm, &norm_len)) return table.default_ctx.get();
+
+    constexpr auto kOne = range_constant<1>();
+
+    // 1. Exact match takes precedence over wildcard match.
+    range_int<0, kSniMaxExactEntries + 1> exact_limit;
+    if (exact_limit.try_set(table.exact_count)) {
+        range_int<0, kSniMaxExactEntries> i;
+        while (i < exact_limit.value()) {
+            const SniCertEntry& entry = table.exact_entries[i.index()];
+            if (entry.name_len == norm_len && __builtin_memcmp(entry.name, norm, norm_len) == 0) {
+                return entry.ssl_ctx.get();
+            }
+            if (!i.try_set((i + kOne).value())) break;
+        }
+    }
+
+    // 2. Single-label wildcard match (*.suffix matches <single-label>.suffix only).
+    range_int<0, kSniMaxWildcardEntries + 1> wildcard_limit;
+    if (wildcard_limit.try_set(table.wildcard_count) && wildcard_limit.value() > 0) {
+        const range_int norm_limit{norm_len};
+        range_int<0, kSniMaxHostnameLen> dot;
+        while (dot < norm_limit.value()) {
+            if (norm[dot.index()] == '.') {
+                range_int<1, kSniMaxHostnameLen + 1> suffix_start;
+                if (suffix_start.try_set((dot + kOne).value())) {
+                    const auto suffix_len = norm_limit - suffix_start;
+                    range_int<0, kSniMaxWildcardEntries> i;
+                    while (i < wildcard_limit.value()) {
+                        const SniCertEntry& entry = table.wildcard_entries[i.index()];
+                        if (suffix_len == entry.name_len &&
+                            __builtin_memcmp(
+                                norm + suffix_start.index(), entry.name, entry.name_len) == 0) {
+                            return entry.ssl_ctx.get();
+                        }
+                        if (!i.try_set((i + kOne).value())) break;
+                    }
+                }
+                break;
+            }
+            if (dot + kOne == norm_limit) break;
+            if (!dot.try_set((dot + kOne).value())) break;
+        }
+    }
+
+    // 3. Default fallback certificate.
+    return table.default_ctx.get();
 }
 
 [[nodiscard]] static core::Expected<TlsServerOwner, Error> create_server_context(
@@ -546,6 +918,7 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
 
     auto ctx = make_mapped<TlsServerContext>();
     if (!ctx) return core::make_unexpected(Error::make(ENOMEM, Error::Source::Socket));
+    ctx->context_id = next_tls_server_context_id.fetch_add(1, std::memory_order_relaxed);
     ctx->socket_bio_method = TlsServerContext::Method::adopt(make_nosigpipe_socket_method());
     if (!ctx->socket_bio_method)
         return core::make_unexpected(Error::make(EIO, Error::Source::Socket));
@@ -596,8 +969,10 @@ void TlsServerContext::free_context(SSL_CTX* context) noexcept {
 
     ctx->offer_h2 = offer_h2;
     ctx->require_client_certificate = kRequireClientCertificate;
-    // Register ALPN negotiation. arg = ctx so the callback can read offer_h2.
+    // Register ALPN and SNI callbacks. arg = ctx so callbacks read live state.
     SSL_CTX_set_alpn_select_cb(ssl_ctx, alpn_select_cb, ctx.get());
+    SSL_CTX_set_tlsext_servername_callback(ssl_ctx, sni_servername_cb);
+    SSL_CTX_set_tlsext_servername_arg(ssl_ctx, ctx.get());
     ctx->active_ctx.store(ssl_ctx, std::memory_order_release);
     return ctx;
 }
@@ -633,6 +1008,8 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
     SSL_CTX_set_session_cache_mode(ssl, SSL_SESS_CACHE_OFF);
     SSL_CTX_set_options(ssl, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION);
     SSL_CTX_set_alpn_select_cb(ssl, alpn_select_cb, &ctx);
+    SSL_CTX_set_tlsext_servername_callback(ssl, sni_servername_cb);
+    SSL_CTX_set_tlsext_servername_arg(ssl, &ctx);
     if (SSL_CTX_set_min_proto_version(ssl, TLS1_2_VERSION) != 1 ||
         SSL_CTX_set_num_tickets(ssl, 0) != 1 || !install_identity(ssl, path) ||
         SSL_CTX_check_private_key(ssl) != 1) {
@@ -652,8 +1029,50 @@ core::Expected<TlsServerContext::Context, Error> prepare_tls_identity_context(Tl
     return true;
 }
 
+[[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table(
+    TlsServerContext& ctx,
+    u64 generation,
+    const char* default_identity_path,
+    const SniCertEntrySpec* entries,
+    i64 entry_count) {
+    return prepare_sni_cert_table_impl(
+        ctx, generation, default_identity_path, nullptr, nullptr, entries, entry_count);
+}
+
+[[nodiscard]] core::Expected<SniCertTableOwner, Error> prepare_sni_cert_table_from_files(
+    TlsServerContext& ctx,
+    u64 generation,
+    const char* default_cert_path,
+    const char* default_key_path,
+    const SniCertEntrySpec* entries,
+    i64 entry_count) {
+    return prepare_sni_cert_table_impl(
+        ctx, generation, nullptr, default_cert_path, default_key_path, entries, entry_count);
+}
+
+[[nodiscard]] bool publish_sni_cert_table(TlsServerContext& ctx, SniCertTableOwner candidate) {
+    if (ctx.require_client_certificate || ctx.context_id == 0 || !candidate ||
+        candidate->owner_context_id != ctx.context_id || !candidate->default_ctx ||
+        ctx.retired_sni_table)
+        return false;
+    const u64 current_generation = ctx.sni_table ? ctx.sni_table->generation : 0;
+    if (candidate->generation == 0 || candidate->generation <= current_generation) return false;
+    ctx.retired_sni_table = ctx.sni_table.take();
+    ctx.sni_table = candidate.take();
+    ctx.active_sni_table.store(ctx.sni_table.get(), std::memory_order_release);
+    return true;
+}
+
+void reclaim_retired_sni_cert_table(TlsServerContext& ctx) noexcept {
+    ctx.reclaim_retired_sni_table();
+}
+
 [[nodiscard]] SSL* new_tls_server_ssl(TlsServerContext* ctx) {
-    SSL_CTX* active = ctx ? ctx->active_ctx.load(std::memory_order_acquire) : nullptr;
+    if (!ctx) return nullptr;
+    if (const SniCertTable* table = ctx->active_sni_table.load(std::memory_order_acquire)) {
+        return table->default_ctx ? SSL_new(table->default_ctx.get()) : nullptr;
+    }
+    SSL_CTX* active = ctx->active_ctx.load(std::memory_order_acquire);
     return active ? SSL_new(active) : nullptr;
 }
 
