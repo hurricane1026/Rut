@@ -214,6 +214,7 @@ add_library(rut_runtime STATIC
     runtime/route_select.cc
     runtime/route_table.cc
     runtime/route_trie.cc
+    runtime/endpoint_table.cc
 )
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set_source_files_properties(

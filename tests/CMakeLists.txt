@@ -431,6 +431,15 @@ target_include_directories(test_exact_path_view PRIVATE
 add_test(NAME test_exact_path_view COMMAND test_exact_path_view)
 set_tests_properties(test_exact_path_view PROPERTIES LABELS "unit")
 
+add_executable(test_endpoint_table test_endpoint_table.cc)
+target_link_libraries(test_endpoint_table PRIVATE rut_runtime)
+target_include_directories(test_endpoint_table PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+)
+add_test(NAME test_endpoint_table COMMAND test_endpoint_table)
+set_tests_properties(test_endpoint_table PROPERTIES LABELS "unit" TIMEOUT 30)
+
 add_executable(test_h2_failover test_h2_failover.cc)
 target_link_libraries(test_h2_failover PRIVATE rut_runtime)
 target_include_directories(test_h2_failover PRIVATE ${PROJECT_SOURCE_DIR}/testing)
