@@ -599,6 +599,55 @@ func TestTranslateSnapshotEmitsTimeoutHealthCheckAndOutlierWarnings(t *testing.T
 	}
 }
 
+func TestAssignClusterIDsMatchesTranslateSnapshotWithUnreferencedCluster(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP", RouteConfigName: "rc"}},
+		Clusters: []xds.Cluster{
+			{Name: "a_unused", Type: "EDS"},
+			{Name: "b_active", Type: "EDS"},
+		},
+		Endpoints: []xds.ClusterLoadAssignment{
+			{
+				ClusterName: "b_active",
+				Endpoints: []xds.LocalityLbEndpoints{{
+					LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.10", Port: 8080, HealthStatus: "HEALTHY"}},
+				}},
+			},
+		},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "vh",
+				Domains: []string{"*"},
+				Routes: []xds.Route{{
+					Name:  "root",
+					Match: xds.RouteMatch{Prefix: "/"},
+					Route: &xds.RouteAction{Cluster: "b_active"},
+				}},
+			}},
+		}},
+	}
+
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	binIDs, err := AssignClusterIDs(snap)
+	if err != nil {
+		t.Fatalf("AssignClusterIDs failed: %v", err)
+	}
+
+	if len(res.ClusterIDs) != 1 || res.ClusterIDs["b_active"] != 0 {
+		t.Fatalf("expected TranslateSnapshot ClusterIDs={b_active:0}, got %+v", res.ClusterIDs)
+	}
+	if len(binIDs) != 1 || binIDs["b_active"] != 0 {
+		t.Fatalf("expected AssignClusterIDs={b_active:0}, got %+v", binIDs)
+	}
+	if _, ok := binIDs["a_unused"]; ok {
+		t.Fatalf("unreferenced cluster a_unused must not be assigned an ID: %+v", binIDs)
+	}
+}
+
 func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 	baseCluster := []xds.Cluster{{Name: "svc_a", Type: "EDS"}}
 	baseEndpoints := []xds.ClusterLoadAssignment{{

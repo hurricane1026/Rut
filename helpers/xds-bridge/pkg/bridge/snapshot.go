@@ -143,15 +143,68 @@ func EncodedSize(groupCount, endpointCount int) int {
 		endpointCount*EndpointSnapshotEndpointRecordBytes
 }
 
+func activeRouteConfigsFromSnapshot(snap *xds.Snapshot) []xds.RouteConfiguration {
+	refNames := make(map[string]struct{})
+	for _, l := range snap.Listeners {
+		if l.RouteConfigName != "" {
+			refNames[l.RouteConfigName] = struct{}{}
+		}
+	}
+	if len(refNames) == 0 {
+		return snap.RouteConfigs
+	}
+	rcByName := make(map[string]xds.RouteConfiguration, len(snap.RouteConfigs))
+	for _, rc := range snap.RouteConfigs {
+		rcByName[rc.Name] = rc
+	}
+	sortedNames := make([]string, 0, len(refNames))
+	for name := range refNames {
+		sortedNames = append(sortedNames, name)
+	}
+	sort.Strings(sortedNames)
+	out := make([]xds.RouteConfiguration, 0, len(sortedNames))
+	for _, name := range sortedNames {
+		if rc, ok := rcByName[name]; ok {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
+func referencedClustersFromRouteConfigs(rcs []xds.RouteConfiguration) map[string]struct{} {
+	refs := make(map[string]struct{})
+	for _, rc := range rcs {
+		for _, vh := range rc.VirtualHosts {
+			for _, r := range vh.Routes {
+				if r.Route == nil {
+					continue
+				}
+				if r.Route.WeightedClusters != nil {
+					for _, cw := range r.Route.WeightedClusters.Clusters {
+						if cw.Weight > 0 && cw.Name != "" {
+							refs[cw.Name] = struct{}{}
+						}
+					}
+				} else if r.Route.Cluster != "" {
+					refs[r.Route.Cluster] = struct{}{}
+				}
+			}
+		}
+	}
+	return refs
+}
+
 // AssignClusterIDs assigns deterministic 0-based upstream_ids sorted
 // lexicographically by cluster name for standalone RUTE/RUTH fast-path builds
-// without invoking static .rut translation limits.
+// without invoking static .rut translation limits. When RouteConfigs are
+// present, only route-referenced clusters are numbered so IDs stay aligned
+// with TranslateSnapshot's emitted .rut upstream declarations.
 func AssignClusterIDs(snap *xds.Snapshot) (map[string]uint32, error) {
 	if snap == nil {
 		return nil, errors.New("xds bridge: nil snapshot")
 	}
-	seen := make(map[string]struct{})
-	names := make([]string, 0)
+	declared := make(map[string]struct{})
+	allNames := make([]string, 0)
 	if len(snap.Clusters) > 0 {
 		for i, c := range snap.Clusters {
 			if strings.TrimSpace(c.Name) == "" {
@@ -160,11 +213,11 @@ func AssignClusterIDs(snap *xds.Snapshot) (map[string]uint32, error) {
 			if err := validateControlName("cluster", c.Name); err != nil {
 				return nil, fmt.Errorf("cluster[%d]: %w", i, err)
 			}
-			if _, dup := seen[c.Name]; dup {
+			if _, dup := declared[c.Name]; dup {
 				return nil, fmt.Errorf("cluster/%s: duplicate cluster name", c.Name)
 			}
-			seen[c.Name] = struct{}{}
-			names = append(names, c.Name)
+			declared[c.Name] = struct{}{}
+			allNames = append(allNames, c.Name)
 		}
 	} else {
 		for i, cla := range snap.Endpoints {
@@ -174,12 +227,26 @@ func AssignClusterIDs(snap *xds.Snapshot) (map[string]uint32, error) {
 			if err := validateControlName("endpoint cluster_name", cla.ClusterName); err != nil {
 				return nil, fmt.Errorf("endpoint[%d]: %w", i, err)
 			}
-			if _, dup := seen[cla.ClusterName]; !dup {
-				seen[cla.ClusterName] = struct{}{}
-				names = append(names, cla.ClusterName)
+			if _, dup := declared[cla.ClusterName]; !dup {
+				declared[cla.ClusterName] = struct{}{}
+				allNames = append(allNames, cla.ClusterName)
 			}
 		}
 	}
+
+	var names []string
+	if len(snap.RouteConfigs) > 0 {
+		refs := referencedClustersFromRouteConfigs(activeRouteConfigsFromSnapshot(snap))
+		for name := range refs {
+			if _, ok := declared[name]; !ok {
+				return nil, fmt.Errorf("unknown cluster reference %q", name)
+			}
+			names = append(names, name)
+		}
+	} else {
+		names = allNames
+	}
+
 	sort.Strings(names)
 	ids := make(map[string]uint32, len(names))
 	for i, name := range names {

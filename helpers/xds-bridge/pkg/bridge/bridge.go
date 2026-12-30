@@ -253,6 +253,11 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	}
 	sort.Strings(clusterNames)
 
+	// Determine route-referenced clusters so static .rut upstream declarations
+	// and AssignClusterIDs assign identical 0-based upstream_ids.
+	filterByRouteRefs := len(snap.RouteConfigs) > 0
+	routeReferencedClusters := referencedClustersFromRouteConfigs(activeRouteConfigsFromSnapshot(snap))
+
 	// Collect ready IPv4 endpoints per cluster and assign contiguous 0-based
 	// upstream_ids strictly matching emitted `upstream` declarations in .rut
 	// (matching src/compiler/analyze.cc 0-based upstream slot assignment).
@@ -260,6 +265,11 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	clusterIPv6Counts := make(map[string]int, len(clusterNames))
 	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
 	for _, name := range clusterNames {
+		if filterByRouteRefs {
+			if _, referenced := routeReferencedClusters[name]; !referenced {
+				continue
+			}
+		}
 		c := clusterByName[name]
 		if err := validateConnectTimeoutMs(c.ConnectTimeoutMs); err != nil {
 			errs = append(errs, Diagnostic{
