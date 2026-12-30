@@ -658,9 +658,10 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]strin
 
 // normalizeEnvoyDomain normalizes an Envoy VirtualHost domain:
 //   - "*" -> "" (global wildcard scope)
-//   - ASCII lowercase, strips optional :port, strips trailing dot "."
+//   - ASCII lowercase, strips trailing dot "."
 //   - Allows exact hostnames and "*.example.com" prefix wildcards
-//   - Rejects empty domains, invalid ports, or suffix/mid wildcards fail-closed.
+//   - Rejects empty domains, port-qualified domains (e.g. "host:8443", "*:8080"),
+//     or suffix/mid wildcards fail-closed because Rut `@host(...)` strips incoming ports.
 func normalizeEnvoyDomain(raw string) (string, error) {
 	d := strings.ToLower(strings.TrimSpace(raw))
 	if d == "" {
@@ -670,11 +671,7 @@ func normalizeEnvoyDomain(raw string) (string, error) {
 		return "", nil
 	}
 	if strings.HasPrefix(d, "*:") {
-		portStr := d[2:]
-		if portStr == "" || !allDigits(portStr) {
-			return "", fmt.Errorf("invalid wildcard domain port %q", raw)
-		}
-		return "", nil
+		return "", fmt.Errorf("port-qualified wildcard domain %q is unsupported (fail-closed: Rut @host strips incoming ports)", raw)
 	}
 
 	host := d
@@ -685,17 +682,10 @@ func normalizeEnvoyDomain(raw string) (string, error) {
 		}
 		tail := host[closeIdx+1:]
 		if tail != "" {
-			if !strings.HasPrefix(tail, ":") || len(tail) == 1 || !allDigits(tail[1:]) {
-				return "", fmt.Errorf("invalid domain port %q", raw)
-			}
+			return "", fmt.Errorf("port-qualified domain %q is unsupported (fail-closed: Rut @host strips incoming ports)", raw)
 		}
-		host = host[:closeIdx+1]
-	} else if colonIdx := strings.LastIndexByte(host, ':'); colonIdx >= 0 {
-		portStr := host[colonIdx+1:]
-		if portStr == "" || !allDigits(portStr) {
-			return "", fmt.Errorf("invalid domain port %q", raw)
-		}
-		host = host[:colonIdx]
+	} else if strings.Contains(host, ":") {
+		return "", fmt.Errorf("port-qualified domain %q is unsupported (fail-closed: Rut @host strips incoming ports)", raw)
 	}
 
 	host = strings.TrimSuffix(host, ".")
@@ -714,15 +704,6 @@ func normalizeEnvoyDomain(raw string) (string, error) {
 		}
 	}
 	return host, nil
-}
-
-func allDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return len(s) > 0
 }
 
 func validatePath(p string) error {
@@ -759,6 +740,9 @@ func validateRewritePath(p string) error {
 func validateHeaderName(name string) error {
 	if name == "" {
 		return errors.New("header matcher name must not be empty")
+	}
+	if strings.HasPrefix(name, ":") {
+		return fmt.Errorf("pseudo-header matcher %q is unsupported (fail-closed)", name)
 	}
 	for i := 0; i < len(name); i++ {
 		if name[i] <= 0x20 || name[i] >= 0x7f || name[i] == '"' || name[i] == '\\' {
@@ -834,63 +818,6 @@ func isStrictSegmentPrefix(ancestor, child string) bool {
 	return len(child) > len(trimmed) && child[len(trimmed)] == '/'
 }
 
-type prefixReplacementMode int
-
-const (
-	prefixReplaceNoOp prefixReplacementMode = iota
-	prefixReplaceSingle
-	prefixReplaceSplitBoundary
-)
-
-type prefixReplacementPlan struct {
-	mode       prefixReplacementMode
-	matchTrim  string
-	matchSlash string
-	replace    string
-}
-
-func planPrefixReplacement(matchPrefix, replacePrefix string) prefixReplacementPlan {
-	if replacePrefix == "" {
-		replacePrefix = "/"
-	}
-	matchTrim := strings.TrimRight(matchPrefix, "/")
-	repTrim := strings.TrimRight(replacePrefix, "/")
-
-	if matchTrim == "" {
-		if repTrim == "" {
-			return prefixReplacementPlan{mode: prefixReplaceNoOp}
-		}
-		return prefixReplacementPlan{
-			mode:       prefixReplaceSingle,
-			matchTrim:  "/",
-			matchSlash: "/",
-			replace:    repTrim + "/",
-		}
-	}
-	if repTrim == "" {
-		return prefixReplacementPlan{
-			mode:       prefixReplaceSplitBoundary,
-			matchTrim:  matchTrim,
-			matchSlash: matchTrim + "/",
-			replace:    "/",
-		}
-	}
-	if strings.HasSuffix(replacePrefix, "/") {
-		return prefixReplacementPlan{
-			mode:       prefixReplaceSplitBoundary,
-			matchTrim:  matchTrim,
-			matchSlash: matchTrim + "/",
-			replace:    repTrim + "/",
-		}
-	}
-	return prefixReplacementPlan{
-		mode:       prefixReplaceSingle,
-		matchTrim:  matchTrim,
-		matchSlash: matchTrim + "/",
-		replace:    repTrim,
-	}
-}
-
 const redirectAuthorityHostHelper = `func redirectAuthorityHost(_ rawHost: str) -> str {
     let authority = rawHost.trim()
     guard !authority.isEmpty else { nil }
@@ -917,15 +844,6 @@ const redirectAuthorityHostHelper = `func redirectAuthorityHost(_ rawHost: str) 
 }
 `
 
-const replacePathPrefixHelper = `func replacePathPrefix(_ path: str, _ pathOnly: str, _ matchTrim: str, _ matchSlash: str, _ replace: str) -> str {
-    if pathOnly == matchTrim {
-        replace + path.trimPrefix(matchTrim)
-    } else {
-        replace + path.trimPrefix(matchSlash)
-    }
-}
-`
-
 const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
     if query == "" {
         path
@@ -937,7 +855,6 @@ const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
 
 type rutEmitState struct {
 	needsRedirectAuthorityHelper bool
-	needsReplacePrefixHelper     bool
 	needsAppendQueryHelper       bool
 }
 
@@ -1152,10 +1069,6 @@ func emitRutSource(
 
 	if state.needsRedirectAuthorityHelper {
 		b.WriteString(redirectAuthorityHostHelper)
-		b.WriteString("\n")
-	}
-	if state.needsReplacePrefixHelper {
-		b.WriteString(replacePathPrefixHelper)
 		b.WriteString("\n")
 	}
 	if state.needsAppendQueryHelper {
@@ -1405,19 +1318,11 @@ func formatNonRedirectTerminator(r resolvedRoute, clusterByID map[uint32]Cluster
 	if !ok || len(c.IPv4Endpoints) == 0 {
 		return "return 503", nil
 	}
-	if r.prefixRewrite != "" {
-		plan := planPrefixReplacement(r.pathValue, r.prefixRewrite)
-		switch plan.mode {
-		case prefixReplaceNoOp:
-			return fmt.Sprintf("return forward(%s, load_balance: %s)", c.UpstreamName, c.LbPolicy), nil
-		case prefixReplaceSingle:
-			return fmt.Sprintf(
-				"return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })",
-				c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
-			), nil
-		case prefixReplaceSplitBoundary:
-			return "", fmt.Errorf("route %q: split-boundary prefix_rewrite cannot be combined as a single guard terminator", r.pathValue)
-		}
+	if r.prefixRewrite != "" && r.prefixRewrite != r.pathValue {
+		return fmt.Sprintf(
+			"return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })",
+			c.UpstreamName, c.LbPolicy, strconv.Quote(r.pathValue), strconv.Quote(r.prefixRewrite),
+		), nil
 	}
 	return fmt.Sprintf("return forward(%s, load_balance: %s)", c.UpstreamName, c.LbPolicy), nil
 }
@@ -1444,32 +1349,12 @@ func emitRouteAction(
 		return 1, nil
 	}
 
-	if r.prefixRewrite != "" {
-		plan := planPrefixReplacement(r.pathValue, r.prefixRewrite)
-		switch plan.mode {
-		case prefixReplaceNoOp:
-			fmt.Fprintf(b, "%sreturn forward(%s, load_balance: %s)\n", indent, c.UpstreamName, c.LbPolicy)
-		case prefixReplaceSingle:
-			fmt.Fprintf(
-				b,
-				"%sreturn forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
-				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
-			)
-		case prefixReplaceSplitBoundary:
-			fmt.Fprintf(b, "%sif req.pathOnly == %s {\n", indent, strconv.Quote(plan.matchTrim))
-			fmt.Fprintf(
-				b,
-				"%s    return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
-				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
-			)
-			fmt.Fprintf(b, "%s} else {\n", indent)
-			fmt.Fprintf(
-				b,
-				"%s    return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
-				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchSlash), strconv.Quote(plan.replace),
-			)
-			fmt.Fprintf(b, "%s}\n", indent)
-		}
+	if r.prefixRewrite != "" && r.prefixRewrite != r.pathValue {
+		fmt.Fprintf(
+			b,
+			"%sreturn forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+			indent, c.UpstreamName, c.LbPolicy, strconv.Quote(r.pathValue), strconv.Quote(r.prefixRewrite),
+		)
 		return 1, nil
 	}
 
@@ -1523,22 +1408,14 @@ func emitRedirectAction(
 			pathExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(staticPath))
 		}
 	case rd.PrefixRewrite != "":
-		plan := planPrefixReplacement(r.pathValue, rd.PrefixRewrite)
 		srcPath := "req.path"
 		if rd.StripQuery {
 			srcPath = "req.pathOnly"
 		}
-		switch plan.mode {
-		case prefixReplaceNoOp:
+		if rd.PrefixRewrite == r.pathValue {
 			pathExpr = srcPath
-		case prefixReplaceSingle:
-			pathExpr = fmt.Sprintf("%s + %s.trimPrefix(%s)", strconv.Quote(plan.replace), srcPath, strconv.Quote(plan.matchTrim))
-		case prefixReplaceSplitBoundary:
-			state.needsReplacePrefixHelper = true
-			pathExpr = fmt.Sprintf(
-				"replacePathPrefix(%s, req.pathOnly, %s, %s, %s)",
-				srcPath, strconv.Quote(plan.matchTrim), strconv.Quote(plan.matchSlash), strconv.Quote(plan.replace),
-			)
+		} else {
+			pathExpr = fmt.Sprintf("%s + %s.trimPrefix(%s)", strconv.Quote(rd.PrefixRewrite), srcPath, strconv.Quote(r.pathValue))
 		}
 	}
 

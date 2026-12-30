@@ -20,9 +20,10 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 		VersionInfo: "v99",
 		Listeners: []xds.Listener{
 			{
-				Name:     "http_main",
-				Port:     8080,
-				Protocol: "HTTP",
+				Name:            "http_main",
+				Port:            8080,
+				Protocol:        "HTTP",
+				RouteConfigName: "missing_rc",
 				HttpFilters: []xds.HttpFilter{
 					{Name: "envoy.filters.http.jwt_authn"},
 					{Name: "envoy.filters.http.ext_authz"},
@@ -68,12 +69,20 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				VirtualHosts: []xds.VirtualHost{
 					{
 						Name:    "app",
-						Domains: []string{"app.example.com"},
+						Domains: []string{"app.example.com", "admin.example.com:8443"},
 						Routes: []xds.Route{
 							{
 								Name:  "ok_route",
 								Match: xds.RouteMatch{Prefix: "/api/"},
 								Route: &xds.RouteAction{Cluster: "api", PrefixRewrite: "/v1", TimeoutMs: 1500},
+							},
+							{
+								Name: "pseudo_header_route",
+								Match: xds.RouteMatch{
+									Prefix:  "/",
+									Headers: []xds.HeaderMatcher{{Name: ":method", ExactMatch: strPtr("POST")}},
+								},
+								Route: &xds.RouteAction{Cluster: "api"},
 							},
 							{
 								Name:  "non_slash_prefix",
@@ -159,10 +168,13 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 	// Unsupported checks.
 	for _, want := range [][2]string{
 		{"listener", "tls_listener"},
+		{"listener", "route_config_name:missing_rc"},
+		{"virtual_host", "domain:admin.example.com:8443"},
 		{"http_filter", "envoy.filters.http.lua"},
 		{"http_filter", "envoy.filters.http.wasm"},
 		{"route", "match.safe_regex"},
 		{"route", "match.prefix.raw_non_slash"},
+		{"route", "header.pseudo::method"},
 		{"route", "action.weighted_clusters"},
 		{"route", "action.weighted_clusters.cluster:ghost_cluster"},
 		{"endpoint", "priority:1"},

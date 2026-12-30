@@ -83,6 +83,13 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 		}
 	}
 
+	routeConfigSet := make(map[string]struct{}, len(snap.RouteConfigs))
+	for _, rc := range snap.RouteConfigs {
+		if rc.Name != "" {
+			routeConfigSet[rc.Name] = struct{}{}
+		}
+	}
+
 	// 1. Analyze Listeners (LDS).
 	primaryPort := uint16(0)
 	primaryAddr := ""
@@ -153,6 +160,19 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				Level:    SupportLevelSupported,
 				Note:     fmt.Sprintf("Maps directly to `listen %s`", listenSpec),
 			})
+		}
+
+		if l.RouteConfigName != "" {
+			if _, ok := routeConfigSet[l.RouteConfigName]; !ok {
+				add(CompatibilityFinding{
+					Category:    "listener",
+					Resource:    res,
+					Feature:     fmt.Sprintf("route_config_name:%s", l.RouteConfigName),
+					Level:       SupportLevelUnsupported,
+					Note:        "Referenced route_config_name is missing from snapshot.route_configs",
+					Remediation: "Include the referenced RDS RouteConfiguration in snapshot.route_configs",
+				})
+			}
 		}
 
 		for _, hf := range l.HttpFilters {
@@ -277,6 +297,28 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 
 				// Header matchers.
 				for _, hm := range r.Match.Headers {
+					if strings.HasPrefix(hm.Name, ":") {
+						add(CompatibilityFinding{
+							Category:    "route",
+							Resource:    rRes,
+							Feature:     fmt.Sprintf("header.pseudo:%s", hm.Name),
+							Level:       SupportLevelUnsupported,
+							Note:        fmt.Sprintf("Pseudo-header matcher %q is not translated by xDS bridge", hm.Name),
+							Remediation: "Replace pseudo-header matchers with native `.rut` guards (e.g. `req.method`, `@host`, `req.pathOnly`)",
+						})
+						continue
+					}
+					if err := validateHeaderName(hm.Name); err != nil {
+						add(CompatibilityFinding{
+							Category:    "route",
+							Resource:    rRes,
+							Feature:     fmt.Sprintf("header.invalid:%s", hm.Name),
+							Level:       SupportLevelUnsupported,
+							Note:        err.Error(),
+							Remediation: "Use a valid HTTP header token name",
+						})
+						continue
+					}
 					if hm.SafeRegexMatch != "" {
 						add(CompatibilityFinding{
 							Category:    "route",

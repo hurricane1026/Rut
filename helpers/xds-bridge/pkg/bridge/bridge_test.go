@@ -63,7 +63,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 				VirtualHosts: []xds.VirtualHost{
 					{
 						Name:    "api_vhost",
-						Domains: []string{"API.Example.COM.:8080"},
+						Domains: []string{"API.Example.COM."},
 						Routes: []xds.Route{
 							{
 								Name: "exact_health",
@@ -177,13 +177,13 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 		`req.pathOnly.hasPrefix("/api/")`,
 		`req.header("X-Canary") != nil && req.header("X-Canary").or("") == ""`,
 		`req.header("X-Trace") != nil`,
-		`load_balance: .leastRequests, target_transform: { strip_prefix: "/api/v1", replace_prefix: "/v2", mode: .rawPrefix }`,
+		`load_balance: .leastRequests, target_transform: { strip_prefix: "/api/v1/", replace_prefix: "/v2", mode: .rawPrefix }`,
 		`load_balance: .roundRobin`,
 		`@host("legacy.example.com") route "/docs"`,
 		`"https://docs.example.com:8443" + req.path`,
 		`let resp = response(308)`,
 		`func redirectAuthorityHost(_ rawHost: str) -> str`,
-		`"/new" + req.path.trimPrefix("/old")`,
+		`"/new" + req.path.trimPrefix("/old/")`,
 		`return 204`,
 	}
 	for _, want := range expectedSnippets {
@@ -337,6 +337,54 @@ func TestTranslateSnapshotPreservesDeclarationOrderAndVhostIsolation(t *testing.
 	}
 	if !strings.Contains(src, `@host("isolated.example.com") route "/" { return 404 }`) {
 		t.Errorf("expected isolated.example.com root 404 catch-all:\n%s", src)
+	}
+}
+
+func TestTranslateSnapshotPreservesLiteralPrefixRewriteBoundaries(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:  []xds.Cluster{{Name: "svc"}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "svc",
+			Endpoints:   []xds.LocalityLbEndpoints{{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080}}}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "vh",
+				Domains: []string{"*"},
+				Routes: []xds.Route{
+					{
+						Name:  "slash_to_noslash",
+						Match: xds.RouteMatch{Prefix: "/api/"},
+						Route: &xds.RouteAction{Cluster: "svc", PrefixRewrite: "/v2"},
+					},
+					{
+						Name:  "slash_to_slash",
+						Match: xds.RouteMatch{Prefix: "/admin/"},
+						Route: &xds.RouteAction{Cluster: "svc", PrefixRewrite: "/internal/"},
+					},
+					{
+						Name:  "root_to_noslash",
+						Match: xds.RouteMatch{Prefix: "/"},
+						Route: &xds.RouteAction{Cluster: "svc", PrefixRewrite: "/pref"},
+					},
+				},
+			}},
+		}},
+	}
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	for _, want := range []string{
+		`target_transform: { strip_prefix: "/api/", replace_prefix: "/v2", mode: .rawPrefix }`,
+		`target_transform: { strip_prefix: "/admin/", replace_prefix: "/internal/", mode: .rawPrefix }`,
+		`target_transform: { strip_prefix: "/", replace_prefix: "/pref", mode: .rawPrefix }`,
+	} {
+		if !strings.Contains(res.RutSource, want) {
+			t.Errorf("expected generated .rut source to contain %q\n--- generated ---\n%s", want, res.RutSource)
+		}
 	}
 }
 
@@ -559,6 +607,66 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 				}},
 			},
 			wantSub: "weighted_clusters with 2 active clusters is unsupported",
+		},
+		{
+			name: "pseudo_header_method_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{
+								Prefix:  "/",
+								Headers: []xds.HeaderMatcher{{Name: ":method", ExactMatch: strPtr("POST")}},
+							},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: `pseudo-header matcher ":method" is unsupported`,
+		},
+		{
+			name: "port_qualified_vhost_domain_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"admin.example.com:8443"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{Prefix: "/"},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: `port-qualified domain "admin.example.com:8443" is unsupported`,
+		},
+		{
+			name: "port_qualified_wildcard_domain_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*:8080"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{Prefix: "/"},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: `port-qualified wildcard domain "*:8080" is unsupported`,
 		},
 		{
 			name: "unknown_cluster_ref_rejected",
