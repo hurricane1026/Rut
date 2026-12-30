@@ -1,0 +1,1561 @@
+package bridge
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/hurricane1026/Rut/helpers/xds-bridge/pkg/xds"
+)
+
+const (
+	// Rut compiler static emission bounds.
+	MaxStaticUpstreamBackends = 8
+	MaxUpstreams              = 32
+	MaxRoutes                 = 128
+	MaxRouteStatements        = 20
+	MaxBlockStatements        = 8
+	MaxRouteGuards            = 8
+)
+
+// Diagnostic reports a structured error or warning produced during translation.
+type Diagnostic struct {
+	Severity string `json:"severity"` // "error" or "warning"
+	Resource string `json:"resource"`
+	Message  string `json:"message"`
+}
+
+func (d Diagnostic) String() string {
+	return fmt.Sprintf("[%s] %s: %s", d.Severity, d.Resource, d.Message)
+}
+
+// TranslationError wraps one or more fail-closed Diagnostics.
+type TranslationError struct {
+	Diagnostics []Diagnostic
+}
+
+func (e *TranslationError) Error() string {
+	if len(e.Diagnostics) == 0 {
+		return "xds bridge: translation failed"
+	}
+	parts := make([]string, len(e.Diagnostics))
+	for i, d := range e.Diagnostics {
+		parts[i] = d.String()
+	}
+	return "xds bridge: " + strings.Join(parts, "; ")
+}
+
+// ClusterBinding binds an Envoy Cluster to a deterministic 1-based Rut upstream_id.
+type ClusterBinding struct {
+	Name           string   `json:"name"`
+	UpstreamID     uint32   `json:"upstreamId"`
+	UpstreamName   string   `json:"upstreamName"`
+	LbPolicy       string   `json:"lbPolicy"`
+	IPv4Endpoints  []string `json:"ipv4Endpoints,omitempty"`
+	TotalEndpoints int      `json:"totalEndpoints"`
+}
+
+// TranslationResult is the deterministic output of TranslateSnapshot.
+type TranslationResult struct {
+	VersionInfo     string            `json:"versionInfo,omitempty"`
+	ListenPort      uint16            `json:"listenPort"`
+	ClusterIDs      map[string]uint32 `json:"clusterIds"`
+	OrderedClusters []ClusterBinding  `json:"clusters"`
+	RutSource       string            `json:"-"`
+	Diagnostics     []Diagnostic      `json:"diagnostics,omitempty"`
+}
+
+type resolvedRoute struct {
+	origIndex     int
+	vhostName     string
+	routeName     string
+	hostScope     string // "" for wildcard "*", or normalized hostname / "*.domain"
+	isExact       bool
+	pathValue     string
+	headers       []xds.HeaderMatcher
+	clusterName   string
+	clusterID     uint32
+	prefixRewrite string
+	directResp    *xds.DirectResponseAction
+	redirect      *xds.RedirectAction
+}
+
+// TranslateSnapshot deterministically translates an Envoy v3 xDS Snapshot into
+// deterministic cluster->upstream_id bindings and valid Rutlang (.rut) source.
+// Unsupported or unsafe configurations fail closed with a *TranslationError.
+func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
+	if snap == nil {
+		return nil, errors.New("xds bridge: nil snapshot")
+	}
+
+	var errs []Diagnostic
+	var warnings []Diagnostic
+
+	// 1. Validate LDS listeners (single primary cleartext HTTP port, fail-closed on TLS/multi-port).
+	listenPort := uint16(8080)
+	listenPortSet := false
+	referencedRouteConfigs := make(map[string]struct{})
+
+	for i, l := range snap.Listeners {
+		resName := fmt.Sprintf("listener/%s", l.Name)
+		if l.Name == "" {
+			resName = fmt.Sprintf("listener[%d]", i)
+		}
+		proto := strings.ToUpper(strings.TrimSpace(l.Protocol))
+		if l.TLS || proto == "HTTPS" || proto == "TLS" {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: resName,
+				Message:  "TLS/HTTPS listener is rejected fail-closed by cleartext xDS bridge (configure native Rut tls or SDS support)",
+			})
+			continue
+		}
+		if proto != "" && proto != "HTTP" {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: resName,
+				Message:  fmt.Sprintf("unsupported listener protocol %q (only HTTP is supported)", l.Protocol),
+			})
+			continue
+		}
+		if l.Port == 0 {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: resName,
+				Message:  "listener port must be > 0",
+			})
+			continue
+		}
+		if listenPortSet && l.Port != listenPort {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: resName,
+				Message:  fmt.Sprintf("multiple distinct HTTP listener ports (%d != %d) are unsupported by single-listener .rut output", l.Port, listenPort),
+			})
+			continue
+		}
+		listenPort = l.Port
+		listenPortSet = true
+		if l.RouteConfigName != "" {
+			referencedRouteConfigs[l.RouteConfigName] = struct{}{}
+		}
+	}
+
+	// 2. Index CDS clusters and assign deterministic 1-based upstream_ids.
+	clusterByName := make(map[string]xds.Cluster, len(snap.Clusters))
+	clusterNames := make([]string, 0, len(snap.Clusters))
+	for i, c := range snap.Clusters {
+		if strings.TrimSpace(c.Name) == "" {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("cluster[%d]", i),
+				Message:  "cluster name must not be empty",
+			})
+			continue
+		}
+		if _, dup := clusterByName[c.Name]; dup {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("cluster/%s", c.Name),
+				Message:  "duplicate cluster name",
+			})
+			continue
+		}
+		clusterByName[c.Name] = c
+		clusterNames = append(clusterNames, c.Name)
+	}
+	sort.Strings(clusterNames)
+
+	clusterIDs := make(map[string]uint32, len(clusterNames))
+	for idx, name := range clusterNames {
+		clusterIDs[name] = uint32(idx + 1)
+	}
+
+	// 3. Resolve active RDS RouteConfigurations.
+	rcByName := make(map[string]xds.RouteConfiguration, len(snap.RouteConfigs))
+	for _, rc := range snap.RouteConfigs {
+		rcByName[rc.Name] = rc
+	}
+	var activeRCs []xds.RouteConfiguration
+	if len(referencedRouteConfigs) > 0 {
+		refNames := make([]string, 0, len(referencedRouteConfigs))
+		for name := range referencedRouteConfigs {
+			refNames = append(refNames, name)
+		}
+		sort.Strings(refNames)
+		for _, name := range refNames {
+			rc, ok := rcByName[name]
+			if !ok {
+				errs = append(errs, Diagnostic{
+					Severity: "error",
+					Resource: fmt.Sprintf("route_config/%s", name),
+					Message:  "referenced route_config_name not found in snapshot.route_configs",
+				})
+				continue
+			}
+			activeRCs = append(activeRCs, rc)
+		}
+	} else {
+		activeRCs = snap.RouteConfigs
+	}
+
+	// 4. Validate and expand RDS VirtualHosts & Routes.
+	var routes []resolvedRoute
+	origIdx := 0
+
+	for _, rc := range activeRCs {
+		for vi, vh := range rc.VirtualHosts {
+			vhRes := fmt.Sprintf("route_config/%s/virtual_host/%s", rc.Name, vh.Name)
+			if vh.Name == "" {
+				vhRes = fmt.Sprintf("route_config/%s/virtual_host[%d]", rc.Name, vi)
+			}
+			if len(vh.Domains) == 0 {
+				errs = append(errs, Diagnostic{
+					Severity: "error",
+					Resource: vhRes,
+					Message:  "virtual_host must declare at least one domain",
+				})
+				continue
+			}
+
+			hostScopes := make([]string, 0, len(vh.Domains))
+			seenDomain := make(map[string]struct{}, len(vh.Domains))
+			for _, rawDomain := range vh.Domains {
+				norm, err := normalizeEnvoyDomain(rawDomain)
+				if err != nil {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: vhRes,
+						Message:  err.Error(),
+					})
+					continue
+				}
+				if _, dup := seenDomain[norm]; !dup {
+					seenDomain[norm] = struct{}{}
+					hostScopes = append(hostScopes, norm)
+				}
+			}
+
+			for ri, r := range vh.Routes {
+				rRes := fmt.Sprintf("%s/route[%d]", vhRes, ri)
+				if r.Name != "" {
+					rRes = fmt.Sprintf("%s/route/%s", vhRes, r.Name)
+				}
+
+				if r.Match.SafeRegex != "" {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  fmt.Sprintf("safe_regex path match %q is unsupported (fail-closed)", r.Match.SafeRegex),
+					})
+					continue
+				}
+				if r.Match.Path != "" && r.Match.Prefix != "" {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  "route match cannot specify both path and prefix",
+					})
+					continue
+				}
+				if r.Match.Path == "" && r.Match.Prefix == "" {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  "route match must specify either path or prefix",
+					})
+					continue
+				}
+
+				isExact := r.Match.Path != ""
+				pathVal := r.Match.Prefix
+				if isExact {
+					pathVal = r.Match.Path
+				}
+				if err := validatePath(pathVal); err != nil {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  err.Error(),
+					})
+					continue
+				}
+
+				headerOK := true
+				for _, hm := range r.Match.Headers {
+					if hm.SafeRegexMatch != "" {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("header %q safe_regex_match %q is unsupported (fail-closed)", hm.Name, hm.SafeRegexMatch),
+						})
+						headerOK = false
+						continue
+					}
+					if err := validateHeaderName(hm.Name); err != nil {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  err.Error(),
+						})
+						headerOK = false
+						continue
+					}
+					if (hm.ExactMatch == nil) == (hm.PresentMatch == nil) {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("header %q must specify exactly one of exact_match or present_match", hm.Name),
+						})
+						headerOK = false
+						continue
+					}
+				}
+				if !headerOK {
+					continue
+				}
+
+				actionCount := 0
+				if r.Route != nil {
+					actionCount++
+				}
+				if r.DirectResponse != nil {
+					actionCount++
+				}
+				if r.Redirect != nil {
+					actionCount++
+				}
+				if actionCount != 1 {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  "route must specify exactly one of route, direct_response, or redirect",
+					})
+					continue
+				}
+
+				var clusterName string
+				var clusterID uint32
+				var prefixRewrite string
+				if r.Route != nil {
+					if r.Route.Cluster != "" && r.Route.WeightedClusters != nil {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  "route action cannot specify both cluster and weighted_clusters",
+						})
+						continue
+					}
+					if r.Route.WeightedClusters != nil {
+						var activeClusters []xds.ClusterWeight
+						for _, cw := range r.Route.WeightedClusters.Clusters {
+							if cw.Weight > 0 {
+								activeClusters = append(activeClusters, cw)
+							}
+						}
+						if len(activeClusters) == 0 {
+							errs = append(errs, Diagnostic{
+								Severity: "error",
+								Resource: rRes,
+								Message:  "weighted_clusters has no clusters with weight > 0",
+							})
+							continue
+						}
+						if len(activeClusters) > 1 {
+							errs = append(errs, Diagnostic{
+								Severity: "error",
+								Resource: rRes,
+								Message:  fmt.Sprintf("weighted_clusters with %d active clusters is unsupported (fail-closed; refusing to drop clusters)", len(activeClusters)),
+							})
+							continue
+						}
+						clusterName = activeClusters[0].Name
+					} else {
+						clusterName = r.Route.Cluster
+					}
+					if clusterName == "" {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  "route action missing target cluster",
+						})
+						continue
+					}
+					uid, ok := clusterIDs[clusterName]
+					if !ok {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("unknown cluster reference %q", clusterName),
+						})
+						continue
+					}
+					clusterID = uid
+					if r.Route.PrefixRewrite != "" {
+						if err := validateRewritePath(r.Route.PrefixRewrite); err != nil {
+							errs = append(errs, Diagnostic{
+								Severity: "error",
+								Resource: rRes,
+								Message:  fmt.Sprintf("prefix_rewrite: %v", err),
+							})
+							continue
+						}
+						prefixRewrite = r.Route.PrefixRewrite
+					}
+				}
+
+				if r.DirectResponse != nil {
+					if r.DirectResponse.Status < 100 || r.DirectResponse.Status > 599 {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("direct_response status %d out of range [100, 599]", r.DirectResponse.Status),
+						})
+						continue
+					}
+				}
+
+				if r.Redirect != nil {
+					if err := validateRedirect(r.Redirect); err != nil {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  err.Error(),
+						})
+						continue
+					}
+				}
+
+				for _, hs := range hostScopes {
+					routes = append(routes, resolvedRoute{
+						origIndex:     origIdx,
+						vhostName:     vh.Name,
+						routeName:     r.Name,
+						hostScope:     hs,
+						isExact:       isExact,
+						pathValue:     pathVal,
+						headers:       append([]xds.HeaderMatcher(nil), r.Match.Headers...),
+						clusterName:   clusterName,
+						clusterID:     clusterID,
+						prefixRewrite: prefixRewrite,
+						directResp:    r.DirectResponse,
+						redirect:      r.Redirect,
+					})
+					origIdx++
+				}
+			}
+		}
+	}
+
+	if len(errs) > 0 {
+		return nil, &TranslationError{Diagnostics: errs}
+	}
+
+	// 5. Collect ready IPv4 endpoints per cluster for static .rut bootstrap emission.
+	edsByCluster := make(map[string][]xds.ClusterLoadAssignment, len(snap.Endpoints))
+	for _, cla := range snap.Endpoints {
+		edsByCluster[cla.ClusterName] = append(edsByCluster[cla.ClusterName], cla)
+	}
+
+	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
+	for _, name := range clusterNames {
+		c := clusterByName[name]
+		uid := clusterIDs[name]
+		lbPolicy, adaptedNote := mapLbPolicy(c.LbPolicy)
+		if adaptedNote != "" {
+			warnings = append(warnings, Diagnostic{
+				Severity: "warning",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  adaptedNote,
+			})
+		}
+		v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
+		orderedClusters = append(orderedClusters, ClusterBinding{
+			Name:           name,
+			UpstreamID:     uid,
+			UpstreamName:   fmt.Sprintf("cluster_%d", uid),
+			LbPolicy:       lbPolicy,
+			IPv4Endpoints:  v4,
+			TotalEndpoints: total,
+		})
+	}
+
+	rutSource, err := emitRutSource(listenPort, orderedClusters, routes)
+	if err != nil {
+		return nil, &TranslationError{
+			Diagnostics: []Diagnostic{{
+				Severity: "error",
+				Resource: "codegen",
+				Message:  err.Error(),
+			}},
+		}
+	}
+
+	return &TranslationResult{
+		VersionInfo:     snap.VersionInfo,
+		ListenPort:      listenPort,
+		ClusterIDs:      clusterIDs,
+		OrderedClusters: orderedClusters,
+		RutSource:       rutSource,
+		Diagnostics:     warnings,
+	}, nil
+}
+
+func mapLbPolicy(raw string) (string, string) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "ROUND_ROBIN":
+		return ".roundRobin", ""
+	case "LEAST_REQUEST":
+		return ".leastRequests", ""
+	default:
+		return ".roundRobin", fmt.Sprintf("lb_policy %q adapted to .roundRobin in static .rut emission", raw)
+	}
+}
+
+func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]string, int) {
+	v4Set := make(map[string]struct{})
+	total := 0
+	for _, cla := range assignments {
+		for _, loc := range cla.Endpoints {
+			for _, ep := range loc.LbEndpoints {
+				st := strings.ToUpper(strings.TrimSpace(ep.HealthStatus))
+				if st == "UNHEALTHY" || st == "DRAINING" {
+					continue
+				}
+				if ep.Port == 0 {
+					continue
+				}
+				addr, err := netip.ParseAddr(strings.TrimSpace(ep.Address))
+				if err != nil || addr.Zone() != "" {
+					continue
+				}
+				total++
+				if addr.Is4() {
+					v4Set[fmt.Sprintf("%s:%d", addr.String(), ep.Port)] = struct{}{}
+				}
+			}
+		}
+	}
+	v4 := make([]string, 0, len(v4Set))
+	for ep := range v4Set {
+		v4 = append(v4, ep)
+	}
+	sort.Strings(v4)
+	return v4, total
+}
+
+// normalizeEnvoyDomain normalizes an Envoy VirtualHost domain:
+//   - "*" -> "" (global wildcard scope)
+//   - ASCII lowercase, strips optional :port, strips trailing dot "."
+//   - Allows exact hostnames and "*.example.com" prefix wildcards
+//   - Rejects empty domains, invalid ports, or suffix/mid wildcards fail-closed.
+func normalizeEnvoyDomain(raw string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	if d == "" {
+		return "", errors.New("empty virtual_host domain")
+	}
+	if d == "*" {
+		return "", nil
+	}
+	if strings.HasPrefix(d, "*:") {
+		// "*:<port>" matches any host on the listener port -> global scope.
+		portStr := d[2:]
+		if portStr == "" || !allDigits(portStr) {
+			return "", fmt.Errorf("invalid wildcard domain port %q", raw)
+		}
+		return "", nil
+	}
+
+	// Strip optional :port (handling bracketed IPv6 if present).
+	host := d
+	if strings.HasPrefix(host, "[") {
+		closeIdx := strings.IndexByte(host, ']')
+		if closeIdx <= 1 {
+			return "", fmt.Errorf("malformed bracketed domain %q", raw)
+		}
+		tail := host[closeIdx+1:]
+		if tail != "" {
+			if !strings.HasPrefix(tail, ":") || len(tail) == 1 || !allDigits(tail[1:]) {
+				return "", fmt.Errorf("invalid domain port %q", raw)
+			}
+		}
+		host = host[:closeIdx+1]
+	} else if colonIdx := strings.LastIndexByte(host, ':'); colonIdx >= 0 {
+		portStr := host[colonIdx+1:]
+		if portStr == "" || !allDigits(portStr) {
+			return "", fmt.Errorf("invalid domain port %q", raw)
+		}
+		host = host[:colonIdx]
+	}
+
+	host = strings.TrimSuffix(host, ".")
+	if host == "" {
+		return "", fmt.Errorf("empty host in domain %q", raw)
+	}
+
+	if strings.Contains(host, "*") {
+		if !strings.HasPrefix(host, "*.") || len(host) <= 2 || strings.Contains(host[2:], "*") {
+			return "", fmt.Errorf("unsupported wildcard domain pattern %q (only '*' or '*.domain' supported)", raw)
+		}
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] < 0x20 || host[i] == 0x7f || host[i] == '"' || host[i] == '\\' || host[i] == ' ' {
+			return "", fmt.Errorf("domain %q contains disallowed character", raw)
+		}
+	}
+	return host, nil
+}
+
+func allDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func validatePath(p string) error {
+	if p == "" || p[0] != '/' {
+		return fmt.Errorf("path %q must start with '/'", p)
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f || p[i] == '"' || p[i] == '\\' {
+			return fmt.Errorf("path %q contains disallowed byte 0x%02x", p, p[i])
+		}
+	}
+	// Reject segments starting with ':' or '*' so they cannot become RouteTrie
+	// capture parameters or catch-all wildcards.
+	for _, seg := range strings.Split(p, "/") {
+		if strings.HasPrefix(seg, ":") || strings.HasPrefix(seg, "*") {
+			return fmt.Errorf("path %q contains disallowed literal segment %q (would become RouteTrie capture)", p, seg)
+		}
+	}
+	return nil
+}
+
+func validateRewritePath(p string) error {
+	if p == "" || p[0] != '/' {
+		return fmt.Errorf("path %q must start with '/'", p)
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f || p[i] == '"' || p[i] == '\\' {
+			return fmt.Errorf("path %q contains disallowed byte 0x%02x", p, p[i])
+		}
+	}
+	return nil
+}
+
+func validateHeaderName(name string) error {
+	if name == "" {
+		return errors.New("header matcher name must not be empty")
+	}
+	for i := 0; i < len(name); i++ {
+		if name[i] <= 0x20 || name[i] >= 0x7f || name[i] == '"' || name[i] == '\\' {
+			return fmt.Errorf("header matcher name %q contains disallowed byte 0x%02x", name, name[i])
+		}
+	}
+	return nil
+}
+
+func validateRedirect(rd *xds.RedirectAction) error {
+	if rd.ResponseCode != 0 {
+		switch rd.ResponseCode {
+		case 301, 302, 303, 307, 308:
+		default:
+			return fmt.Errorf("unsupported redirect response_code %d", rd.ResponseCode)
+		}
+	}
+	if rd.SchemeRedirect != "" {
+		s := strings.ToLower(strings.TrimSpace(rd.SchemeRedirect))
+		if s != "http" && s != "https" {
+			return fmt.Errorf("unsupported redirect scheme %q", rd.SchemeRedirect)
+		}
+	}
+	if rd.HostRedirect != "" {
+		for i := 0; i < len(rd.HostRedirect); i++ {
+			ch := rd.HostRedirect[i]
+			if ch <= 0x20 || ch >= 0x7f || ch == '"' || ch == '\\' || ch == '/' || ch == '?' || ch == '#' {
+				return fmt.Errorf("host_redirect %q contains disallowed character", rd.HostRedirect)
+			}
+		}
+	}
+	if rd.PathRedirect != "" && rd.PrefixRewrite != "" {
+		return errors.New("redirect cannot specify both path_redirect and prefix_rewrite")
+	}
+	if rd.PathRedirect != "" {
+		if err := validateRewritePath(rd.PathRedirect); err != nil {
+			return fmt.Errorf("path_redirect: %v", err)
+		}
+	}
+	if rd.PrefixRewrite != "" {
+		if err := validateRewritePath(rd.PrefixRewrite); err != nil {
+			return fmt.Errorf("prefix_rewrite: %v", err)
+		}
+	}
+	return nil
+}
+
+func routeTrieKey(p string) string {
+	parts := strings.Split(p, "/")
+	kept := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg != "" {
+			kept = append(kept, seg)
+		}
+	}
+	if len(kept) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(kept, "/")
+}
+
+func isStrictSegmentPrefix(ancestor, child string) bool {
+	if len(ancestor) >= len(child) {
+		return false
+	}
+	if ancestor == "/" {
+		return strings.HasPrefix(child, "/")
+	}
+	trimmed := strings.TrimSuffix(ancestor, "/")
+	if !strings.HasPrefix(child, trimmed) {
+		return false
+	}
+	return len(child) > len(trimmed) && child[len(trimmed)] == '/'
+}
+
+func hostScopeMatchesCandidate(candHostScope, groupScope string) bool {
+	if candHostScope == groupScope || candHostScope == "" {
+		return true
+	}
+	if !strings.HasPrefix(candHostScope, "*.") {
+		return false
+	}
+	suffix := candHostScope[1:]
+	if strings.HasPrefix(groupScope, "*.") {
+		groupSuffix := groupScope[1:]
+		return len(groupSuffix) > len(suffix) && strings.HasSuffix(groupSuffix, suffix)
+	}
+	return len(groupScope) > len(suffix) && strings.HasSuffix(groupScope, suffix)
+}
+
+func resolvedRouteLess(a, b resolvedRoute) bool {
+	// 1. More specific hostScope first (exact > longer wildcard > shorter wildcard > global "").
+	if (a.hostScope != "") != (b.hostScope != "") {
+		return a.hostScope != ""
+	}
+	if a.hostScope != "" && b.hostScope != "" {
+		aWild := strings.HasPrefix(a.hostScope, "*.")
+		bWild := strings.HasPrefix(b.hostScope, "*.")
+		if aWild != bWild {
+			return !aWild
+		}
+		if aWild && len(a.hostScope) != len(b.hostScope) {
+			return len(a.hostScope) > len(b.hostScope)
+		}
+	}
+	// 2. Deeper path first (ensures direct rules precede ancestor Prefix fallbacks).
+	aTrie := routeTrieKey(a.pathValue)
+	bTrie := routeTrieKey(b.pathValue)
+	if len(aTrie) != len(bTrie) {
+		return len(aTrie) > len(bTrie)
+	}
+	// 3. Exact before Prefix at the same path.
+	if a.isExact != b.isExact {
+		return a.isExact
+	}
+	// 4. Preserve original Envoy RDS declaration order.
+	return a.origIndex < b.origIndex
+}
+
+type prefixReplacementMode int
+
+const (
+	prefixReplaceNoOp prefixReplacementMode = iota
+	prefixReplaceSingle
+	prefixReplaceSplitBoundary
+)
+
+type prefixReplacementPlan struct {
+	mode       prefixReplacementMode
+	matchTrim  string
+	matchSlash string
+	replace    string
+}
+
+func planPrefixReplacement(matchPrefix, replacePrefix string) prefixReplacementPlan {
+	if replacePrefix == "" {
+		replacePrefix = "/"
+	}
+	matchTrim := strings.TrimRight(matchPrefix, "/")
+	repTrim := strings.TrimRight(replacePrefix, "/")
+
+	if matchTrim == "" {
+		if repTrim == "" {
+			return prefixReplacementPlan{mode: prefixReplaceNoOp}
+		}
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSingle,
+			matchTrim:  "/",
+			matchSlash: "/",
+			replace:    repTrim + "/",
+		}
+	}
+	if repTrim == "" {
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSplitBoundary,
+			matchTrim:  matchTrim,
+			matchSlash: matchTrim + "/",
+			replace:    "/",
+		}
+	}
+	if strings.HasSuffix(replacePrefix, "/") {
+		return prefixReplacementPlan{
+			mode:       prefixReplaceSplitBoundary,
+			matchTrim:  matchTrim,
+			matchSlash: matchTrim + "/",
+			replace:    repTrim + "/",
+		}
+	}
+	return prefixReplacementPlan{
+		mode:       prefixReplaceSingle,
+		matchTrim:  matchTrim,
+		matchSlash: matchTrim + "/",
+		replace:    repTrim,
+	}
+}
+
+const redirectAuthorityHostHelper = `func redirectAuthorityHost(_ rawHost: str) -> str {
+    let authority = rawHost.trim()
+    guard !authority.isEmpty else { nil }
+    if authority.hasPrefix("[") {
+        guard let closeIdx = authority.find("]") else { nil }
+        guard closeIdx > 1 else { nil }
+        let hostEnd = closeIdx + 1
+        guard !hostEnd.overflow else { nil }
+        guard let tail = authority.slice(hostEnd.value, authority.len) else { nil }
+        guard tail == "" || tail.matches(re"^:[0-9]*$") else { nil }
+        guard let host = authority.slice(0, hostEnd.value) else { nil }
+        host
+    } else {
+        if let colonIdx = authority.find(":") {
+            guard colonIdx > 0 else { nil }
+            guard let tail = authority.slice(colonIdx, authority.len) else { nil }
+            guard tail.matches(re"^:[0-9]*$") else { nil }
+            guard let host = authority.slice(0, colonIdx) else { nil }
+            host
+        } else {
+            authority
+        }
+    }
+}
+`
+
+const replacePathPrefixHelper = `func replacePathPrefix(_ path: str, _ pathOnly: str, _ matchTrim: str, _ matchSlash: str, _ replace: str) -> str {
+    if pathOnly == matchTrim {
+        replace + path.trimPrefix(matchTrim)
+    } else {
+        replace + path.trimPrefix(matchSlash)
+    }
+}
+`
+
+const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
+    if query == "" {
+        path
+    } else {
+        path + "?" + query
+    }
+}
+`
+
+type rutEmitState struct {
+	needsRedirectAuthorityHelper bool
+	needsReplacePrefixHelper     bool
+	needsAppendQueryHelper       bool
+}
+
+type activeRule struct {
+	route    resolvedRoute
+	conds    []string
+	redirect *xds.RedirectAction
+}
+
+func emitRutSource(
+	listenPort uint16,
+	clusters []ClusterBinding,
+	routes []resolvedRoute,
+) (string, error) {
+	var b strings.Builder
+	b.WriteString("// Generated by rut-xds-bridge. Do not edit manually.\n")
+	fmt.Fprintf(&b, "listen :%d\n\n", listenPort)
+
+	emittedUpstreams := 0
+	for _, c := range clusters {
+		if len(c.IPv4Endpoints) > 0 {
+			emittedUpstreams++
+		}
+	}
+	if emittedUpstreams > MaxUpstreams {
+		return "", fmt.Errorf("generated config has %d upstream declarations, exceeding Rut limit of %d", emittedUpstreams, MaxUpstreams)
+	}
+
+	clusterByID := make(map[uint32]ClusterBinding, len(clusters))
+	for _, c := range clusters {
+		clusterByID[c.UpstreamID] = c
+		fmt.Fprintf(&b, "// upstream_id=%d cluster=%s\n", c.UpstreamID, c.Name)
+		switch {
+		case len(c.IPv4Endpoints) == 0:
+			fmt.Fprintf(&b, "// no ready IPv4 endpoints for %s (managed via RUTE fast-path snapshot)\n", c.UpstreamName)
+		case len(c.IPv4Endpoints) == 1:
+			fmt.Fprintf(&b, "upstream %s at %s\n", c.UpstreamName, strconv.Quote(c.IPv4Endpoints[0]))
+		default:
+			emitEps := c.IPv4Endpoints
+			extra := 0
+			if len(emitEps) > MaxStaticUpstreamBackends {
+				extra = len(emitEps) - MaxStaticUpstreamBackends
+				emitEps = emitEps[:MaxStaticUpstreamBackends]
+			}
+			if extra > 0 {
+				fmt.Fprintf(&b, "// +%d additional endpoints managed via RUTE fast-path snapshot\n", extra)
+			}
+			b.WriteString("upstream ")
+			b.WriteString(c.UpstreamName)
+			b.WriteString(" {\n    backends: [")
+			for i, ep := range emitEps {
+				if i > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(strconv.Quote(ep))
+			}
+			b.WriteString("]\n}\n")
+		}
+	}
+	if len(clusters) > 0 {
+		b.WriteString("\n")
+	}
+
+	type routeGroupKey struct {
+		hostScope string
+		path      string
+	}
+
+	hostTriePaths := make(map[string]map[string]struct{})
+	hostScopeSet := make(map[string]struct{})
+	for _, r := range routes {
+		if r.hostScope != "" {
+			hostScopeSet[r.hostScope] = struct{}{}
+			if hostTriePaths[r.hostScope] == nil {
+				hostTriePaths[r.hostScope] = make(map[string]struct{})
+			}
+			hostTriePaths[r.hostScope][routeTrieKey(r.pathValue)] = struct{}{}
+		}
+	}
+
+	// Materialize synthetic dispatch nodes when a more-specific hostScope has a
+	// strict ancestor node that would intercept a descendant route from a
+	// less-specific hostScope (wildcard or global "").
+	sortedHostScopes := make([]string, 0, len(hostScopeSet))
+	for hs := range hostScopeSet {
+		sortedHostScopes = append(sortedHostScopes, hs)
+	}
+	sort.Strings(sortedHostScopes)
+
+	var syntheticKeys []routeGroupKey
+	syntheticSeen := make(map[routeGroupKey]struct{})
+	for _, hs := range sortedHostScopes {
+		ancestors := hostTriePaths[hs]
+		for _, cand := range routes {
+			if cand.hostScope == hs || !hostScopeMatchesCandidate(cand.hostScope, hs) {
+				continue
+			}
+			candTrie := routeTrieKey(cand.pathValue)
+			intercepted := false
+			for anc := range ancestors {
+				if isStrictSegmentPrefix(anc, candTrie) {
+					intercepted = true
+					break
+				}
+			}
+			if !intercepted {
+				continue
+			}
+			gk := routeGroupKey{hostScope: hs, path: candTrie}
+			if _, dup := syntheticSeen[gk]; !dup {
+				syntheticSeen[gk] = struct{}{}
+				syntheticKeys = append(syntheticKeys, gk)
+			}
+		}
+	}
+
+	var groupOrder []routeGroupKey
+	groups := make(map[routeGroupKey][]resolvedRoute)
+	hasGlobalRootCatchAll := false
+
+	for _, r := range routes {
+		gk := routeGroupKey{hostScope: r.hostScope, path: routeTrieKey(r.pathValue)}
+		if _, exists := groups[gk]; !exists {
+			groupOrder = append(groupOrder, gk)
+			groups[gk] = nil
+		}
+		groups[gk] = append(groups[gk], r)
+		if gk.hostScope == "" && gk.path == "/" {
+			hasGlobalRootCatchAll = true
+		}
+	}
+	for _, gk := range syntheticKeys {
+		if _, exists := groups[gk]; !exists {
+			groupOrder = append(groupOrder, gk)
+			groups[gk] = nil
+		}
+	}
+
+	emittedRoutes := len(groupOrder)
+	if !hasGlobalRootCatchAll {
+		emittedRoutes++
+	}
+	if emittedRoutes > MaxRoutes {
+		return "", fmt.Errorf("generated config has %d route handlers, exceeding Rut limit of %d", emittedRoutes, MaxRoutes)
+	}
+
+	var routesBuf strings.Builder
+	var state rutEmitState
+
+	for _, gk := range groupOrder {
+		direct := groups[gk]
+		combined := make([]resolvedRoute, 0, len(direct))
+		combined = append(combined, direct...)
+
+		// Append all applicable less-specific ancestor Prefix fallbacks and
+		// same-path less-specific hostScope fallbacks.
+		for _, cand := range routes {
+			candTrie := routeTrieKey(cand.pathValue)
+			if cand.hostScope == gk.hostScope && candTrie == gk.path {
+				continue
+			}
+			if !hostScopeMatchesCandidate(cand.hostScope, gk.hostScope) {
+				continue
+			}
+			isAncestor := !cand.isExact && isStrictSegmentPrefix(candTrie, gk.path)
+			isLessSpecificSamePath := candTrie == gk.path && cand.hostScope != gk.hostScope
+			if !isAncestor && !isLessSpecificSamePath {
+				continue
+			}
+			combined = append(combined, cand)
+		}
+
+		sort.SliceStable(combined, func(i, j int) bool {
+			return resolvedRouteLess(combined[i], combined[j])
+		})
+
+		if gk.hostScope != "" {
+			fmt.Fprintf(&routesBuf, "@host(%s) ", strconv.Quote(gk.hostScope))
+		}
+		fmt.Fprintf(&routesBuf, "route %s {\n", strconv.Quote(gk.path))
+
+		active := make([]activeRule, 0, len(combined))
+		var redirectIndices []int
+		unconditionalEmitted := false
+		for _, r := range combined {
+			conds := buildRouteConditions(r)
+			if r.redirect != nil {
+				redirectIndices = append(redirectIndices, len(active))
+			}
+			active = append(active, activeRule{route: r, conds: conds, redirect: r.redirect})
+			if len(conds) == 0 {
+				unconditionalEmitted = true
+				break
+			}
+		}
+
+		routeStmtCount := 0
+		if len(redirectIndices) > 1 {
+			return "", fmt.Errorf(
+				"route handler %q (host=%q): multiple Redirect rules (%d) in one route are unsupported because Rut allows at most one dynamic Response builder per route",
+				gk.path, gk.hostScope, len(redirectIndices),
+			)
+		}
+		if len(redirectIndices) == 1 {
+			redirIdx := redirectIndices[0]
+			redir := active[redirIdx]
+			guardCount := redirIdx
+			if len(redir.conds) > 0 {
+				guardCount++
+			}
+			if redir.redirect.HostRedirect == "" {
+				guardCount += 2
+			}
+			if guardCount > MaxRouteGuards {
+				return "", fmt.Errorf("route handler %q (host=%q): requires %d guard statements, exceeding Rut limit of %d", gk.path, gk.hostScope, guardCount, MaxRouteGuards)
+			}
+			for i := 0; i < redirIdx; i++ {
+				term, err := formatNonRedirectTerminator(active[i].route, clusterByID)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&routesBuf, "    guard !(%s) else { %s }\n", strings.Join(active[i].conds, " && "), term)
+				routeStmtCount++
+			}
+			if len(redir.conds) > 0 {
+				tail := active[redirIdx+1:]
+				elseBody, err := formatRedirectElseBody(tail, unconditionalEmitted, clusterByID, gk.path, gk.hostScope)
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&routesBuf, "    guard %s else { %s }\n", strings.Join(redir.conds, " && "), elseBody)
+				routeStmtCount++
+			}
+			routeStmtCount += emitRedirectAction(&routesBuf, "    ", listenPort, redir.route, redir.redirect, &state)
+		} else {
+			stmts, err := emitNonRedirectChain(&routesBuf, gk.path, gk.hostScope, active, unconditionalEmitted, clusterByID, &state)
+			if err != nil {
+				return "", err
+			}
+			routeStmtCount += stmts
+		}
+
+		if routeStmtCount > MaxRouteStatements {
+			return "", fmt.Errorf("route handler %q (host=%q): generated route has %d statements, exceeding Rut limit of %d", gk.path, gk.hostScope, routeStmtCount, MaxRouteStatements)
+		}
+		routesBuf.WriteString("}\n")
+	}
+
+	if !hasGlobalRootCatchAll {
+		routesBuf.WriteString("route \"/\" { return 404 }\n")
+	}
+
+	if state.needsRedirectAuthorityHelper {
+		b.WriteString(redirectAuthorityHostHelper)
+		b.WriteString("\n")
+	}
+	if state.needsReplacePrefixHelper {
+		b.WriteString(replacePathPrefixHelper)
+		b.WriteString("\n")
+	}
+	if state.needsAppendQueryHelper {
+		b.WriteString(appendQueryHelper)
+		b.WriteString("\n")
+	}
+	b.WriteString(routesBuf.String())
+
+	return b.String(), nil
+}
+
+func buildRouteConditions(r resolvedRoute) []string {
+	var conds []string
+	if r.isExact {
+		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.pathValue)))
+	}
+	for _, h := range r.headers {
+		qName := strconv.Quote(h.Name)
+		if h.ExactMatch != nil {
+			expr := fmt.Sprintf("req.header(%s) != nil && req.header(%s).or(\"\") == %s", qName, qName, strconv.Quote(*h.ExactMatch))
+			if h.InvertMatch {
+				expr = fmt.Sprintf("!(%s)", expr)
+			}
+			conds = append(conds, expr)
+		} else if h.PresentMatch != nil {
+			wantPresent := *h.PresentMatch != h.InvertMatch
+			if wantPresent {
+				conds = append(conds, fmt.Sprintf("req.header(%s) != nil", qName))
+			} else {
+				conds = append(conds, fmt.Sprintf("req.header(%s) == nil", qName))
+			}
+		}
+	}
+	return conds
+}
+
+func emitNonRedirectChain(
+	b *strings.Builder,
+	routePath string,
+	hostScope string,
+	active []activeRule,
+	unconditionalTail bool,
+	clusterByID map[uint32]ClusterBinding,
+	state *rutEmitState,
+) (int, error) {
+	conditionals := active
+	hasExplicitFallback := false
+	var explicitFallback resolvedRoute
+	if unconditionalTail {
+		conditionals = active[:len(active)-1]
+		hasExplicitFallback = true
+		explicitFallback = active[len(active)-1].route
+	}
+
+	if len(conditionals) == 0 {
+		if !hasExplicitFallback {
+			b.WriteString("    return 404\n")
+			return 1, nil
+		}
+		return emitRouteAction(b, "    ", explicitFallback, clusterByID)
+	}
+
+	emitCheckedBlock := func(indent string, r resolvedRoute) error {
+		stmts, err := emitRouteAction(b, indent, r, clusterByID)
+		if err != nil {
+			return err
+		}
+		if stmts > MaxBlockStatements {
+			return fmt.Errorf("route %q: conditional block has %d statements, exceeding Rut limit of %d", r.pathValue, stmts, MaxBlockStatements)
+		}
+		return nil
+	}
+
+	emitFallback := func(indent string) error {
+		if !hasExplicitFallback {
+			fmt.Fprintf(b, "%sreturn 404\n", indent)
+			return nil
+		}
+		return emitCheckedBlock(indent, explicitFallback)
+	}
+
+	if len(conditionals) == 1 {
+		fmt.Fprintf(b, "    if %s {\n", strings.Join(conditionals[0].conds, " && "))
+		if err := emitCheckedBlock("        ", conditionals[0].route); err != nil {
+			return 0, err
+		}
+		b.WriteString("    } else {\n")
+		if err := emitFallback("        "); err != nil {
+			return 0, err
+		}
+		b.WriteString("    }\n")
+		return 1, nil
+	}
+
+	useNestedTail := false
+	innerThenTerm := ""
+	innerElseTerm := "return 404"
+	if t, err := formatNonRedirectTerminator(conditionals[len(conditionals)-1].route, clusterByID); err == nil {
+		if !hasExplicitFallback {
+			useNestedTail = true
+			innerThenTerm = t
+		} else if ft, ferr := formatNonRedirectTerminator(explicitFallback, clusterByID); ferr == nil {
+			useNestedTail = true
+			innerThenTerm = t
+			innerElseTerm = ft
+		}
+	}
+
+	tailCount := 1
+	if useNestedTail {
+		tailCount = 2
+	}
+	guardCount := len(conditionals) - tailCount
+	if guardCount > MaxRouteGuards {
+		return 0, fmt.Errorf("route handler %q (host=%q): requires %d guard statements, exceeding Rut limit of %d", routePath, hostScope, guardCount, MaxRouteGuards)
+	}
+
+	routeStmts := 0
+	for i := 0; i < guardCount; i++ {
+		term, err := formatNonRedirectTerminator(conditionals[i].route, clusterByID)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Fprintf(b, "    guard !(%s) else { %s }\n", strings.Join(conditionals[i].conds, " && "), term)
+		routeStmts++
+	}
+
+	if useNestedTail {
+		outer := conditionals[guardCount]
+		inner := conditionals[guardCount+1]
+		fmt.Fprintf(b, "    if %s {\n", strings.Join(outer.conds, " && "))
+		if err := emitCheckedBlock("        ", outer.route); err != nil {
+			return 0, err
+		}
+		b.WriteString("    } else {\n")
+		fmt.Fprintf(b, "        if %s {\n", strings.Join(inner.conds, " && "))
+		fmt.Fprintf(b, "            %s\n", innerThenTerm)
+		b.WriteString("        } else {\n")
+		fmt.Fprintf(b, "            %s\n", innerElseTerm)
+		b.WriteString("        }\n")
+		b.WriteString("    }\n")
+		return routeStmts + 1, nil
+	}
+
+	last := conditionals[guardCount]
+	fmt.Fprintf(b, "    if %s {\n", strings.Join(last.conds, " && "))
+	if err := emitCheckedBlock("        ", last.route); err != nil {
+		return 0, err
+	}
+	b.WriteString("    } else {\n")
+	if err := emitFallback("        "); err != nil {
+		return 0, err
+	}
+	b.WriteString("    }\n")
+	return routeStmts + 1, nil
+}
+
+func formatRedirectElseBody(
+	tail []activeRule,
+	unconditionalTail bool,
+	clusterByID map[uint32]ClusterBinding,
+	routePath string,
+	hostScope string,
+) (string, error) {
+	if !unconditionalTail {
+		switch len(tail) {
+		case 0:
+			return "return 404", nil
+		case 1:
+			term, err := formatNonRedirectTerminator(tail[0].route, clusterByID)
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("if %s { %s } else { return 404 }", strings.Join(tail[0].conds, " && "), term), nil
+		default:
+			return "", fmt.Errorf("route handler %q (host=%q): too many conditional fallback rules (%d) after Redirect", routePath, hostScope, len(tail))
+		}
+	}
+	switch len(tail) {
+	case 1:
+		return formatNonRedirectTerminator(tail[0].route, clusterByID)
+	case 2:
+		t1, err := formatNonRedirectTerminator(tail[0].route, clusterByID)
+		if err != nil {
+			return "", err
+		}
+		t2, err := formatNonRedirectTerminator(tail[1].route, clusterByID)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("if %s { %s } else { %s }", strings.Join(tail[0].conds, " && "), t1, t2), nil
+	default:
+		return "", fmt.Errorf("route handler %q (host=%q): too many conditional fallback rules (%d) after Redirect", routePath, hostScope, len(tail)-1)
+	}
+}
+
+func formatDirectResponseBody(body string) string {
+	needsBytes := false
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' {
+			needsBytes = true
+			break
+		}
+	}
+	if !needsBytes {
+		return strconv.Quote(body)
+	}
+	var b strings.Builder
+	b.WriteString(`b"`)
+	for i := 0; i < len(body); i++ {
+		switch c := body[i]; c {
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		default:
+			if c < 0x20 || c >= 0x7f {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			} else {
+				b.WriteByte(c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func formatNonRedirectTerminator(r resolvedRoute, clusterByID map[uint32]ClusterBinding) (string, error) {
+	if r.directResp != nil {
+		if r.directResp.Body == "" {
+			return fmt.Sprintf("return %d", r.directResp.Status), nil
+		}
+		return fmt.Sprintf("return response(%d, body: %s)", r.directResp.Status, formatDirectResponseBody(r.directResp.Body)), nil
+	}
+	c, ok := clusterByID[r.clusterID]
+	if !ok || len(c.IPv4Endpoints) == 0 {
+		return "return 503", nil
+	}
+	if r.prefixRewrite != "" {
+		plan := planPrefixReplacement(r.pathValue, r.prefixRewrite)
+		switch plan.mode {
+		case prefixReplaceNoOp:
+			return fmt.Sprintf("return forward(%s, load_balance: %s)", c.UpstreamName, c.LbPolicy), nil
+		case prefixReplaceSingle:
+			return fmt.Sprintf(
+				"return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })",
+				c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
+			), nil
+		case prefixReplaceSplitBoundary:
+			return "", fmt.Errorf("route %q: split-boundary prefix_rewrite cannot be combined as a single guard terminator", r.pathValue)
+		}
+	}
+	return fmt.Sprintf("return forward(%s, load_balance: %s)", c.UpstreamName, c.LbPolicy), nil
+}
+
+func emitRouteAction(
+	b *strings.Builder,
+	indent string,
+	r resolvedRoute,
+	clusterByID map[uint32]ClusterBinding,
+) (int, error) {
+	if r.directResp != nil {
+		if r.directResp.Body == "" {
+			fmt.Fprintf(b, "%sreturn %d\n", indent, r.directResp.Status)
+		} else {
+			fmt.Fprintf(b, "%sreturn response(%d, body: %s)\n", indent, r.directResp.Status, formatDirectResponseBody(r.directResp.Body))
+		}
+		return 1, nil
+	}
+
+	c, ok := clusterByID[r.clusterID]
+	if !ok || len(c.IPv4Endpoints) == 0 {
+		fmt.Fprintf(b, "%s// upstream_id=%d (%s) has no ready IPv4 endpoints\n", indent, r.clusterID, r.clusterName)
+		fmt.Fprintf(b, "%sreturn 503\n", indent)
+		return 1, nil
+	}
+
+	if r.prefixRewrite != "" {
+		plan := planPrefixReplacement(r.pathValue, r.prefixRewrite)
+		switch plan.mode {
+		case prefixReplaceNoOp:
+			fmt.Fprintf(b, "%sreturn forward(%s, load_balance: %s)\n", indent, c.UpstreamName, c.LbPolicy)
+		case prefixReplaceSingle:
+			fmt.Fprintf(
+				b,
+				"%sreturn forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
+			)
+		case prefixReplaceSplitBoundary:
+			fmt.Fprintf(b, "%sif req.pathOnly == %s {\n", indent, strconv.Quote(plan.matchTrim))
+			fmt.Fprintf(
+				b,
+				"%s    return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchTrim), strconv.Quote(plan.replace),
+			)
+			fmt.Fprintf(b, "%s} else {\n", indent)
+			fmt.Fprintf(
+				b,
+				"%s    return forward(%s, load_balance: %s, target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix })\n",
+				indent, c.UpstreamName, c.LbPolicy, strconv.Quote(plan.matchSlash), strconv.Quote(plan.replace),
+			)
+			fmt.Fprintf(b, "%s}\n", indent)
+		}
+		return 1, nil
+	}
+
+	fmt.Fprintf(b, "%sreturn forward(%s, load_balance: %s)\n", indent, c.UpstreamName, c.LbPolicy)
+	return 1, nil
+}
+
+func resolveRedirectPort(rawScheme, scheme string, explicitPort, listenPort uint16) uint16 {
+	if explicitPort != 0 {
+		return explicitPort
+	}
+	if rawScheme != "" {
+		switch scheme {
+		case "http":
+			return 80
+		case "https":
+			return 443
+		}
+	}
+	return listenPort
+}
+
+func emitRedirectAction(
+	b *strings.Builder,
+	indent string,
+	listenPort uint16,
+	r resolvedRoute,
+	rd *xds.RedirectAction,
+	state *rutEmitState,
+) int {
+	status := rd.ResponseCode
+	if status == 0 {
+		status = 301
+	}
+
+	pathExpr := "req.path"
+	if rd.StripQuery {
+		pathExpr = "req.pathOnly"
+	}
+	staticPath := ""
+	isStaticPath := false
+
+	switch {
+	case rd.PathRedirect != "":
+		staticPath = rd.PathRedirect
+		isStaticPath = true
+		if rd.StripQuery {
+			pathExpr = strconv.Quote(staticPath)
+		} else {
+			state.needsAppendQueryHelper = true
+			pathExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(staticPath))
+		}
+	case rd.PrefixRewrite != "":
+		plan := planPrefixReplacement(r.pathValue, rd.PrefixRewrite)
+		srcPath := "req.path"
+		if rd.StripQuery {
+			srcPath = "req.pathOnly"
+		}
+		switch plan.mode {
+		case prefixReplaceNoOp:
+			pathExpr = srcPath
+		case prefixReplaceSingle:
+			pathExpr = fmt.Sprintf("%s + %s.trimPrefix(%s)", strconv.Quote(plan.replace), srcPath, strconv.Quote(plan.matchTrim))
+		case prefixReplaceSplitBoundary:
+			state.needsReplacePrefixHelper = true
+			pathExpr = fmt.Sprintf(
+				"replacePathPrefix(%s, req.pathOnly, %s, %s, %s)",
+				srcPath, strconv.Quote(plan.matchTrim), strconv.Quote(plan.matchSlash), strconv.Quote(plan.replace),
+			)
+		}
+	}
+
+	rawScheme := strings.ToLower(strings.TrimSpace(rd.SchemeRedirect))
+	if rd.HttpsRedirect {
+		rawScheme = "https"
+	}
+	scheme := rawScheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	port := resolveRedirectPort(rawScheme, scheme, rd.PortRedirect, listenPort)
+	portSuffix := ""
+	if port != 0 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
+		portSuffix = fmt.Sprintf(":%d", port)
+	}
+
+	var locExpr string
+	stmtCount := 0
+	if rd.HostRedirect != "" {
+		hostPart := rd.HostRedirect + portSuffix
+		if isStaticPath {
+			if rd.StripQuery {
+				locExpr = strconv.Quote(scheme + "://" + hostPart + staticPath)
+			} else {
+				locExpr = fmt.Sprintf("appendQuery(%s, req.queryString.or(\"\"))", strconv.Quote(scheme+"://"+hostPart+staticPath))
+			}
+		} else {
+			locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
+		}
+	} else {
+		state.needsRedirectAuthorityHelper = true
+		fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
+		fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
+		stmtCount += 2
+		if portSuffix != "" {
+			locExpr = fmt.Sprintf("%s + redirectHost + %s + %s", strconv.Quote(scheme+"://"), strconv.Quote(portSuffix), pathExpr)
+		} else {
+			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
+		}
+	}
+
+	fmt.Fprintf(b, "%slet resp = response(%d)\n", indent, status)
+	fmt.Fprintf(b, "%sresp.set(\"Location\", %s)\n", indent, locExpr)
+	fmt.Fprintf(b, "%sreturn resp\n", indent)
+	return stmtCount + 3
+}

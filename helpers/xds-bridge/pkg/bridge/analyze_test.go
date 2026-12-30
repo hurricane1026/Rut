@@ -1,0 +1,192 @@
+package bridge
+
+import (
+	"testing"
+
+	"github.com/hurricane1026/Rut/helpers/xds-bridge/pkg/xds"
+)
+
+func hasFinding(items []CompatibilityFinding, category, feature string) bool {
+	for _, f := range items {
+		if f.Category == category && f.Feature == feature {
+			return true
+		}
+	}
+	return false
+}
+
+func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
+	snap := &xds.Snapshot{
+		VersionInfo: "v99",
+		Listeners: []xds.Listener{
+			{
+				Name:     "http_main",
+				Port:     8080,
+				Protocol: "HTTP",
+				HttpFilters: []xds.HttpFilter{
+					{Name: "envoy.filters.http.jwt_authn"},
+					{Name: "envoy.filters.http.ext_authz"},
+					{Name: "envoy.filters.http.lua"},
+					{Name: "envoy.filters.http.router"},
+				},
+			},
+			{
+				Name: "https_tls",
+				Port: 8443,
+				TLS:  true,
+			},
+		},
+		HttpFilters: []xds.HttpFilter{
+			{Name: "envoy.filters.http.wasm"},
+			{Name: "envoy.filters.http.local_ratelimit"},
+		},
+		Clusters: []xds.Cluster{
+			{
+				Name:             "api",
+				Type:             "EDS",
+				LbPolicy:         "ROUND_ROBIN",
+				OutlierDetection: &xds.OutlierDetection{Consecutive5xx: 5},
+				HealthChecks:     []xds.HealthCheck{{Path: "/healthz"}},
+			},
+			{
+				Name:     "sticky",
+				Type:     "STRICT_DNS",
+				LbPolicy: "RING_HASH",
+			},
+		},
+		RouteConfigs: []xds.RouteConfiguration{
+			{
+				Name: "main",
+				VirtualHosts: []xds.VirtualHost{
+					{
+						Name:    "app",
+						Domains: []string{"app.example.com"},
+						Routes: []xds.Route{
+							{
+								Name:  "ok_route",
+								Match: xds.RouteMatch{Prefix: "/api"},
+								Route: &xds.RouteAction{Cluster: "api", PrefixRewrite: "/v1", TimeoutMs: 1500},
+							},
+							{
+								Name:  "regex_route",
+								Match: xds.RouteMatch{SafeRegex: "^/legacy/[0-9]+$"},
+								Route: &xds.RouteAction{Cluster: "api"},
+							},
+							{
+								Name:  "weighted_split",
+								Match: xds.RouteMatch{Prefix: "/canary"},
+								Route: &xds.RouteAction{
+									WeightedClusters: &xds.WeightedCluster{
+										Clusters: []xds.ClusterWeight{
+											{Name: "api", Weight: 90},
+											{Name: "sticky", Weight: 10},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	report := AnalyzeSnapshot(snap)
+	if report.ReadyForDirectMigration {
+		t.Fatalf("expected ReadyForDirectMigration=false when unsupported features exist")
+	}
+	if report.Summary.SupportedCount != len(report.Supported) ||
+		report.Summary.AdaptedCount != len(report.Adapted) ||
+		report.Summary.UnsupportedCount != len(report.Unsupported) {
+		t.Fatalf("summary counts do not match slice lengths: %+v", report.Summary)
+	}
+
+	// Supported checks.
+	if !hasFinding(report.Supported, "listener", "http_listener:8080") {
+		t.Errorf("expected supported http_listener:8080")
+	}
+	if !hasFinding(report.Supported, "http_filter", "envoy.filters.http.router") {
+		t.Errorf("expected supported envoy.filters.http.router")
+	}
+	if !hasFinding(report.Supported, "route", "action.prefix_rewrite") {
+		t.Errorf("expected supported action.prefix_rewrite")
+	}
+
+	// Adapted checks.
+	if !hasFinding(report.Adapted, "http_filter", "envoy.filters.http.jwt_authn") {
+		t.Errorf("expected adapted envoy.filters.http.jwt_authn")
+	}
+	if !hasFinding(report.Adapted, "http_filter", "envoy.filters.http.ext_authz") {
+		t.Errorf("expected adapted envoy.filters.http.ext_authz")
+	}
+	if !hasFinding(report.Adapted, "http_filter", "envoy.filters.http.local_ratelimit") {
+		t.Errorf("expected adapted envoy.filters.http.local_ratelimit")
+	}
+	if !hasFinding(report.Adapted, "cluster", "outlier_detection") {
+		t.Errorf("expected adapted outlier_detection")
+	}
+	if !hasFinding(report.Adapted, "cluster", "health_checks") {
+		t.Errorf("expected adapted health_checks")
+	}
+	if !hasFinding(report.Adapted, "cluster", "lb_policy:RING_HASH") {
+		t.Errorf("expected adapted lb_policy:RING_HASH")
+	}
+
+	// Unsupported checks.
+	for _, want := range [][2]string{
+		{"listener", "tls_listener"},
+		{"http_filter", "envoy.filters.http.lua"},
+		{"http_filter", "envoy.filters.http.wasm"},
+		{"route", "match.safe_regex"},
+		{"route", "action.weighted_clusters"},
+	} {
+		if !hasFinding(report.Unsupported, want[0], want[1]) {
+			t.Errorf("expected unsupported %s/%s", want[0], want[1])
+		}
+	}
+}
+
+func TestAnalyzeSnapshotReadyForDirectMigration(t *testing.T) {
+	snap := &xds.Snapshot{
+		VersionInfo: "v1",
+		Listeners: []xds.Listener{
+			{
+				Name:     "http",
+				Port:     8080,
+				Protocol: "HTTP",
+				HttpFilters: []xds.HttpFilter{
+					{Name: "envoy.filters.http.jwt_authn"},
+					{Name: "envoy.filters.http.router"},
+				},
+			},
+		},
+		Clusters: []xds.Cluster{
+			{Name: "backend", Type: "EDS", LbPolicy: "ROUND_ROBIN"},
+		},
+		RouteConfigs: []xds.RouteConfiguration{
+			{
+				Name: "main",
+				VirtualHosts: []xds.VirtualHost{
+					{
+						Name:    "default",
+						Domains: []string{"*"},
+						Routes: []xds.Route{
+							{
+								Match: xds.RouteMatch{Prefix: "/"},
+								Route: &xds.RouteAction{Cluster: "backend"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	report := AnalyzeSnapshot(snap)
+	if !report.ReadyForDirectMigration {
+		t.Fatalf("expected ReadyForDirectMigration=true, got unsupported=%+v", report.Unsupported)
+	}
+	if report.Summary.UnsupportedCount != 0 || report.Summary.AdaptedCount != 1 {
+		t.Fatalf("unexpected summary: %+v", report.Summary)
+	}
+}
