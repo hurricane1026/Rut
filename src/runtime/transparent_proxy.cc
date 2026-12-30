@@ -50,6 +50,21 @@ constexpr u8 kHttp11Suffix[kHttp1VersionSuffixBytes] = {
     '1',
 };
 
+constexpr u8 kIpv4MappedPrefix[12] = {
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0x00u,
+    0xffu,
+    0xffu,
+};
+
 struct HttpMethodToken {
     u8 bytes[kMaxHttpMethodBytes];
     i64 len;
@@ -212,6 +227,37 @@ WireProtocol detect_wire_protocol_with_timeout(const u8* data, i64 len, bool tim
     return kProto;
 }
 
+bool original_dst_lookup_family(const sockaddr_storage* local,
+                                i64 local_len,
+                                EndpointFamily* out_family) noexcept {
+    if (local == nullptr || out_family == nullptr) return false;
+    if (local_len <= 0 || local_len > range_constant<sizeof(sockaddr_storage)>().value()) {
+        return false;
+    }
+
+    if (local->ss_family == AF_INET) {
+        if (local_len < range_constant<sizeof(sockaddr_in)>().value()) return false;
+        *out_family = EndpointFamily::IPv4;
+        return true;
+    }
+
+    if (local->ss_family == AF_INET6) {
+        if (local_len < range_constant<sizeof(sockaddr_in6)>().value()) return false;
+        sockaddr_in6 sin6{};
+        __builtin_memcpy(&sin6, local, sizeof(sin6));
+        u8 ip6[16]{};
+        __builtin_memcpy(ip6, &sin6.sin6_addr, 16u);
+        if (bytes_match<12>(ip6, range_constant<12>(), kIpv4MappedPrefix)) {
+            *out_family = EndpointFamily::IPv4;
+        } else {
+            *out_family = EndpointFamily::IPv6;
+        }
+        return true;
+    }
+
+    return false;
+}
+
 bool parse_original_dst_sockaddr(const sockaddr_storage* ss,
                                  i64 ss_len,
                                  EndpointAddr* out) noexcept {
@@ -259,16 +305,16 @@ core::Expected<EndpointAddr, Error> recover_original_dst(i64 fd) noexcept {
         return core::make_unexpected(Error::from_errno(Error::Source::Socket));
     }
 
-    int level = 0;
-    int optname = 0;
-    if (local_addr.ss_family == AF_INET) {
-        level = SOL_IP;
-        optname = SO_ORIGINAL_DST;
-    } else if (local_addr.ss_family == AF_INET6) {
+    EndpointFamily lookup_family = EndpointFamily::IPv4;
+    if (!original_dst_lookup_family(&local_addr, range_int{local_len}.value(), &lookup_family)) {
+        return core::make_unexpected(Error::make(EAFNOSUPPORT, Error::Source::Socket));
+    }
+
+    int level = SOL_IP;
+    int optname = SO_ORIGINAL_DST;
+    if (lookup_family == EndpointFamily::IPv6) {
         level = SOL_IPV6;
         optname = IP6T_SO_ORIGINAL_DST;
-    } else {
-        return core::make_unexpected(Error::make(EAFNOSUPPORT, Error::Source::Socket));
     }
 
     sockaddr_storage orig_dst{};

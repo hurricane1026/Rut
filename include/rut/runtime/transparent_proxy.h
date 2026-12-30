@@ -32,6 +32,15 @@ enum class WireProtocol : u8 {
                                                              i64 len,
                                                              bool timed_out) noexcept;
 
+// Determines the conntrack lookup family (IPv4 vs IPv6) from the socket's local
+// address returned by getsockname(). IPv4 connections accepted on a dual-stack
+// AF_INET6 listener (IPV6_V6ONLY=0) have an IPv4-mapped IPv6 local address
+// (::ffff:a.b.c.d) and must query SOL_IP / SO_ORIGINAL_DST rather than
+// SOL_IPV6 / IP6T_SO_ORIGINAL_DST.
+[[nodiscard]] bool original_dst_lookup_family(const sockaddr_storage* local,
+                                              i64 local_len,
+                                              EndpointFamily* out_family) noexcept;
+
 // Converts a sockaddr_storage recovered from SO_ORIGINAL_DST / IP6T_SO_ORIGINAL_DST
 // into a validated EndpointAddr (IPv4 or IPv6, non-zero port, weight=1, zone_id=0, flags=0).
 [[nodiscard]] bool parse_original_dst_sockaddr(const sockaddr_storage* ss,

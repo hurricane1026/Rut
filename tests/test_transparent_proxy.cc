@@ -308,6 +308,127 @@ TEST(transparent_proxy, parse_original_dst_sockaddr_ipv4_ipv6_and_rejections) {
         !parse_original_dst_sockaddr(&ss4, range_constant<sizeof(sockaddr_in)>().value(), nullptr));
 }
 
+TEST(transparent_proxy, original_dst_lookup_family_dual_stack_v4mapped) {
+    // Native AF_INET -> EndpointFamily::IPv4
+    sockaddr_in sin4{};
+    sin4.sin_family = AF_INET;
+    sin4.sin_port = htons(15001u);
+    sin4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sockaddr_storage ss4{};
+    memcpy(&ss4, &sin4, sizeof(sin4));
+
+    EndpointFamily family = EndpointFamily::IPv6;
+    CHECK(original_dst_lookup_family(&ss4, range_constant<sizeof(sockaddr_in)>().value(), &family));
+    CHECK_EQ(std::to_underlying(family), std::to_underlying(EndpointFamily::IPv4));
+
+    // IPv4-mapped AF_INET6 (::ffff:127.0.0.1) on dual-stack listener -> EndpointFamily::IPv4
+    const u8 kV4Mapped[16] = {
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0xffu,
+        0xffu,
+        127u,
+        0u,
+        0u,
+        1u,
+    };
+    sockaddr_in6 sin6_mapped{};
+    sin6_mapped.sin6_family = AF_INET6;
+    sin6_mapped.sin6_port = htons(15001u);
+    memcpy(&sin6_mapped.sin6_addr, kV4Mapped, 16u);
+    sockaddr_storage ss6_mapped{};
+    memcpy(&ss6_mapped, &sin6_mapped, sizeof(sin6_mapped));
+
+    family = EndpointFamily::IPv6;
+    CHECK(original_dst_lookup_family(
+        &ss6_mapped, range_constant<sizeof(sockaddr_in6)>().value(), &family));
+    CHECK_EQ(std::to_underlying(family), std::to_underlying(EndpointFamily::IPv4));
+
+    // Native IPv6 loopback (::1) -> EndpointFamily::IPv6
+    const u8 kV6Loopback[16] = {
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x01u,
+    };
+    sockaddr_in6 sin6_lo{};
+    sin6_lo.sin6_family = AF_INET6;
+    sin6_lo.sin6_port = htons(15001u);
+    memcpy(&sin6_lo.sin6_addr, kV6Loopback, 16u);
+    sockaddr_storage ss6_lo{};
+    memcpy(&ss6_lo, &sin6_lo, sizeof(sin6_lo));
+
+    family = EndpointFamily::IPv4;
+    CHECK(original_dst_lookup_family(
+        &ss6_lo, range_constant<sizeof(sockaddr_in6)>().value(), &family));
+    CHECK_EQ(std::to_underlying(family), std::to_underlying(EndpointFamily::IPv6));
+
+    // Native IPv6 global address (2001:db8::1) -> EndpointFamily::IPv6
+    const u8 kV6Global[16] = {
+        0x20u,
+        0x01u,
+        0x0du,
+        0xb8u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x00u,
+        0x01u,
+    };
+    sockaddr_in6 sin6_global{};
+    sin6_global.sin6_family = AF_INET6;
+    sin6_global.sin6_port = htons(15001u);
+    memcpy(&sin6_global.sin6_addr, kV6Global, 16u);
+    sockaddr_storage ss6_global{};
+    memcpy(&ss6_global, &sin6_global, sizeof(sin6_global));
+
+    family = EndpointFamily::IPv4;
+    CHECK(original_dst_lookup_family(
+        &ss6_global, range_constant<sizeof(sockaddr_in6)>().value(), &family));
+    CHECK_EQ(std::to_underlying(family), std::to_underlying(EndpointFamily::IPv6));
+
+    // Invalid/truncated/null inputs rejected
+    sockaddr_storage bad_family{};
+    bad_family.ss_family = AF_UNIX;
+    CHECK(!original_dst_lookup_family(
+        &bad_family, range_constant<sizeof(sockaddr_storage)>().value(), &family));
+    CHECK(!original_dst_lookup_family(
+        &ss4, (range_constant<sizeof(sockaddr_in)>() - range_constant<1>()).value(), &family));
+    CHECK(!original_dst_lookup_family(
+        &ss6_lo, (range_constant<sizeof(sockaddr_in6)>() - range_constant<1>()).value(), &family));
+    CHECK(!original_dst_lookup_family(
+        nullptr, range_constant<sizeof(sockaddr_in)>().value(), &family));
+    CHECK(
+        !original_dst_lookup_family(&ss4, range_constant<sizeof(sockaddr_in)>().value(), nullptr));
+}
+
 TEST(transparent_proxy, socket_helpers_error_handling_without_root) {
     // Invalid fd (-1) cleanly returns EBADF
     auto bad_dst = recover_original_dst(-1);
