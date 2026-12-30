@@ -416,6 +416,84 @@ TEST(hotload_uds, end_to_end_apply_snapshot_switch_and_fail_closed_cases) {
     [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
 }
 
+TEST(hotload_uds, active_listener_not_unlinked_and_stale_socket_reclaimed) {
+    char dir_tmpl[] = "/tmp/rut_uds_live_XXXXXX";
+    char* tmp_dir = mkdtemp(dir_tmpl);
+    REQUIRE(tmp_dir != nullptr);
+
+    char sock_path[256]{};
+    char stale_path[256]{};
+    snprintf(sock_path, sizeof(sock_path), "%s/live.sock", tmp_dir);
+    snprintf(stale_path, sizeof(stale_path), "%s/stale.sock", tmp_dir);
+
+    // 1. Bind server1 and start serving on sock_path.
+    auto ctx = make_mapped<ServerThreadContext>();
+    REQUIRE(ctx != nullptr);
+    REQUIRE(ctx->server.bind_and_listen(sock_path).has_value());
+
+    pthread_t server_thread{};
+    REQUIRE_EQ(pthread_create(&server_thread, nullptr, server_thread_main, ctx.get()), 0);
+
+    // 2. A second HotloadUdsServer attempting to bind the same live path must
+    //    fail with EADDRINUSE without unlinking server1's socket.
+    HotloadUdsServer server2{};
+    auto conflict = server2.bind_and_listen(sock_path);
+    CHECK(!conflict.has_value());
+    CHECK_EQ(conflict.error().code, EADDRINUSE);
+    CHECK(!server2.is_open());
+
+    // 3. Verify server1 continues serving requests cleanly after the failed bind.
+    u8 snap1_buf[512]{};
+    i64 snap1_len = 0;
+    REQUIRE(
+        make_dual_stack_snapshot_bytes(1u, 8091u, 8451u, snap1_buf, sizeof(snap1_buf), &snap1_len));
+
+    auto ack1 = send_hotload_uds_frame(
+        sock_path, HotloadControlOp::ApplyEndpointSnapshot, 1u, snap1_buf, snap1_len, 2000);
+    REQUIRE(ack1.has_value());
+    CHECK_EQ(std::to_underlying(ack1.value().op), std::to_underlying(HotloadControlOp::Ack));
+    CHECK_EQ(ack1.value().generation, 1u);
+    CHECK_EQ(ack1.value().status_code, std::to_underlying(HotloadUdsStatus::Ok));
+    REQUIRE(ctx->store.acquire() != nullptr);
+    CHECK_EQ(ctx->store.acquire()->generation, 1u);
+
+    ctx->stop.store(true, std::memory_order_release);
+    CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+    ctx->server.close();
+
+    // 4. Verify a genuinely stale socket (bound then closed without unlink) IS
+    //    reclaimed cleanly by bind_and_listen.
+    {
+        sockaddr_un addr{};
+        size_t raw_len = 0;
+        REQUIRE(::safecpp::bounded_strlen(stale_path, sizeof(addr.sun_path), &raw_len));
+        range_int<1, sizeof(addr.sun_path)> path_len{};
+        REQUIRE(path_len.try_set(raw_len));
+        addr.sun_family = AF_UNIX;
+        const auto kCopy = path_len + range_constant<1>();
+        __builtin_memcpy(addr.sun_path, stale_path, kCopy.to_u64());
+        constexpr i64 kOffset = offsetof(sockaddr_un, sun_path);
+        const auto kAddrLen = range_constant<kOffset>() + kCopy;
+#ifdef __APPLE__
+        addr.sun_len = kAddrLen.to<decltype(addr.sun_len)>();
+#endif
+        const int kStaleFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        REQUIRE(kStaleFd >= 0);
+        REQUIRE_EQ(
+            ::bind(kStaleFd, reinterpret_cast<const sockaddr*>(&addr), kAddrLen.to<socklen_t>()),
+            0);
+        REQUIRE_EQ(::close(kStaleFd), 0);
+    }
+
+    HotloadUdsServer server3{};
+    auto reclaimed = server3.bind_and_listen(stale_path);
+    REQUIRE(reclaimed.has_value());
+    CHECK(server3.is_open());
+    server3.close();
+
+    [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

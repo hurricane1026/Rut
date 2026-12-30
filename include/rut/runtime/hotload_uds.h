@@ -67,6 +67,9 @@ private:
     i64 fd_ = -1;
     char path_[kMaxPathCapacity]{};
     i64 path_len_ = 0;
+    u64 bound_dev_ = 0;
+    u64 bound_ino_ = 0;
+    bool has_bound_identity_ = false;
     MappedUnique<HotloadUdsScratch> scratch_{};
 };
 

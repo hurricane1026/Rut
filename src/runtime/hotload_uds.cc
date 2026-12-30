@@ -116,6 +116,15 @@ struct UnixAddr {
     return out;
 }
 
+template <typename T>
+[[nodiscard]] u64 stat_id_to_u64(T v) noexcept {
+    if constexpr (__is_same(T, unsigned long) || __is_same(T, unsigned long long)) {
+        return v;
+    } else {
+        return range_int{v}.max(range_constant<0>()).to_u64();
+    }
+}
+
 [[nodiscard]] bool has_poll_flag(short revents, short mask) noexcept {
     const u64 kRevents = range_int{revents}.max(range_constant<0>()).to_u64();
     const u64 kMask = range_int{mask}.max(range_constant<0>()).to_u64();
@@ -326,12 +335,28 @@ core::Expected<void, Error> HotloadUdsServer::bind_and_listen(const char* socket
     const UnixAddr kUnix = prepare_unix_addr(socket_path);
     if (!kUnix.ok) return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
 
-    // Only unlink a stale path when lstat confirms it is an AF_UNIX socket.
-    // Never unlink a regular file, symlink, FIFO, or directory.
+    // Only unlink a stale path when lstat confirms it is an AF_UNIX socket AND
+    // a non-blocking connect() probe fails with ECONNREFUSED (confirming no
+    // active listener owns the path). Never unlink a regular file, symlink,
+    // FIFO, directory, or live listener socket.
+    range_int<1, __int128_t{sizeof(sockaddr_un)} + 1> bind_len{};
+    if (!bind_len.try_set(kUnix.len))
+        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
+
     struct stat st{};
     if (::lstat(socket_path, &st) == 0) {
         if (!S_ISSOCK(st.st_mode))
             return core::make_unexpected(Error::make(EEXIST, Error::Source::Socket));
+        const int kProbeFd = platform::stream_socket(AF_UNIX);
+        if (kProbeFd < 0) return core::make_unexpected(Error::from_errno(Error::Source::Socket));
+        const int kProbeRc = ::connect(
+            kProbeFd, reinterpret_cast<const sockaddr*>(&kUnix.addr), bind_len.to<socklen_t>());
+        const int kProbeErr = kProbeRc == 0 ? 0 : errno;
+        [[maybe_unused]] const int kClosed = ::close(kProbeFd);
+        if (kProbeRc == 0 || kProbeErr == EAGAIN || kProbeErr == EINPROGRESS)
+            return core::make_unexpected(Error::make(EADDRINUSE, Error::Source::Socket));
+        if (kProbeErr != ECONNREFUSED)
+            return core::make_unexpected(Error::make(kProbeErr, Error::Source::Socket));
         if (::unlink(socket_path) != 0)
             return core::make_unexpected(Error::from_errno(Error::Source::Socket));
     } else if (errno != ENOENT) {
@@ -346,18 +371,21 @@ core::Expected<void, Error> HotloadUdsServer::bind_and_listen(const char* socket
     const int kRawFd = platform::stream_socket(AF_UNIX);
     if (kRawFd < 0) return core::make_unexpected(Error::from_errno(Error::Source::Socket));
 
-    range_int<1, __int128_t{sizeof(sockaddr_un)} + 1> bind_len{};
-    if (!bind_len.try_set(kUnix.len)) {
-        [[maybe_unused]] const int kClosed = ::close(kRawFd);
-        return core::make_unexpected(Error::make(EINVAL, Error::Source::Socket));
-    }
-
     if (::bind(kRawFd, reinterpret_cast<const sockaddr*>(&kUnix.addr), bind_len.to<socklen_t>()) !=
         0) {
         const Error kErr = Error::from_errno(Error::Source::Socket);
         [[maybe_unused]] const int kClosed = ::close(kRawFd);
         return core::make_unexpected(kErr);
     }
+
+    struct stat bound_st{};
+    if (::lstat(socket_path, &bound_st) != 0 || !S_ISSOCK(bound_st.st_mode)) {
+        const Error kErr = Error::from_errno(Error::Source::Socket);
+        [[maybe_unused]] const int kClosed = ::close(kRawFd);
+        return core::make_unexpected(kErr);
+    }
+    const u64 kBoundDev = stat_id_to_u64(bound_st.st_dev);
+    const u64 kBoundIno = stat_id_to_u64(bound_st.st_ino);
 
     if (::chmod(socket_path, 0600) != 0) {
         const Error kErr = Error::from_errno(Error::Source::Socket);
@@ -382,6 +410,9 @@ core::Expected<void, Error> HotloadUdsServer::bind_and_listen(const char* socket
 
     __builtin_memcpy(path_, socket_path, (copy_len + range_constant<1>()).to_u64());
     path_len_ = copy_len.value();
+    bound_dev_ = kBoundDev;
+    bound_ino_ = kBoundIno;
+    has_bound_identity_ = true;
     fd_ = range_int{kRawFd}.value();
     return {};
 }
@@ -395,9 +426,19 @@ void HotloadUdsServer::close() noexcept {
         fd_ = -1;
     }
     if (path_len_ > 0) {
-        [[maybe_unused]] const int kUnlinked = ::unlink(path_);
+        if (has_bound_identity_) {
+            struct stat cur_st{};
+            if (::lstat(path_, &cur_st) == 0 && S_ISSOCK(cur_st.st_mode) &&
+                stat_id_to_u64(cur_st.st_dev) == bound_dev_ &&
+                stat_id_to_u64(cur_st.st_ino) == bound_ino_) {
+                [[maybe_unused]] const int kUnlinked = ::unlink(path_);
+            }
+        }
         path_[0] = '\0';
         path_len_ = 0;
+        bound_dev_ = 0u;
+        bound_ino_ = 0u;
+        has_bound_identity_ = false;
     }
     scratch_.reset();
 }
@@ -482,28 +523,47 @@ core::Expected<HotloadControlHeader, Error> send_hotload_uds_frame(const char* s
     }
 
     const i64 kDeadlineMs = compute_deadline_ms(timeout_ms);
-    if (::connect(kFd,
-                  reinterpret_cast<const sockaddr*>(&kUnix.addr),
-                  connect_len.to<socklen_t>()) != 0) {
-        if (errno != EINPROGRESS && errno != EAGAIN) {
-            const Error kErr = Error::from_errno(Error::Source::Socket);
-            [[maybe_unused]] const int kClosed = ::close(kFd);
-            return core::make_unexpected(kErr);
+    for (;;) {
+        if (::connect(kFd,
+                      reinterpret_cast<const sockaddr*>(&kUnix.addr),
+                      connect_len.to<socklen_t>()) == 0) {
+            break;
         }
-        const int kWaited = wait_fd_event(kFd, POLLOUT, kDeadlineMs);
-        if (kWaited <= 0) {
-            [[maybe_unused]] const int kClosed = ::close(kFd);
-            return core::make_unexpected(
-                Error::make(kWaited == 0 ? ETIMEDOUT : EIO, Error::Source::Socket));
+        const int kErrNo = errno;
+        if (kErrNo == EINTR) continue;
+        if (kErrNo == EAGAIN) {
+            // On Linux, non-blocking AF_UNIX connect() returns EAGAIN when the
+            // listen backlog is full without starting a pending connection.
+            // Retry with a short bounded backoff until connected or deadline expires.
+            const int kRemaining = remaining_poll_timeout_ms(kDeadlineMs);
+            if (kRemaining <= 0) {
+                [[maybe_unused]] const int kClosed = ::close(kFd);
+                return core::make_unexpected(Error::make(ETIMEDOUT, Error::Source::Socket));
+            }
+            const int kSleepMs = kRemaining > 1 ? 1 : kRemaining;
+            [[maybe_unused]] const int kBackoff = ::poll(nullptr, 0u, kSleepMs);
+            continue;
         }
-        int so_error = 0;
-        socklen_t so_len = sizeof(so_error);
-        if (::getsockopt(kFd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) != 0 || so_error != 0) {
-            const Error kErr = so_error != 0 ? Error::make(so_error, Error::Source::Socket)
-                                             : Error::from_errno(Error::Source::Socket);
-            [[maybe_unused]] const int kClosed = ::close(kFd);
-            return core::make_unexpected(kErr);
+        if (kErrNo == EINPROGRESS) {
+            const int kWaited = wait_fd_event(kFd, POLLOUT, kDeadlineMs);
+            if (kWaited <= 0) {
+                [[maybe_unused]] const int kClosed = ::close(kFd);
+                return core::make_unexpected(
+                    Error::make(kWaited == 0 ? ETIMEDOUT : EIO, Error::Source::Socket));
+            }
+            int so_error = 0;
+            socklen_t so_len = sizeof(so_error);
+            if (::getsockopt(kFd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) != 0 || so_error != 0) {
+                const Error kErr = so_error != 0 ? Error::make(so_error, Error::Source::Socket)
+                                                 : Error::from_errno(Error::Source::Socket);
+                [[maybe_unused]] const int kClosed = ::close(kFd);
+                return core::make_unexpected(kErr);
+            }
+            break;
         }
+        const Error kErr = Error::make(kErrNo, Error::Source::Socket);
+        [[maybe_unused]] const int kClosed = ::close(kFd);
+        return core::make_unexpected(kErr);
     }
 
     if (!write_all_timed(kFd, scratch->frame_buf, frame_len, kDeadlineMs)) {
