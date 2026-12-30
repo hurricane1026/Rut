@@ -1190,7 +1190,7 @@ func TestMethodlessExactBeatsMethodSpecificPrefixAtSamePath(t *testing.T) {
 	postRootID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "post-root-svc", Port: 8080}]
 	rootID := res.UpstreamIDs[model.BackendKey{Namespace: "default", Service: "root-svc", Port: 8080}]
 
-	exactClause := `if req.pathOnly == "/api" {`
+	exactClause := `guard !(req.pathOnly == "/api") else {`
 	getClause := `if req.method == GET {`
 	postClause := `if req.method == POST {`
 	exactIdx := strings.Index(apiBlock, exactClause)
@@ -3195,7 +3195,8 @@ func TestGeneratedStatementLimits(t *testing.T) {
 		t.Fatalf("expected unconditional 20 req.set + forward (21 route stmts) to fail with limit error, got: %v", err)
 	}
 
-	// Route with 19 conditional if rules + fallback return 404 = 20 (allowed), 20+1 = 21 (rejected).
+	// Route with 10 conditional rules (8 guards + nested if/else) succeeds;
+	// 11 conditional rules requires 9 guards > MaxRouteGuards (8) and fails closed.
 	makeMultiRuleSnap := func(n int) *model.ClusterSnapshot {
 		rules := make([]model.HTTPRouteRule, n)
 		for i := 0; i < n; i++ {
@@ -3215,11 +3216,11 @@ func TestGeneratedStatementLimits(t *testing.T) {
 			}},
 		}
 	}
-	if _, err := Translate(makeMultiRuleSnap(19)); err != nil {
-		t.Fatalf("expected 19 conditional rules + return 404 (20 route stmts) to succeed, got: %v", err)
+	if _, err := Translate(makeMultiRuleSnap(10)); err != nil {
+		t.Fatalf("expected 10 conditional rules (8 guards + nested if/else) to succeed, got: %v", err)
 	}
-	if _, err := Translate(makeMultiRuleSnap(20)); err == nil || !strings.Contains(err.Error(), "21") || !strings.Contains(err.Error(), "20") {
-		t.Fatalf("expected 20 conditional rules + return 404 (21 route stmts) to fail with limit error, got: %v", err)
+	if _, err := Translate(makeMultiRuleSnap(11)); err == nil || !strings.Contains(err.Error(), "9") || !strings.Contains(err.Error(), "8") {
+		t.Fatalf("expected 11 conditional rules (9 guards > 8) to fail with guard limit error, got: %v", err)
 	}
 }
 
@@ -3703,5 +3704,155 @@ func TestGuardedRedirectUsesDirectRouteTerminator(t *testing.T) {
 	}
 	if _, err := Translate(hdrFallbackSnap); err == nil || !strings.Contains(err.Error(), "RequestHeaderModifier") {
 		t.Fatalf("expected fail-closed error for RequestHeaderModifier fallback with conditional RequestRedirect, got: %v", err)
+	}
+}
+
+func TestCompleteTerminalBranchesForNonRedirectConditions(t *testing.T) {
+	// 1. Single conditional Exact /api emits explicit if / else { return 404 }.
+	singleSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.22.0.1")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "single-exact", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{{
+					Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "Exact", Value: "/api"}}},
+					BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+				}},
+			},
+		}},
+	}
+	singleRes, err := Translate(singleSnap)
+	if err != nil {
+		t.Fatalf("Translate(singleSnap) failed: %v", err)
+	}
+	wantSingle := `route "/api" {
+    if req.pathOnly == "/api" {
+        return forward(svc_1, load_balance: .roundRobin)
+    } else {
+        return 404
+    }
+}`
+	if !strings.Contains(singleRes.RutSource, wantSingle) {
+		t.Fatalf("expected explicit if/else block:\n%s\ngot:\n%s", wantSingle, singleRes.RutSource)
+	}
+
+	// 2. Two conditionals emit nested if / else { if / else { return 404 } }.
+	twoSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{
+			makeEndpointSlice("default", "svc-a", 8080, "10.22.0.2"),
+			makeEndpointSlice("default", "svc-b", 8080, "10.22.0.3"),
+		},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "two-conds", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:   &model.HTTPPathMatch{Type: "PathPrefix", Value: "/two"},
+							Method: "GET",
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc-a", Port: 8080}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/two"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-Role", Value: "admin"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc-b", Port: 8080}},
+					},
+				},
+			},
+		}},
+	}
+	twoRes, err := Translate(twoSnap)
+	if err != nil {
+		t.Fatalf("Translate(twoSnap) failed: %v", err)
+	}
+	start := strings.Index(twoRes.RutSource, `route "/two" {`)
+	end := strings.Index(twoRes.RutSource[start:], "\n}\n")
+	twoBlock := twoRes.RutSource[start : start+end+2]
+	if !strings.Contains(twoBlock, "} else {\n        if req.header(\"X-Role\")") ||
+		!strings.Contains(twoBlock, "        } else {\n            return 404\n        }") {
+		t.Fatalf("expected nested if / else { if / else { return 404 } }:\n%s", twoBlock)
+	}
+
+	// 3. Leading rule with RequestHeaderModifier requiring a guard fails closed.
+	hdrGuardSnap := &model.ClusterSnapshot{
+		EndpointSlices: []model.EndpointSlice{makeEndpointSlice("default", "svc", 8080, "10.22.0.4")},
+		HTTPRoutes: []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "hdr-guard", Namespace: "default"},
+			Spec: model.HTTPRouteSpec{
+				Rules: []model.HTTPRouteRule{
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/h"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-A", Value: "1"}},
+						}},
+						Filters: []model.HTTPRouteFilter{{
+							Type:                  "RequestHeaderModifier",
+							RequestHeaderModifier: &model.HTTPHeaderFilter{Set: []model.HTTPHeader{{Name: "X-Set", Value: "1"}}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/h"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-B", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+					{
+						Matches: []model.HTTPRouteMatch{{
+							Path:    &model.HTTPPathMatch{Type: "PathPrefix", Value: "/h"},
+							Headers: []model.HTTPHeaderMatch{{Type: "Exact", Name: "X-C", Value: "1"}},
+						}},
+						BackendRefs: []model.HTTPBackendRef{{Name: "svc", Port: 8080}},
+					},
+				},
+			},
+		}},
+	}
+	if _, err := Translate(hdrGuardSnap); err == nil || !strings.Contains(err.Error(), "RequestHeaderModifier") {
+		t.Fatalf("expected fail-closed error for RequestHeaderModifier in leading guarded rule, got: %v", err)
+	}
+}
+
+func TestUpstreamCountLimitValidation(t *testing.T) {
+	makeSnap := func(totalServices, emptyServices int) *model.ClusterSnapshot {
+		snap := &model.ClusterSnapshot{}
+		var rules []model.HTTPRouteRule
+		for i := 0; i < totalServices; i++ {
+			name := "svc-" + itoaUint32(uint32(i))
+			snap.Services = append(snap.Services, model.Service{
+				Metadata: model.ObjectMeta{Name: name, Namespace: "default"},
+				Spec:     model.ServiceSpec{Ports: []model.ServicePort{{Port: 8080}}},
+			})
+			if i >= emptyServices {
+				snap.EndpointSlices = append(snap.EndpointSlices, makeEndpointSlice("default", name, 8080, "10.23.0."+itoaUint32(uint32(i+1))))
+			}
+			rules = append(rules, model.HTTPRouteRule{
+				Matches:     []model.HTTPRouteMatch{{Path: &model.HTTPPathMatch{Type: "PathPrefix", Value: "/" + name}}},
+				BackendRefs: []model.HTTPBackendRef{{Name: name, Port: 8080}},
+			})
+		}
+		snap.HTTPRoutes = []model.HTTPRoute{{
+			Metadata: model.ObjectMeta{Name: "many-services", Namespace: "default"},
+			Spec:     model.HTTPRouteSpec{Rules: rules},
+		}}
+		return snap
+	}
+
+	// 32 emitted upstreams succeeds.
+	if _, err := Translate(makeSnap(32, 0)); err != nil {
+		t.Fatalf("expected 32 emitted upstreams to succeed, got: %v", err)
+	}
+	// 33 Services where 1 has no ready endpoints (only 32 upstream declarations emitted) succeeds.
+	if _, err := Translate(makeSnap(33, 1)); err != nil {
+		t.Fatalf("expected 33 Services with 32 emitted upstreams to succeed, got: %v", err)
+	}
+	// 33 Services with 1 ready IPv4 endpoint each fails closed before output files are replaced.
+	_, err := Translate(makeSnap(33, 0))
+	if err == nil || !strings.Contains(err.Error(), "33") || !strings.Contains(err.Error(), "32") {
+		t.Fatalf("expected 33 emitted upstreams to fail with limit error (33 > 32), got: %v", err)
 	}
 }

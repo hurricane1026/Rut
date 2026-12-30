@@ -16,12 +16,14 @@ const (
 	GatewayAPIGroup  = "gateway.networking.k8s.io"
 	ServiceNameLabel = "kubernetes.io/service-name"
 
-	// MaxStaticUpstreamBackends, MaxRouteStatements, and MaxBlockStatements
-	// match Rut's default AstLimits and UpstreamTarget::kMaxBackends for
-	// static .rut source emission.
+	// MaxStaticUpstreamBackends, MaxUpstreams, MaxRouteStatements,
+	// MaxBlockStatements, and MaxRouteGuards match Rut's default compiler/HIR
+	// limits for static .rut source emission.
 	MaxStaticUpstreamBackends = 8
+	MaxUpstreams              = 32
 	MaxRouteStatements        = 20
 	MaxBlockStatements        = 8
+	MaxRouteGuards            = 8
 
 	ReasonAccepted                   = "Accepted"
 	ReasonResolvedRefs               = "ResolvedRefs"
@@ -1393,6 +1395,20 @@ func emitRutSource(
 		b.WriteString("// no accepted HTTP listener configured\n\n")
 	}
 
+	emittedUpstreams := 0
+	for _, be := range backends {
+		if len(be.IPv4Endpoints) > 0 {
+			emittedUpstreams++
+		}
+	}
+	if emittedUpstreams > MaxUpstreams {
+		return "", fmt.Errorf(
+			"generated config has %d upstream declarations, exceeding Rut limit of %d",
+			emittedUpstreams,
+			MaxUpstreams,
+		)
+	}
+
 	backendByID := make(map[uint32]BackendBinding, len(backends))
 	for _, be := range backends {
 		backendByID[be.UpstreamID] = be
@@ -1646,6 +1662,23 @@ func emitRutSource(
 			// Emit dynamic Response redirects as the direct route terminator after
 			// guards (never inside an `if` block), matching src/compiler/analyze.cc.
 			redirIdx := redirectIndices[0]
+			redir := active[redirIdx]
+			guardCount := redirIdx
+			if len(redir.conds) > 0 {
+				guardCount++
+			}
+			if redir.redirect.Hostname == "" {
+				guardCount += 2
+			}
+			if guardCount > MaxRouteGuards {
+				return "", fmt.Errorf(
+					"route handler %q (host=%q): requires %d guard statements, exceeding Rut limit of %d",
+					gk.path,
+					gk.hostScope,
+					guardCount,
+					MaxRouteGuards,
+				)
+			}
 			for i := 0; i < redirIdx; i++ {
 				term, err := formatNonRedirectTerminator(active[i].sr.route, backendByID)
 				if err != nil {
@@ -1654,7 +1687,6 @@ func emitRutSource(
 				fmt.Fprintf(&routesBuf, "    guard !(%s) else { %s }\n", strings.Join(active[i].conds, " && "), term)
 				routeStmtCount++
 			}
-			redir := active[redirIdx]
 			if len(redir.conds) > 0 {
 				tail := active[redirIdx+1:]
 				elseBody, err := formatRedirectElseBody(tail, unconditionalEmitted, backendByID, gk.path, gk.hostScope)
@@ -1666,38 +1698,20 @@ func emitRutSource(
 			}
 			routeStmtCount += emitRedirectAction(&routesBuf, "    ", listenPort, redir.sr.route, redir.redirect, &state)
 		} else {
-			for _, ar := range active {
-				if len(ar.conds) == 0 {
-					actionStmts, err := emitRouteAction(&routesBuf, "    ", listenPort, ar.sr.route, backendByID, &state)
-					if err != nil {
-						return "", err
-					}
-					routeStmtCount += actionStmts
-					break
-				}
-				fmt.Fprintf(&routesBuf, "    if %s {\n", strings.Join(ar.conds, " && "))
-				actionStmts, err := emitRouteAction(&routesBuf, "        ", listenPort, ar.sr.route, backendByID, &state)
-				if err != nil {
-					return "", err
-				}
-				if actionStmts > MaxBlockStatements {
-					return "", fmt.Errorf(
-						"route %s/%s (%s %s): generated conditional block has %d statements, exceeding Rut limit of %d",
-						ar.sr.route.SourceNamespace,
-						ar.sr.route.SourceName,
-						ar.sr.route.PathType,
-						ar.sr.route.PathValue,
-						actionStmts,
-						MaxBlockStatements,
-					)
-				}
-				routeStmtCount++
-				routesBuf.WriteString("    }\n")
+			stmts, err := emitNonRedirectChain(
+				&routesBuf,
+				gk.path,
+				gk.hostScope,
+				listenPort,
+				active,
+				unconditionalEmitted,
+				backendByID,
+				&state,
+			)
+			if err != nil {
+				return "", err
 			}
-			if !unconditionalEmitted {
-				routesBuf.WriteString("    return 404\n")
-				routeStmtCount++
-			}
+			routeStmtCount += stmts
 		}
 		if routeStmtCount > MaxRouteStatements {
 			return "", fmt.Errorf(
@@ -1761,6 +1775,150 @@ type activeRule struct {
 	sr       scopedRoute
 	conds    []string
 	redirect *model.HTTPRequestRedirect
+}
+
+// emitNonRedirectChain emits a compiler-accepted terminal control flow for a
+// non-redirect route handler. Every `if` in Rut requires an explicit `else { ... }`,
+// nested `if` inside an `else` arm is bounded to one inner `if` whose branches
+// are direct terminators (src/compiler/parser.cc:3972-3977,
+// src/compiler/analyze.cc:23911-23952), and leading rules beyond that window
+// are emitted as negated `guard` statements (capped by HirRoute::kMaxGuards).
+func emitNonRedirectChain(
+	b *strings.Builder,
+	routePath string,
+	hostScope string,
+	listenPort uint16,
+	active []activeRule,
+	unconditionalTail bool,
+	backendByID map[uint32]BackendBinding,
+	state *rutEmitState,
+) (int, error) {
+	conditionals := active
+	hasExplicitFallback := false
+	var explicitFallback ResolvedRoute
+	if unconditionalTail {
+		conditionals = active[:len(active)-1]
+		hasExplicitFallback = true
+		explicitFallback = active[len(active)-1].sr.route
+	}
+
+	if len(conditionals) == 0 {
+		if !hasExplicitFallback {
+			b.WriteString("    return 404\n")
+			return 1, nil
+		}
+		return emitRouteAction(b, "    ", listenPort, explicitFallback, backendByID, state)
+	}
+
+	emitCheckedBlockAction := func(indent string, r ResolvedRoute) error {
+		stmts, err := emitRouteAction(b, indent, listenPort, r, backendByID, state)
+		if err != nil {
+			return err
+		}
+		if stmts > MaxBlockStatements {
+			return fmt.Errorf(
+				"route %s/%s (%s %s): generated conditional block has %d statements, exceeding Rut limit of %d",
+				r.SourceNamespace,
+				r.SourceName,
+				r.PathType,
+				r.PathValue,
+				stmts,
+				MaxBlockStatements,
+			)
+		}
+		return nil
+	}
+
+	emitFallbackBlock := func(indent string) error {
+		if !hasExplicitFallback {
+			fmt.Fprintf(b, "%sreturn 404\n", indent)
+			return nil
+		}
+		return emitCheckedBlockAction(indent, explicitFallback)
+	}
+
+	if len(conditionals) == 1 {
+		fmt.Fprintf(b, "    if %s {\n", strings.Join(conditionals[0].conds, " && "))
+		if err := emitCheckedBlockAction("        ", conditionals[0].sr.route); err != nil {
+			return 0, err
+		}
+		b.WriteString("    } else {\n")
+		if err := emitFallbackBlock("        "); err != nil {
+			return 0, err
+		}
+		b.WriteString("    }\n")
+		return 1, nil
+	}
+
+	// With >= 2 conditionals, prefer keeping the last two in `if / else { if / else }`
+	// when the inner branch and fallback are plain terminators (saves one guard slot).
+	useNestedTail := false
+	innerThenTerm := ""
+	innerElseTerm := "return 404"
+	if t, err := formatNonRedirectTerminator(conditionals[len(conditionals)-1].sr.route, backendByID); err == nil {
+		if !hasExplicitFallback {
+			useNestedTail = true
+			innerThenTerm = t
+		} else if ft, ferr := formatNonRedirectTerminator(explicitFallback, backendByID); ferr == nil {
+			useNestedTail = true
+			innerThenTerm = t
+			innerElseTerm = ft
+		}
+	}
+
+	tailCount := 1
+	if useNestedTail {
+		tailCount = 2
+	}
+	guardCount := len(conditionals) - tailCount
+	if guardCount > MaxRouteGuards {
+		return 0, fmt.Errorf(
+			"route handler %q (host=%q): requires %d guard statements, exceeding Rut limit of %d",
+			routePath,
+			hostScope,
+			guardCount,
+			MaxRouteGuards,
+		)
+	}
+
+	routeStmts := 0
+	for i := 0; i < guardCount; i++ {
+		term, err := formatNonRedirectTerminator(conditionals[i].sr.route, backendByID)
+		if err != nil {
+			return 0, err
+		}
+		fmt.Fprintf(b, "    guard !(%s) else { %s }\n", strings.Join(conditionals[i].conds, " && "), term)
+		routeStmts++
+	}
+
+	if useNestedTail {
+		outer := conditionals[guardCount]
+		inner := conditionals[guardCount+1]
+		fmt.Fprintf(b, "    if %s {\n", strings.Join(outer.conds, " && "))
+		if err := emitCheckedBlockAction("        ", outer.sr.route); err != nil {
+			return 0, err
+		}
+		b.WriteString("    } else {\n")
+		fmt.Fprintf(b, "        if %s {\n", strings.Join(inner.conds, " && "))
+		fmt.Fprintf(b, "            %s\n", innerThenTerm)
+		b.WriteString("        } else {\n")
+		fmt.Fprintf(b, "            %s\n", innerElseTerm)
+		b.WriteString("        }\n")
+		b.WriteString("    }\n")
+		return routeStmts + 1, nil
+	}
+
+	last := conditionals[guardCount]
+	fmt.Fprintf(b, "    if %s {\n", strings.Join(last.conds, " && "))
+	if err := emitCheckedBlockAction("        ", last.sr.route); err != nil {
+		return 0, err
+	}
+	b.WriteString("    } else {\n")
+	if err := emitFallbackBlock("        "); err != nil {
+		return 0, err
+	}
+	b.WriteString("    }\n")
+	return routeStmts + 1, nil
 }
 
 func formatRedirectElseBody(
