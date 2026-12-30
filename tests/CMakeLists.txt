@@ -458,6 +458,15 @@ target_include_directories(test_trace_context PRIVATE
 add_test(NAME test_trace_context COMMAND test_trace_context)
 set_tests_properties(test_trace_context PROPERTIES LABELS "unit" TIMEOUT 30)
 
+add_executable(test_transparent_proxy test_transparent_proxy.cc)
+target_link_libraries(test_transparent_proxy PRIVATE rut_runtime)
+target_include_directories(test_transparent_proxy PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/testing
+)
+add_test(NAME test_transparent_proxy COMMAND test_transparent_proxy)
+set_tests_properties(test_transparent_proxy PROPERTIES LABELS "unit" TIMEOUT 30)
+
 add_executable(test_h2_failover test_h2_failover.cc)
 target_link_libraries(test_h2_failover PRIVATE rut_runtime)
 target_include_directories(test_h2_failover PRIVATE ${PROJECT_SOURCE_DIR}/testing)
