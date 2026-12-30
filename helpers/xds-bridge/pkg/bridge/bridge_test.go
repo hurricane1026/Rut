@@ -639,6 +639,25 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 			wantSub: "safe_regex_match",
 		},
 		{
+			name: "repeated_slashes_path_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{Path: "/api//secret"},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: "contains repeated slashes '//'",
+		},
+		{
 			name: "colon_literal_segment_rejected",
 			snap: &xds.Snapshot{
 				Clusters:  baseCluster,

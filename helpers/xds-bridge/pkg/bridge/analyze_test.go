@@ -27,6 +27,8 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				HttpFilters: []xds.HttpFilter{
 					{Name: "envoy.filters.http.jwt_authn"},
 					{Name: "envoy.filters.http.ext_authz"},
+					{Name: "envoy.filters.http.cors"},
+					{Name: "envoy.filters.http.health_check"},
 					{Name: "envoy.filters.http.lua"},
 					{Name: "envoy.filters.http.router"},
 				},
@@ -84,6 +86,11 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 									Prefix:  "/",
 									Headers: []xds.HeaderMatcher{{Name: ":method", ExactMatch: strPtr("POST")}},
 								},
+								Route: &xds.RouteAction{Cluster: "api"},
+							},
+							{
+								Name:  "repeated_slashes_path",
+								Match: xds.RouteMatch{Path: "/api//secret"},
 								Route: &xds.RouteAction{Cluster: "api"},
 							},
 							{
@@ -172,8 +179,11 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 		{"listener", "tls_listener"},
 		{"listener", "route_config_name:missing_rc"},
 		{"virtual_host", "domain:admin.example.com:8443"},
+		{"http_filter", "envoy.filters.http.cors"},
+		{"http_filter", "envoy.filters.http.health_check"},
 		{"http_filter", "envoy.filters.http.lua"},
 		{"http_filter", "envoy.filters.http.wasm"},
+		{"route", "match.path"},
 		{"route", "match.safe_regex"},
 		{"route", "match.prefix.raw_non_slash"},
 		{"route", "header.pseudo::method"},

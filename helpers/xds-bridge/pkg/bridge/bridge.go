@@ -774,6 +774,9 @@ func validatePath(p string) error {
 	if p == "" || p[0] != '/' {
 		return fmt.Errorf("path %q must start with '/'", p)
 	}
+	if strings.Contains(p, "//") {
+		return fmt.Errorf("path %q contains repeated slashes '//' (fail-closed: Rut RouteTrie drops empty segments)", p)
+	}
 	for i := 0; i < len(p); i++ {
 		if p[i] < 0x20 || p[i] == 0x7f || p[i] == '"' || p[i] == '\\' {
 			return fmt.Errorf("path %q contains disallowed byte 0x%02x", p, p[i])

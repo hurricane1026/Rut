@@ -639,15 +639,31 @@ func classifyHttpFilter(scope string, hf xds.HttpFilter) CompatibilityFinding {
 	}
 
 	switch name {
-	case "envoy.filters.http.router", "envoy.router",
-		"envoy.filters.http.health_check",
-		"envoy.filters.http.cors":
+	case "envoy.filters.http.router", "envoy.router":
 		return CompatibilityFinding{
 			Category: "http_filter",
 			Resource: res,
 			Feature:  name,
 			Level:    SupportLevelSupported,
-			Note:     "Handled natively by Rut HTTP router / response headers",
+			Note:     "Handled natively by Rut HTTP router",
+		}
+	case "envoy.filters.http.health_check":
+		return CompatibilityFinding{
+			Category:    "http_filter",
+			Resource:    res,
+			Feature:     name,
+			Level:       SupportLevelUnsupported,
+			Note:        "Enabled health_check HTTP filter is not translated by xDS bridge",
+			Remediation: "Define explicit `.rut` direct-response health routes or disable the filter before direct migration",
+		}
+	case "envoy.filters.http.cors":
+		return CompatibilityFinding{
+			Category:    "http_filter",
+			Resource:    res,
+			Feature:     name,
+			Level:       SupportLevelUnsupported,
+			Note:        "Enabled CORS HTTP filter is not translated by xDS bridge",
+			Remediation: "Implement CORS preflight/response headers in native `.rut` or disable the filter before direct migration",
 		}
 	case "envoy.filters.http.jwt_authn":
 		return CompatibilityFinding{
