@@ -60,7 +60,8 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 		},
 		RouteConfigs: []xds.RouteConfiguration{
 			{
-				Name: "main_routes",
+				Name:                     "main_routes",
+				IgnorePortInHostMatching: true,
 				VirtualHosts: []xds.VirtualHost{
 					{
 						Name:    "api_vhost",
@@ -257,7 +258,8 @@ func TestTranslateSnapshotPreservesDeclarationOrderAndVhostIsolation(t *testing.
 			},
 		},
 		RouteConfigs: []xds.RouteConfiguration{{
-			Name: "rc",
+			Name:                     "rc",
+			IgnorePortInHostMatching: true,
 			VirtualHosts: []xds.VirtualHost{
 				{
 					Name:    "api_vh",
@@ -405,7 +407,8 @@ func TestTranslateSnapshotInvertedHeaderEmptyVhostQueryRedirectAndWeightedBacken
 			}},
 		}},
 		RouteConfigs: []xds.RouteConfiguration{{
-			Name: "rc",
+			Name:                     "rc",
+			IgnorePortInHostMatching: true,
 			VirtualHosts: []xds.VirtualHost{
 				{
 					// Empty virtual host must still emit @host("admin.example.com") route "/" { return 404 }
@@ -479,6 +482,58 @@ func TestTranslateSnapshotInvertedHeaderEmptyVhostQueryRedirectAndWeightedBacken
 	wantWeighted := `backends: ["10.0.0.1:8080": 9, "10.0.0.2:8080": 1]`
 	if !strings.Contains(src, wantWeighted) {
 		t.Errorf("expected weighted backends dictionary %q\n--- generated ---\n%s", wantWeighted, src)
+	}
+}
+
+func TestTranslateSnapshotPortSensitiveHostGuardAndHostOnlyRedirect(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:  []xds.Cluster{{Name: "svc"}},
+		Endpoints: []xds.ClusterLoadAssignment{{
+			ClusterName: "svc",
+			Endpoints:   []xds.LocalityLbEndpoints{{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080}}}},
+		}},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name:                     "rc",
+			IgnorePortInHostMatching: false,
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "strict_vh",
+				Domains: []string{"admin.example.com"},
+				Routes: []xds.Route{
+					{
+						Name:  "api",
+						Match: xds.RouteMatch{Prefix: "/api/"},
+						Route: &xds.RouteAction{Cluster: "svc"},
+					},
+					{
+						Name:  "host_only_redirect",
+						Match: xds.RouteMatch{Path: "/move"},
+						Redirect: &xds.RedirectAction{
+							HostRedirect: "new.example.com",
+							ResponseCode: 302,
+						},
+					},
+				},
+			}},
+		}},
+	}
+
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	src := res.RutSource
+
+	// 1. Unqualified vhost with IgnorePortInHostMatching==false must reject Host with ':port'.
+	if !strings.Contains(src, `req.host != nil && !req.host.or("").contains(":")`) {
+		t.Errorf("expected strict no-port host guard in generated .rut:\n%s", src)
+	}
+	// 2. Host-only redirect (PortRedirect==0) must NOT append local listener port :8080.
+	if !strings.Contains(src, `"http://new.example.com" + req.path`) {
+		t.Errorf("expected host-only redirect without listener port:\n%s", src)
+	}
+	if strings.Contains(src, "new.example.com:8080") {
+		t.Errorf("host-only redirect must not append local listener port :8080:\n%s", src)
 	}
 }
 
@@ -837,6 +892,53 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 				Endpoints: baseEndpoints,
 			},
 			wantSub: "connect_timeout_ms 500 is unsupported",
+		},
+		{
+			name: "port_sensitive_vhost_with_wildcard_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name:                     "rc",
+					IgnorePortInHostMatching: false,
+					VirtualHosts: []xds.VirtualHost{
+						{Name: "admin", Domains: []string{"admin.example.com"}, Routes: []xds.Route{{Match: xds.RouteMatch{Prefix: "/"}, Route: &xds.RouteAction{Cluster: "svc_a"}}}},
+						{Name: "wild", Domains: []string{"*"}, Routes: []xds.Route{{Match: xds.RouteMatch{Prefix: "/"}, DirectResponse: &xds.DirectResponseAction{Status: 200}}}},
+					},
+				}},
+			},
+			wantSub: "requires ignore_port_in_host_matching=true",
+		},
+		{
+			name: "mixed_ipv4_ipv6_cluster_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{
+							{Address: "10.0.0.1", Port: 8080, HealthStatus: "HEALTHY"},
+							{Address: "2001:db8::1", Port: 8080, HealthStatus: "HEALTHY"},
+						},
+					}},
+				}},
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes:  []xds.Route{{Match: xds.RouteMatch{Prefix: "/"}, Route: &xds.RouteAction{Cluster: "svc_a"}}},
+					}},
+				}},
+			},
+			wantSub: "contains 1 active IPv6 endpoints",
+		},
+		{
+			name: "newline_in_cluster_name_rejected",
+			snap: &xds.Snapshot{
+				Clusters: []xds.Cluster{{Name: "svc\nlisten :9999"}},
+			},
+			wantSub: "contains disallowed control character 0x0a",
 		},
 		{
 			name: "unknown_cluster_ref_rejected",

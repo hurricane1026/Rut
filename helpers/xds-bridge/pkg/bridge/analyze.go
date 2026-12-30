@@ -189,6 +189,30 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 
 	// 3. Analyze RouteConfigs (RDS): VirtualHosts & Routes.
 	for _, rc := range snap.RouteConfigs {
+		rcHasWildcard := false
+		rcHasNonWildcard := false
+		for _, vh := range rc.VirtualHosts {
+			for _, d := range vh.Domains {
+				if norm, err := normalizeEnvoyDomain(d); err == nil {
+					if norm == "" {
+						rcHasWildcard = true
+					} else {
+						rcHasNonWildcard = true
+					}
+				}
+			}
+		}
+		if !rc.IgnorePortInHostMatching && rcHasNonWildcard && rcHasWildcard {
+			add(CompatibilityFinding{
+				Category:    "route_config",
+				Resource:    fmt.Sprintf("route_config/%s", rc.Name),
+				Feature:     "port_sensitive_vhost_with_wildcard",
+				Level:       SupportLevelUnsupported,
+				Note:        "Combining non-wildcard virtual hosts with '*' while ignore_port_in_host_matching=false cannot be represented because Rut @host strips incoming ports",
+				Remediation: "Set `ignore_port_in_host_matching: true` on the RouteConfiguration or remove the wildcard '*' virtual host",
+			})
+		}
+
 		for vi, vh := range rc.VirtualHosts {
 			vhRes := fmt.Sprintf("route_config/%s/virtual_host/%s", rc.Name, vh.Name)
 			if vh.Name == "" {
@@ -604,7 +628,7 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 		}
 	}
 	for _, c := range snap.Clusters {
-		_, v4, _, err := collectReadyIPv4Endpoints(edsByCluster[c.Name])
+		_, v4, v6Count, _, err := collectReadyIPv4Endpoints(edsByCluster[c.Name])
 		if err != nil {
 			continue
 		}
@@ -618,15 +642,27 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				Remediation: "Use RUTE v1 fast-path endpoint snapshots for clusters with >8 backends",
 			})
 		}
-		if _, isRef := referencedClusters[c.Name]; isRef && len(v4) == 0 {
-			add(CompatibilityFinding{
-				Category:    "cluster",
-				Resource:    fmt.Sprintf("cluster/%s", c.Name),
-				Feature:     "no_ready_ipv4_endpoints",
-				Level:       SupportLevelUnsupported,
-				Note:        "Referenced cluster has no ready IPv4 endpoints for static .rut upstream declaration",
-				Remediation: "Provide at least one HEALTHY/UNKNOWN IPv4 endpoint in EDS for the referenced cluster",
-			})
+		if _, isRef := referencedClusters[c.Name]; isRef {
+			if len(v4) == 0 {
+				add(CompatibilityFinding{
+					Category:    "cluster",
+					Resource:    fmt.Sprintf("cluster/%s", c.Name),
+					Feature:     "no_ready_ipv4_endpoints",
+					Level:       SupportLevelUnsupported,
+					Note:        "Referenced cluster has no ready IPv4 endpoints for static .rut upstream declaration",
+					Remediation: "Provide at least one HEALTHY/UNKNOWN IPv4 endpoint in EDS for the referenced cluster",
+				})
+			}
+			if v6Count > 0 {
+				add(CompatibilityFinding{
+					Category:    "cluster",
+					Resource:    fmt.Sprintf("cluster/%s", c.Name),
+					Feature:     "ipv6_endpoint_in_static_rut",
+					Level:       SupportLevelUnsupported,
+					Note:        fmt.Sprintf("Referenced cluster has %d active IPv6 endpoints which cannot be emitted in standalone .rut upstreams", v6Count),
+					Remediation: "Use RUTE v1 fast-path endpoint snapshots for IPv6 or dual-stack clusters",
+				})
+			}
 		}
 	}
 

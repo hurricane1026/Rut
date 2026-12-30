@@ -260,31 +260,61 @@ func TestAnalyzeSnapshotFlagsReferencedClusterWithNoReadyIPv4Endpoints(t *testin
 	snap := &xds.Snapshot{
 		VersionInfo: "v1",
 		Listeners:   []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
-		Clusters:    []xds.Cluster{{Name: "ipv6_only", Type: "EDS"}},
-		Endpoints: []xds.ClusterLoadAssignment{{
-			ClusterName: "ipv6_only",
-			Endpoints: []xds.LocalityLbEndpoints{{
-				LbEndpoints: []xds.LbEndpoint{{Address: "2001:db8::1", Port: 8080, HealthStatus: "HEALTHY"}},
-			}},
-		}},
+		Clusters: []xds.Cluster{
+			{Name: "ipv6_only", Type: "EDS"},
+			{Name: "dual_stack", Type: "EDS"},
+		},
+		Endpoints: []xds.ClusterLoadAssignment{
+			{
+				ClusterName: "ipv6_only",
+				Endpoints: []xds.LocalityLbEndpoints{{
+					LbEndpoints: []xds.LbEndpoint{{Address: "2001:db8::1", Port: 8080, HealthStatus: "HEALTHY"}},
+				}},
+			},
+			{
+				ClusterName: "dual_stack",
+				Endpoints: []xds.LocalityLbEndpoints{{
+					LbEndpoints: []xds.LbEndpoint{
+						{Address: "10.0.0.1", Port: 8080, HealthStatus: "HEALTHY"},
+						{Address: "2001:db8::2", Port: 8080, HealthStatus: "HEALTHY"},
+					},
+				}},
+			},
+		},
 		RouteConfigs: []xds.RouteConfiguration{{
 			Name: "main",
-			VirtualHosts: []xds.VirtualHost{{
-				Name:    "default",
-				Domains: []string{"*"},
-				Routes: []xds.Route{{
-					Match: xds.RouteMatch{Prefix: "/"},
-					Route: &xds.RouteAction{Cluster: "ipv6_only"},
-				}},
-			}},
+			VirtualHosts: []xds.VirtualHost{
+				{
+					Name:    "admin",
+					Domains: []string{"admin.example.com"},
+					Routes: []xds.Route{{
+						Match: xds.RouteMatch{Prefix: "/"},
+						Route: &xds.RouteAction{Cluster: "dual_stack"},
+					}},
+				},
+				{
+					Name:    "default",
+					Domains: []string{"*"},
+					Routes: []xds.Route{{
+						Match: xds.RouteMatch{Prefix: "/"},
+						Route: &xds.RouteAction{Cluster: "ipv6_only"},
+					}},
+				},
+			},
 		}},
 	}
 
 	report := AnalyzeSnapshot(snap)
 	if report.ReadyForDirectMigration {
-		t.Fatalf("expected ReadyForDirectMigration=false when referenced cluster has no ready IPv4 endpoints")
+		t.Fatalf("expected ReadyForDirectMigration=false")
 	}
 	if !hasFinding(report.Unsupported, "cluster", "no_ready_ipv4_endpoints") {
 		t.Fatalf("expected unsupported cluster/no_ready_ipv4_endpoints, got %+v", report.Unsupported)
+	}
+	if !hasFinding(report.Unsupported, "cluster", "ipv6_endpoint_in_static_rut") {
+		t.Fatalf("expected unsupported cluster/ipv6_endpoint_in_static_rut, got %+v", report.Unsupported)
+	}
+	if !hasFinding(report.Unsupported, "route_config", "port_sensitive_vhost_with_wildcard") {
+		t.Fatalf("expected unsupported route_config/port_sensitive_vhost_with_wildcard, got %+v", report.Unsupported)
 	}
 }

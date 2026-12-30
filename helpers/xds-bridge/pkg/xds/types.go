@@ -41,8 +41,9 @@ type HttpFilter struct {
 
 // RouteConfiguration models an Envoy v3 RDS RouteConfiguration.
 type RouteConfiguration struct {
-	Name         string        `json:"name"`
-	VirtualHosts []VirtualHost `json:"virtual_hosts,omitempty"`
+	Name                     string        `json:"name"`
+	IgnorePortInHostMatching bool          `json:"ignore_port_in_host_matching,omitempty"`
+	VirtualHosts             []VirtualHost `json:"virtual_hosts,omitempty"`
 }
 
 // VirtualHost models an Envoy v3 VirtualHost.

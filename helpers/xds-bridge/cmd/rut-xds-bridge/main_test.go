@@ -49,7 +49,7 @@ const validXDSJSON = `{
     }
   ],
   "clusters": [
-    { "name": "backend", "type": "EDS", "lb_policy": "ROUND_ROBIN" }
+    { "name": "backend", "type": "EDS", "lb_policy": "RING_HASH" }
   ],
   "endpoints": [
     {
@@ -59,7 +59,7 @@ const validXDSJSON = `{
           "zone": "us-east-1a",
           "lb_endpoints": [
             { "address": "10.0.0.10", "port": 8081, "weight": 2, "health_status": "HEALTHY" },
-            { "address": "2001:db8::10", "port": 8081, "weight": 1, "health_status": "HEALTHY" }
+            { "address": "10.0.0.11", "port": 8081, "weight": 1, "health_status": "HEALTHY" }
           ]
         }
       ]
@@ -89,6 +89,9 @@ func TestCLIEndToEndTranslateAndAnalyze(t *testing.T) {
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "warning: [warning] cluster/backend:") {
+		t.Fatalf("expected translation warning on stderr, got %q", stderr.String())
 	}
 
 	// Verify compatibility report JSON on stdout.

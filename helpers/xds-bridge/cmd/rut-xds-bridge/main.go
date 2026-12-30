@@ -84,6 +84,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: translate: %v\n", err)
 		return 1
 	}
+	for _, d := range res.Diagnostics {
+		fmt.Fprintf(stderr, "warning: [%s] %s: %s\n", d.Severity, d.Resource, d.Message)
+	}
 
 	// Build and encode all requested outputs in memory before atomically
 	// replacing any destination files so validation errors never leave partial state.

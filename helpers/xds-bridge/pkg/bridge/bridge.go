@@ -83,6 +83,7 @@ type resolvedRoute struct {
 	vhostName     string
 	routeName     string
 	hostScope     string // "" for wildcard "*", or normalized hostname / "*.domain"
+	strictNoPort  bool   // true when IgnorePortInHostMatching==false on a non-wildcard hostScope
 	isExact       bool
 	pathValue     string
 	headers       []xds.HeaderMatcher
@@ -115,6 +116,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 		resName := fmt.Sprintf("listener/%s", l.Name)
 		if l.Name == "" {
 			resName = fmt.Sprintf("listener[%d]", i)
+		}
+		if err := validateControlName("listener", l.Name); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("listener[%d]", i),
+				Message:  err.Error(),
+			})
+			continue
 		}
 		proto := strings.ToUpper(strings.TrimSpace(l.Protocol))
 		if l.TLS || proto == "HTTPS" || proto == "TLS" {
@@ -189,7 +198,15 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 
 	// 2. Validate EDS priorities fail-closed (reject nonzero failover priorities).
 	edsByCluster := make(map[string][]xds.ClusterLoadAssignment, len(snap.Endpoints))
-	for _, cla := range snap.Endpoints {
+	for i, cla := range snap.Endpoints {
+		if err := validateControlName("endpoint cluster_name", cla.ClusterName); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("endpoint[%d]", i),
+				Message:  err.Error(),
+			})
+			continue
+		}
 		for _, loc := range cla.Endpoints {
 			if loc.Priority != 0 {
 				errs = append(errs, Diagnostic{
@@ -214,6 +231,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			})
 			continue
 		}
+		if err := validateControlName("cluster", c.Name); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("cluster[%d]", i),
+				Message:  err.Error(),
+			})
+			continue
+		}
 		if _, dup := clusterByName[c.Name]; dup {
 			errs = append(errs, Diagnostic{
 				Severity: "error",
@@ -231,6 +256,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	// upstream_ids strictly matching emitted `upstream` declarations in .rut
 	// (matching src/compiler/analyze.cc 0-based upstream slot assignment).
 	clusterIDs := make(map[string]uint32, len(clusterNames))
+	clusterIPv6Counts := make(map[string]int, len(clusterNames))
 	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
 	for _, name := range clusterNames {
 		c := clusterByName[name]
@@ -242,7 +268,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			})
 			continue
 		}
-		weightedV4, v4, total, err := collectReadyIPv4Endpoints(edsByCluster[name])
+		weightedV4, v4, v6Count, total, err := collectReadyIPv4Endpoints(edsByCluster[name])
 		if err != nil {
 			errs = append(errs, Diagnostic{
 				Severity: "error",
@@ -251,6 +277,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			})
 			continue
 		}
+		clusterIPv6Counts[name] = v6Count
 		if len(v4) == 0 {
 			continue
 		}
@@ -319,11 +346,49 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	origIdx := 0
 	claimedDomains := make(map[string]string)
 
-	for _, rc := range activeRCs {
+	for rci, rc := range activeRCs {
+		if err := validateControlName("route_config", rc.Name); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("route_config[%d]", rci),
+				Message:  err.Error(),
+			})
+			continue
+		}
+		rcHasWildcard := false
+		rcHasNonWildcard := false
+		for _, vh := range rc.VirtualHosts {
+			for _, rawDomain := range vh.Domains {
+				if norm, err := normalizeEnvoyDomain(rawDomain); err == nil {
+					if norm == "" {
+						rcHasWildcard = true
+					} else {
+						rcHasNonWildcard = true
+					}
+				}
+			}
+		}
+		if !rc.IgnorePortInHostMatching && rcHasNonWildcard && rcHasWildcard {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("route_config/%s", rc.Name),
+				Message:  "combining non-wildcard virtual hosts with '*' requires ignore_port_in_host_matching=true (fail-closed: Rut @host strips incoming ports before dispatch)",
+			})
+			continue
+		}
+
 		for vi, vh := range rc.VirtualHosts {
 			vhRes := fmt.Sprintf("route_config/%s/virtual_host/%s", rc.Name, vh.Name)
 			if vh.Name == "" {
 				vhRes = fmt.Sprintf("route_config/%s/virtual_host[%d]", rc.Name, vi)
+			}
+			if err := validateControlName("virtual_host", vh.Name); err != nil {
+				errs = append(errs, Diagnostic{
+					Severity: "error",
+					Resource: fmt.Sprintf("route_config/%s/virtual_host[%d]", rc.Name, vi),
+					Message:  err.Error(),
+				})
+				continue
 			}
 			if len(vh.Domains) == 0 {
 				errs = append(errs, Diagnostic{
@@ -369,6 +434,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 				rRes := fmt.Sprintf("%s/route[%d]", vhRes, ri)
 				if r.Name != "" {
 					rRes = fmt.Sprintf("%s/route/%s", vhRes, r.Name)
+				}
+				if err := validateControlName("route", r.Name); err != nil {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: fmt.Sprintf("%s/route[%d]", vhRes, ri),
+						Message:  err.Error(),
+					})
+					continue
 				}
 
 				if r.Match.SafeRegex != "" {
@@ -539,6 +612,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 						})
 						continue
 					}
+					if v6 := clusterIPv6Counts[clusterName]; v6 > 0 {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("referenced cluster %q contains %d active IPv6 endpoints which cannot be emitted into standalone .rut upstreams (fail-closed; use RUTE v1 fast-path snapshots for IPv6/dual-stack pools)", clusterName, v6),
+						})
+						continue
+					}
 					clusterID = uid
 					if r.Route.PrefixRewrite != "" {
 						if err := validateRewritePath(r.Route.PrefixRewrite); err != nil {
@@ -581,6 +662,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 						vhostName:     vh.Name,
 						routeName:     r.Name,
 						hostScope:     hs,
+						strictNoPort:  hs != "" && !rc.IgnorePortInHostMatching,
 						isExact:       isExact,
 						pathValue:     pathVal,
 						headers:       append([]xds.HeaderMatcher(nil), r.Match.Headers...),
@@ -650,6 +732,15 @@ func normalizeListenerAddress(raw string) (string, error) {
 	return addr.String(), nil
 }
 
+func validateControlName(kind, name string) error {
+	for i := 0; i < len(name); i++ {
+		if name[i] < 0x20 || name[i] == 0x7f {
+			return fmt.Errorf("%s name %q contains disallowed control character 0x%02x", kind, name, name[i])
+		}
+	}
+	return nil
+}
+
 func validateConnectTimeoutMs(ms uint32) error {
 	if ms == 0 {
 		return nil
@@ -671,8 +762,9 @@ func mapLbPolicy(raw string) (string, string) {
 	}
 }
 
-func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]WeightedEndpoint, []string, int, error) {
+func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]WeightedEndpoint, []string, int, int, error) {
 	v4Weights := make(map[string]uint16)
+	v6Count := 0
 	total := 0
 	for _, cla := range assignments {
 		for _, loc := range cla.Endpoints {
@@ -682,7 +774,7 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 			for _, ep := range loc.LbEndpoints {
 				flags, include, err := endpointFlagsFromHealthStatus(ep.HealthStatus)
 				if err != nil {
-					return nil, nil, 0, fmt.Errorf("endpoint %q: %w", ep.Address, err)
+					return nil, nil, 0, 0, fmt.Errorf("endpoint %q: %w", ep.Address, err)
 				}
 				if !include || (flags&EndpointFlagDraining) != 0 {
 					continue
@@ -704,6 +796,8 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 					if _, exists := v4Weights[key]; !exists {
 						v4Weights[key] = w
 					}
+				} else if addr.Is6() {
+					v6Count++
 				}
 			}
 		}
@@ -717,7 +811,7 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 	for i, ep := range v4 {
 		weighted[i] = WeightedEndpoint{Address: ep, Weight: v4Weights[ep]}
 	}
-	return weighted, v4, total, nil
+	return weighted, v4, v6Count, total, nil
 }
 
 // normalizeEnvoyDomain normalizes an Envoy VirtualHost domain:
@@ -988,7 +1082,7 @@ func emitRutSource(
 	clusterByID := make(map[uint32]ClusterBinding, len(clusters))
 	for _, c := range clusters {
 		clusterByID[c.UpstreamID] = c
-		fmt.Fprintf(&b, "// upstream_id=%d cluster=%s\n", c.UpstreamID, c.Name)
+		fmt.Fprintf(&b, "// upstream_id=%d cluster=%s\n", c.UpstreamID, strconv.Quote(c.Name))
 		if len(c.IPv4Endpoints) == 1 && c.ConnectTimeoutMs == 0 {
 			fmt.Fprintf(&b, "upstream %s at %s\n", c.UpstreamName, strconv.Quote(c.IPv4Endpoints[0]))
 		} else {
@@ -1170,7 +1264,7 @@ func emitRutSource(
 				fmt.Fprintf(&routesBuf, "    guard %s else { %s }\n", strings.Join(redir.conds, " && "), elseBody)
 				routeStmtCount++
 			}
-			routeStmtCount += emitRedirectAction(&routesBuf, "    ", listenPort, redir.route, redir.redirect, &state)
+			routeStmtCount += emitRedirectAction(&routesBuf, "    ", redir.route, redir.redirect, &state)
 		} else {
 			stmts, err := emitNonRedirectChain(&routesBuf, gk.path, gk.hostScope, active, unconditionalEmitted, clusterByID, &state)
 			if err != nil {
@@ -1211,6 +1305,11 @@ func emitRutSource(
 
 func buildRouteConditions(r resolvedRoute) []string {
 	var conds []string
+	if r.strictNoPort {
+		// Enforce Envoy's default port-sensitive host matching for unqualified
+		// virtual-host domains when ignore_port_in_host_matching is false.
+		conds = append(conds, `req.host != nil && !req.host.or("").contains(":")`)
+	}
 	if r.isExact {
 		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.pathValue)))
 	} else if r.pathValue != "/" {
@@ -1493,25 +1592,9 @@ func emitRouteAction(
 	return 1, nil
 }
 
-func resolveRedirectPort(rawScheme, scheme string, explicitPort, listenPort uint16) uint16 {
-	if explicitPort != 0 {
-		return explicitPort
-	}
-	if rawScheme != "" {
-		switch scheme {
-		case "http":
-			return 80
-		case "https":
-			return 443
-		}
-	}
-	return listenPort
-}
-
 func emitRedirectAction(
 	b *strings.Builder,
 	indent string,
-	listenPort uint16,
 	r resolvedRoute,
 	rd *xds.RedirectAction,
 	state *rutEmitState,
@@ -1564,10 +1647,9 @@ func emitRedirectAction(
 	if scheme == "" {
 		scheme = "http"
 	}
-	port := resolveRedirectPort(rawScheme, scheme, rd.PortRedirect, listenPort)
 	portSuffix := ""
-	if port != 0 && !((scheme == "http" && port == 80) || (scheme == "https" && port == 443)) {
-		portSuffix = fmt.Sprintf(":%d", port)
+	if rd.PortRedirect != 0 && !((scheme == "http" && rd.PortRedirect == 80) || (scheme == "https" && rd.PortRedirect == 443)) {
+		portSuffix = fmt.Sprintf(":%d", rd.PortRedirect)
 	}
 
 	var locExpr string
