@@ -223,6 +223,9 @@ func BuildEndpointSnapshot(
 
 		for _, cla := range byCluster[b.cluster] {
 			for _, loc := range cla.Endpoints {
+				if loc.Priority != 0 {
+					return nil, fmt.Errorf("cluster %q locality %q: %w (nonzero EDS failover priority %d is unsupported; refusing to merge into active priority-0 pool)", b.cluster, loc.Zone, ErrInvalidEndpoint, loc.Priority)
+				}
 				for _, ep := range loc.LbEndpoints {
 					flags, include, err := endpointFlagsFromHealthStatus(ep.HealthStatus)
 					if err != nil {

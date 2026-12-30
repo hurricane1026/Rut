@@ -251,3 +251,27 @@ func TestSnapshotAndFrameRejectCorruption(t *testing.T) {
 		t.Fatalf("expected ErrFrameTruncatedPayload, got %v", err)
 	}
 }
+
+func TestBuildEndpointSnapshotRejectsNonzeroPriority(t *testing.T) {
+	assignments := []xds.ClusterLoadAssignment{
+		{
+			ClusterName: "payments",
+			Endpoints: []xds.LocalityLbEndpoints{
+				{
+					Zone:        "us-west-2a",
+					Priority:    0,
+					LbEndpoints: []xds.LbEndpoint{{Address: "10.20.0.1", Port: 8080, HealthStatus: "HEALTHY"}},
+				},
+				{
+					Zone:        "us-west-2b",
+					Priority:    1,
+					LbEndpoints: []xds.LbEndpoint{{Address: "10.20.0.2", Port: 8080, HealthStatus: "HEALTHY"}},
+				},
+			},
+		},
+	}
+	_, err := BuildEndpointSnapshot(1, assignments, map[string]uint32{"payments": 0}, nil)
+	if !errors.Is(err, ErrInvalidEndpoint) {
+		t.Fatalf("expected ErrInvalidEndpoint for nonzero EDS priority, got %v", err)
+	}
+}

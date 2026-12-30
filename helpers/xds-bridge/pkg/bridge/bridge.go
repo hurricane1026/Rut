@@ -48,7 +48,8 @@ func (e *TranslationError) Error() string {
 	return "xds bridge: " + strings.Join(parts, "; ")
 }
 
-// ClusterBinding binds an Envoy Cluster to a deterministic 1-based Rut upstream_id.
+// ClusterBinding binds an Envoy Cluster to a deterministic 0-based Rut upstream_id
+// matching src/compiler/analyze.cc upstream declaration order.
 type ClusterBinding struct {
 	Name           string   `json:"name"`
 	UpstreamID     uint32   `json:"upstreamId"`
@@ -61,6 +62,7 @@ type ClusterBinding struct {
 // TranslationResult is the deterministic output of TranslateSnapshot.
 type TranslationResult struct {
 	VersionInfo     string            `json:"versionInfo,omitempty"`
+	ListenAddress   string            `json:"listenAddress,omitempty"`
 	ListenPort      uint16            `json:"listenPort"`
 	ClusterIDs      map[string]uint32 `json:"clusterIds"`
 	OrderedClusters []ClusterBinding  `json:"clusters"`
@@ -84,7 +86,7 @@ type resolvedRoute struct {
 }
 
 // TranslateSnapshot deterministically translates an Envoy v3 xDS Snapshot into
-// deterministic cluster->upstream_id bindings and valid Rutlang (.rut) source.
+// 0-based cluster->upstream_id bindings and valid Rutlang (.rut) source.
 // Unsupported or unsafe configurations fail closed with a *TranslationError.
 func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	if snap == nil {
@@ -94,9 +96,11 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	var errs []Diagnostic
 	var warnings []Diagnostic
 
-	// 1. Validate LDS listeners (single primary cleartext HTTP port, fail-closed on TLS/multi-port).
+	// 1. Validate LDS listeners (single primary cleartext HTTP port & IPv4 bind address,
+	// fail-closed on TLS/multi-port/non-IPv4 bind/unimplemented HTTP filters).
+	listenAddr := ""
 	listenPort := uint16(8080)
-	listenPortSet := false
+	listenSet := false
 	referencedRouteConfigs := make(map[string]struct{})
 
 	for i, l := range snap.Listeners {
@@ -129,22 +133,68 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			})
 			continue
 		}
-		if listenPortSet && l.Port != listenPort {
+		normAddr, err := normalizeListenerAddress(l.Address)
+		if err != nil {
 			errs = append(errs, Diagnostic{
 				Severity: "error",
 				Resource: resName,
-				Message:  fmt.Sprintf("multiple distinct HTTP listener ports (%d != %d) are unsupported by single-listener .rut output", l.Port, listenPort),
+				Message:  err.Error(),
 			})
 			continue
 		}
+		if listenSet && (l.Port != listenPort || normAddr != listenAddr) {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: resName,
+				Message:  fmt.Sprintf("multiple distinct HTTP listeners (%s:%d != %s:%d) are unsupported by single-listener .rut output", nonEmptyOr(normAddr, "0.0.0.0"), l.Port, nonEmptyOr(listenAddr, "0.0.0.0"), listenPort),
+			})
+			continue
+		}
+		listenAddr = normAddr
 		listenPort = l.Port
-		listenPortSet = true
+		listenSet = true
 		if l.RouteConfigName != "" {
 			referencedRouteConfigs[l.RouteConfigName] = struct{}{}
 		}
+
+		for _, hf := range l.HttpFilters {
+			if err := validateEnabledHttpFilter(hf); err != nil {
+				errs = append(errs, Diagnostic{
+					Severity: "error",
+					Resource: fmt.Sprintf("%s/http_filter/%s", resName, hf.Name),
+					Message:  err.Error(),
+				})
+			}
+		}
 	}
 
-	// 2. Index CDS clusters and assign deterministic 1-based upstream_ids.
+	// Validate top-level HTTP filters fail-closed.
+	for _, hf := range snap.HttpFilters {
+		if err := validateEnabledHttpFilter(hf); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("http_filters/%s", hf.Name),
+				Message:  err.Error(),
+			})
+		}
+	}
+
+	// 2. Validate EDS priorities fail-closed (reject nonzero failover priorities).
+	edsByCluster := make(map[string][]xds.ClusterLoadAssignment, len(snap.Endpoints))
+	for _, cla := range snap.Endpoints {
+		for _, loc := range cla.Endpoints {
+			if loc.Priority != 0 {
+				errs = append(errs, Diagnostic{
+					Severity: "error",
+					Resource: fmt.Sprintf("endpoint/%s", cla.ClusterName),
+					Message:  fmt.Sprintf("nonzero EDS failover priority %d in locality %q is unsupported (fail-closed; refusing to merge into active priority-0 pool)", loc.Priority, loc.Zone),
+				})
+			}
+		}
+		edsByCluster[cla.ClusterName] = append(edsByCluster[cla.ClusterName], cla)
+	}
+
+	// 3. Index CDS clusters.
 	clusterByName := make(map[string]xds.Cluster, len(snap.Clusters))
 	clusterNames := make([]string, 0, len(snap.Clusters))
 	for i, c := range snap.Clusters {
@@ -169,12 +219,38 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	}
 	sort.Strings(clusterNames)
 
+	// Collect ready IPv4 endpoints per cluster and assign contiguous 0-based
+	// upstream_ids strictly matching emitted `upstream` declarations in .rut
+	// (matching src/compiler/analyze.cc 0-based upstream slot assignment).
 	clusterIDs := make(map[string]uint32, len(clusterNames))
-	for idx, name := range clusterNames {
-		clusterIDs[name] = uint32(idx + 1)
+	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
+	for _, name := range clusterNames {
+		c := clusterByName[name]
+		v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
+		if len(v4) == 0 {
+			continue
+		}
+		uid := uint32(len(orderedClusters))
+		clusterIDs[name] = uid
+		lbPolicy, adaptedNote := mapLbPolicy(c.LbPolicy)
+		if adaptedNote != "" {
+			warnings = append(warnings, Diagnostic{
+				Severity: "warning",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  adaptedNote,
+			})
+		}
+		orderedClusters = append(orderedClusters, ClusterBinding{
+			Name:           name,
+			UpstreamID:     uid,
+			UpstreamName:   fmt.Sprintf("cluster_%d", uid),
+			LbPolicy:       lbPolicy,
+			IPv4Endpoints:  v4,
+			TotalEndpoints: total,
+		})
 	}
 
-	// 3. Resolve active RDS RouteConfigurations.
+	// 4. Resolve active RDS RouteConfigurations.
 	rcByName := make(map[string]xds.RouteConfiguration, len(snap.RouteConfigs))
 	for _, rc := range snap.RouteConfigs {
 		rcByName[rc.Name] = rc
@@ -202,9 +278,10 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 		activeRCs = snap.RouteConfigs
 	}
 
-	// 4. Validate and expand RDS VirtualHosts & Routes.
+	// 5. Validate and expand RDS VirtualHosts & Routes.
 	var routes []resolvedRoute
 	origIdx := 0
+	claimedDomains := make(map[string]string)
 
 	for _, rc := range activeRCs {
 		for vi, vh := range rc.VirtualHosts {
@@ -233,6 +310,15 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 					})
 					continue
 				}
+				if prev, exists := claimedDomains[norm]; exists && prev != vhRes {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: vhRes,
+						Message:  fmt.Sprintf("duplicate domain %q already claimed by %s", rawDomain, prev),
+					})
+					continue
+				}
+				claimedDomains[norm] = vhRes
 				if _, dup := seenDomain[norm]; !dup {
 					seenDomain[norm] = struct{}{}
 					hostScopes = append(hostScopes, norm)
@@ -280,6 +366,18 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 						Severity: "error",
 						Resource: rRes,
 						Message:  err.Error(),
+					})
+					continue
+				}
+				// Envoy prefix matches are raw string prefixes (e.g. "/api" matches "/apiv2").
+				// Rut's segment-based RouteTrie can only preserve exact Envoy raw-prefix semantics
+				// for "/" and "/"-terminated prefixes (e.g. "/api/"). Reject non-root prefixes
+				// without a trailing "/" fail-closed.
+				if !isExact && pathVal != "/" && !strings.HasSuffix(pathVal, "/") {
+					errs = append(errs, Diagnostic{
+						Severity: "error",
+						Resource: rRes,
+						Message:  fmt.Sprintf("non-root prefix %q without trailing '/' is unsupported (fail-closed: Rut RouteTrie is segment-based and cannot match sibling raw prefixes; use %q or exact path match)", pathVal, pathVal+"/"),
 					})
 					continue
 				}
@@ -384,12 +482,20 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 						})
 						continue
 					}
-					uid, ok := clusterIDs[clusterName]
-					if !ok {
+					if _, declared := clusterByName[clusterName]; !declared {
 						errs = append(errs, Diagnostic{
 							Severity: "error",
 							Resource: rRes,
 							Message:  fmt.Sprintf("unknown cluster reference %q", clusterName),
+						})
+						continue
+					}
+					uid, emitted := clusterIDs[clusterName]
+					if !emitted {
+						errs = append(errs, Diagnostic{
+							Severity: "error",
+							Resource: rRes,
+							Message:  fmt.Sprintf("referenced cluster %q has no ready IPv4 endpoints for static .rut upstream declaration (fail-closed to keep .rut and RUTE upstream_id slots aligned)", clusterName),
 						})
 						continue
 					}
@@ -454,36 +560,7 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 		return nil, &TranslationError{Diagnostics: errs}
 	}
 
-	// 5. Collect ready IPv4 endpoints per cluster for static .rut bootstrap emission.
-	edsByCluster := make(map[string][]xds.ClusterLoadAssignment, len(snap.Endpoints))
-	for _, cla := range snap.Endpoints {
-		edsByCluster[cla.ClusterName] = append(edsByCluster[cla.ClusterName], cla)
-	}
-
-	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
-	for _, name := range clusterNames {
-		c := clusterByName[name]
-		uid := clusterIDs[name]
-		lbPolicy, adaptedNote := mapLbPolicy(c.LbPolicy)
-		if adaptedNote != "" {
-			warnings = append(warnings, Diagnostic{
-				Severity: "warning",
-				Resource: fmt.Sprintf("cluster/%s", name),
-				Message:  adaptedNote,
-			})
-		}
-		v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
-		orderedClusters = append(orderedClusters, ClusterBinding{
-			Name:           name,
-			UpstreamID:     uid,
-			UpstreamName:   fmt.Sprintf("cluster_%d", uid),
-			LbPolicy:       lbPolicy,
-			IPv4Endpoints:  v4,
-			TotalEndpoints: total,
-		})
-	}
-
-	rutSource, err := emitRutSource(listenPort, orderedClusters, routes)
+	rutSource, err := emitRutSource(listenAddr, listenPort, orderedClusters, routes)
 	if err != nil {
 		return nil, &TranslationError{
 			Diagnostics: []Diagnostic{{
@@ -496,12 +573,41 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 
 	return &TranslationResult{
 		VersionInfo:     snap.VersionInfo,
+		ListenAddress:   listenAddr,
 		ListenPort:      listenPort,
 		ClusterIDs:      clusterIDs,
 		OrderedClusters: orderedClusters,
 		RutSource:       rutSource,
 		Diagnostics:     warnings,
 	}, nil
+}
+
+func validateEnabledHttpFilter(hf xds.HttpFilter) error {
+	if hf.Disabled {
+		return nil
+	}
+	name := strings.TrimSpace(hf.Name)
+	switch name {
+	case "envoy.filters.http.router", "envoy.router":
+		return nil
+	default:
+		return fmt.Errorf("enabled HTTP filter %q is not implemented by xDS slow-path translation (fail-closed; disable filter or implement native .rut middleware)", name)
+	}
+}
+
+func normalizeListenerAddress(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0.0.0.0" {
+		return "", nil
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return "", fmt.Errorf("invalid listener bind address %q: %v", raw, err)
+	}
+	if !addr.Is4() {
+		return "", fmt.Errorf("unsupported non-IPv4 listener bind address %q (fail-closed: Rut `listen` only supports IPv4 bind addresses)", raw)
+	}
+	return addr.String(), nil
 }
 
 func mapLbPolicy(raw string) (string, string) {
@@ -520,6 +626,9 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]strin
 	total := 0
 	for _, cla := range assignments {
 		for _, loc := range cla.Endpoints {
+			if loc.Priority != 0 {
+				continue
+			}
 			for _, ep := range loc.LbEndpoints {
 				st := strings.ToUpper(strings.TrimSpace(ep.HealthStatus))
 				if st == "UNHEALTHY" || st == "DRAINING" {
@@ -561,7 +670,6 @@ func normalizeEnvoyDomain(raw string) (string, error) {
 		return "", nil
 	}
 	if strings.HasPrefix(d, "*:") {
-		// "*:<port>" matches any host on the listener port -> global scope.
 		portStr := d[2:]
 		if portStr == "" || !allDigits(portStr) {
 			return "", fmt.Errorf("invalid wildcard domain port %q", raw)
@@ -569,7 +677,6 @@ func normalizeEnvoyDomain(raw string) (string, error) {
 		return "", nil
 	}
 
-	// Strip optional :port (handling bracketed IPv6 if present).
 	host := d
 	if strings.HasPrefix(host, "[") {
 		closeIdx := strings.IndexByte(host, ']')
@@ -727,50 +834,6 @@ func isStrictSegmentPrefix(ancestor, child string) bool {
 	return len(child) > len(trimmed) && child[len(trimmed)] == '/'
 }
 
-func hostScopeMatchesCandidate(candHostScope, groupScope string) bool {
-	if candHostScope == groupScope || candHostScope == "" {
-		return true
-	}
-	if !strings.HasPrefix(candHostScope, "*.") {
-		return false
-	}
-	suffix := candHostScope[1:]
-	if strings.HasPrefix(groupScope, "*.") {
-		groupSuffix := groupScope[1:]
-		return len(groupSuffix) > len(suffix) && strings.HasSuffix(groupSuffix, suffix)
-	}
-	return len(groupScope) > len(suffix) && strings.HasSuffix(groupScope, suffix)
-}
-
-func resolvedRouteLess(a, b resolvedRoute) bool {
-	// 1. More specific hostScope first (exact > longer wildcard > shorter wildcard > global "").
-	if (a.hostScope != "") != (b.hostScope != "") {
-		return a.hostScope != ""
-	}
-	if a.hostScope != "" && b.hostScope != "" {
-		aWild := strings.HasPrefix(a.hostScope, "*.")
-		bWild := strings.HasPrefix(b.hostScope, "*.")
-		if aWild != bWild {
-			return !aWild
-		}
-		if aWild && len(a.hostScope) != len(b.hostScope) {
-			return len(a.hostScope) > len(b.hostScope)
-		}
-	}
-	// 2. Deeper path first (ensures direct rules precede ancestor Prefix fallbacks).
-	aTrie := routeTrieKey(a.pathValue)
-	bTrie := routeTrieKey(b.pathValue)
-	if len(aTrie) != len(bTrie) {
-		return len(aTrie) > len(bTrie)
-	}
-	// 3. Exact before Prefix at the same path.
-	if a.isExact != b.isExact {
-		return a.isExact
-	}
-	// 4. Preserve original Envoy RDS declaration order.
-	return a.origIndex < b.origIndex
-}
-
 type prefixReplacementMode int
 
 const (
@@ -885,34 +948,30 @@ type activeRule struct {
 }
 
 func emitRutSource(
+	listenAddr string,
 	listenPort uint16,
 	clusters []ClusterBinding,
 	routes []resolvedRoute,
 ) (string, error) {
 	var b strings.Builder
 	b.WriteString("// Generated by rut-xds-bridge. Do not edit manually.\n")
-	fmt.Fprintf(&b, "listen :%d\n\n", listenPort)
-
-	emittedUpstreams := 0
-	for _, c := range clusters {
-		if len(c.IPv4Endpoints) > 0 {
-			emittedUpstreams++
-		}
+	if listenAddr == "" {
+		fmt.Fprintf(&b, "listen :%d\n\n", listenPort)
+	} else {
+		fmt.Fprintf(&b, "listen %s:%d\n\n", listenAddr, listenPort)
 	}
-	if emittedUpstreams > MaxUpstreams {
-		return "", fmt.Errorf("generated config has %d upstream declarations, exceeding Rut limit of %d", emittedUpstreams, MaxUpstreams)
+
+	if len(clusters) > MaxUpstreams {
+		return "", fmt.Errorf("generated config has %d upstream declarations, exceeding Rut limit of %d", len(clusters), MaxUpstreams)
 	}
 
 	clusterByID := make(map[uint32]ClusterBinding, len(clusters))
 	for _, c := range clusters {
 		clusterByID[c.UpstreamID] = c
 		fmt.Fprintf(&b, "// upstream_id=%d cluster=%s\n", c.UpstreamID, c.Name)
-		switch {
-		case len(c.IPv4Endpoints) == 0:
-			fmt.Fprintf(&b, "// no ready IPv4 endpoints for %s (managed via RUTE fast-path snapshot)\n", c.UpstreamName)
-		case len(c.IPv4Endpoints) == 1:
+		if len(c.IPv4Endpoints) == 1 {
 			fmt.Fprintf(&b, "upstream %s at %s\n", c.UpstreamName, strconv.Quote(c.IPv4Endpoints[0]))
-		default:
+		} else {
 			emitEps := c.IPv4Endpoints
 			extra := 0
 			if len(emitEps) > MaxStaticUpstreamBackends {
@@ -943,77 +1002,40 @@ func emitRutSource(
 		path      string
 	}
 
-	hostTriePaths := make(map[string]map[string]struct{})
-	hostScopeSet := make(map[string]struct{})
-	for _, r := range routes {
-		if r.hostScope != "" {
-			hostScopeSet[r.hostScope] = struct{}{}
-			if hostTriePaths[r.hostScope] == nil {
-				hostTriePaths[r.hostScope] = make(map[string]struct{})
-			}
-			hostTriePaths[r.hostScope][routeTrieKey(r.pathValue)] = struct{}{}
-		}
-	}
-
-	// Materialize synthetic dispatch nodes when a more-specific hostScope has a
-	// strict ancestor node that would intercept a descendant route from a
-	// less-specific hostScope (wildcard or global "").
-	sortedHostScopes := make([]string, 0, len(hostScopeSet))
-	for hs := range hostScopeSet {
-		sortedHostScopes = append(sortedHostScopes, hs)
-	}
-	sort.Strings(sortedHostScopes)
-
-	var syntheticKeys []routeGroupKey
-	syntheticSeen := make(map[routeGroupKey]struct{})
-	for _, hs := range sortedHostScopes {
-		ancestors := hostTriePaths[hs]
-		for _, cand := range routes {
-			if cand.hostScope == hs || !hostScopeMatchesCandidate(cand.hostScope, hs) {
-				continue
-			}
-			candTrie := routeTrieKey(cand.pathValue)
-			intercepted := false
-			for anc := range ancestors {
-				if isStrictSegmentPrefix(anc, candTrie) {
-					intercepted = true
-					break
-				}
-			}
-			if !intercepted {
-				continue
-			}
-			gk := routeGroupKey{hostScope: hs, path: candTrie}
-			if _, dup := syntheticSeen[gk]; !dup {
-				syntheticSeen[gk] = struct{}{}
-				syntheticKeys = append(syntheticKeys, gk)
-			}
-		}
-	}
-
 	var groupOrder []routeGroupKey
 	groups := make(map[routeGroupKey][]resolvedRoute)
-	hasGlobalRootCatchAll := false
+	hostScopes := make([]string, 0)
+	hostScopeSeen := make(map[string]struct{})
+	hostHasRoot := make(map[string]bool)
 
 	for _, r := range routes {
+		if _, seen := hostScopeSeen[r.hostScope]; !seen {
+			hostScopeSeen[r.hostScope] = struct{}{}
+			hostScopes = append(hostScopes, r.hostScope)
+		}
 		gk := routeGroupKey{hostScope: r.hostScope, path: routeTrieKey(r.pathValue)}
 		if _, exists := groups[gk]; !exists {
 			groupOrder = append(groupOrder, gk)
 			groups[gk] = nil
 		}
 		groups[gk] = append(groups[gk], r)
-		if gk.hostScope == "" && gk.path == "/" {
-			hasGlobalRootCatchAll = true
-		}
-	}
-	for _, gk := range syntheticKeys {
-		if _, exists := groups[gk]; !exists {
-			groupOrder = append(groupOrder, gk)
-			groups[gk] = nil
+		if gk.path == "/" {
+			hostHasRoot[r.hostScope] = true
 		}
 	}
 
-	emittedRoutes := len(groupOrder)
+	// Ensure every hostScope has a root catch-all returning 404 so unmatched paths
+	// on a selected virtual host stay within that virtual host and never fall back
+	// to a '*' virtual host.
+	var extraRootScopes []string
+	for _, hs := range hostScopes {
+		if hs != "" && !hostHasRoot[hs] {
+			extraRootScopes = append(extraRootScopes, hs)
+		}
+	}
+	hasGlobalRootCatchAll := hostHasRoot[""]
+
+	emittedRoutes := len(groupOrder) + len(extraRootScopes)
 	if !hasGlobalRootCatchAll {
 		emittedRoutes++
 	}
@@ -1029,26 +1051,24 @@ func emitRutSource(
 		combined := make([]resolvedRoute, 0, len(direct))
 		combined = append(combined, direct...)
 
-		// Append all applicable less-specific ancestor Prefix fallbacks and
-		// same-path less-specific hostScope fallbacks.
+		// Append ONLY same-virtual-host ancestor Prefix fallbacks (never from '*'
+		// or another virtual host) and preserve Envoy's exact declaration order
+		// (first match wins).
 		for _, cand := range routes {
+			if cand.hostScope != gk.hostScope {
+				continue
+			}
 			candTrie := routeTrieKey(cand.pathValue)
-			if cand.hostScope == gk.hostScope && candTrie == gk.path {
+			if candTrie == gk.path {
 				continue
 			}
-			if !hostScopeMatchesCandidate(cand.hostScope, gk.hostScope) {
-				continue
+			if !cand.isExact && isStrictSegmentPrefix(candTrie, gk.path) {
+				combined = append(combined, cand)
 			}
-			isAncestor := !cand.isExact && isStrictSegmentPrefix(candTrie, gk.path)
-			isLessSpecificSamePath := candTrie == gk.path && cand.hostScope != gk.hostScope
-			if !isAncestor && !isLessSpecificSamePath {
-				continue
-			}
-			combined = append(combined, cand)
 		}
 
 		sort.SliceStable(combined, func(i, j int) bool {
-			return resolvedRouteLess(combined[i], combined[j])
+			return combined[i].origIndex < combined[j].origIndex
 		})
 
 		if gk.hostScope != "" {
@@ -1123,6 +1143,9 @@ func emitRutSource(
 		routesBuf.WriteString("}\n")
 	}
 
+	for _, hs := range extraRootScopes {
+		fmt.Fprintf(&routesBuf, "@host(%s) route \"/\" { return 404 }\n", strconv.Quote(hs))
+	}
 	if !hasGlobalRootCatchAll {
 		routesBuf.WriteString("route \"/\" { return 404 }\n")
 	}
@@ -1148,6 +1171,10 @@ func buildRouteConditions(r resolvedRoute) []string {
 	var conds []string
 	if r.isExact {
 		conds = append(conds, fmt.Sprintf("req.pathOnly == %s", strconv.Quote(r.pathValue)))
+	} else if r.pathValue != "/" {
+		// Non-root Envoy prefix matches end in "/" (e.g. "/api/") and must NOT match
+		// the bare segment without trailing slash ("/api").
+		conds = append(conds, fmt.Sprintf("req.pathOnly.hasPrefix(%s)", strconv.Quote(r.pathValue)))
 	}
 	for _, h := range r.headers {
 		qName := strconv.Quote(h.Name)

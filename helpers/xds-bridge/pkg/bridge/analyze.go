@@ -85,12 +85,15 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 
 	// 1. Analyze Listeners (LDS).
 	primaryPort := uint16(0)
+	primaryAddr := ""
+	primarySet := false
 	for i, l := range snap.Listeners {
 		res := fmt.Sprintf("listener/%s", l.Name)
 		if l.Name == "" {
 			res = fmt.Sprintf("listener[%d]", i)
 		}
 		proto := strings.ToUpper(strings.TrimSpace(l.Protocol))
+		normAddr, addrErr := normalizeListenerAddress(l.Address)
 		switch {
 		case l.TLS || proto == "HTTPS" || proto == "TLS":
 			add(CompatibilityFinding{
@@ -117,23 +120,38 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				Level:       SupportLevelUnsupported,
 				Remediation: "Specify a non-zero HTTP listener port",
 			})
-		case primaryPort != 0 && l.Port != primaryPort:
+		case addrErr != nil:
+			add(CompatibilityFinding{
+				Category:    "listener",
+				Resource:    res,
+				Feature:     fmt.Sprintf("bind_address:%s", l.Address),
+				Level:       SupportLevelUnsupported,
+				Note:        addrErr.Error(),
+				Remediation: "Use an IPv4 bind address (or omit / 0.0.0.0 for wildcard IPv4)",
+			})
+		case primarySet && (l.Port != primaryPort || normAddr != primaryAddr):
 			add(CompatibilityFinding{
 				Category:    "listener",
 				Resource:    res,
 				Feature:     fmt.Sprintf("multi_port:%d", l.Port),
 				Level:       SupportLevelUnsupported,
-				Note:        fmt.Sprintf("Additional HTTP port %d differs from primary port %d", l.Port, primaryPort),
-				Remediation: "Split distinct listener ports into separate Rut instances or consolidate onto one HTTP port",
+				Note:        fmt.Sprintf("Additional HTTP listener %s:%d differs from primary %s:%d", nonEmptyOr(normAddr, "0.0.0.0"), l.Port, nonEmptyOr(primaryAddr, "0.0.0.0"), primaryPort),
+				Remediation: "Split distinct listener ports/addresses into separate Rut instances or consolidate onto one HTTP listener",
 			})
 		default:
 			primaryPort = l.Port
+			primaryAddr = normAddr
+			primarySet = true
+			listenSpec := fmt.Sprintf(":%d", l.Port)
+			if normAddr != "" {
+				listenSpec = fmt.Sprintf("%s:%d", normAddr, l.Port)
+			}
 			add(CompatibilityFinding{
 				Category: "listener",
 				Resource: res,
 				Feature:  fmt.Sprintf("http_listener:%d", l.Port),
 				Level:    SupportLevelSupported,
-				Note:     fmt.Sprintf("Maps directly to `listen :%d`", l.Port),
+				Note:     fmt.Sprintf("Maps directly to `listen %s`", listenSpec),
 			})
 		}
 
@@ -229,13 +247,22 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 							Note:        err.Error(),
 							Remediation: "Avoid literal ':' or '*' path segments that collide with Rut RouteTrie capture syntax",
 						})
+					} else if r.Match.Prefix != "/" && !strings.HasSuffix(r.Match.Prefix, "/") {
+						add(CompatibilityFinding{
+							Category:    "route",
+							Resource:    rRes,
+							Feature:     "match.prefix.raw_non_slash",
+							Level:       SupportLevelUnsupported,
+							Note:        fmt.Sprintf("Non-root raw prefix %q without trailing '/' cannot be represented accurately on Rut's segment-based RouteTrie", r.Match.Prefix),
+							Remediation: fmt.Sprintf("Use trailing-'/' prefix %q or an exact `path` match", r.Match.Prefix+"/"),
+						})
 					} else {
 						add(CompatibilityFinding{
 							Category: "route",
 							Resource: rRes,
 							Feature:  "match.prefix",
 							Level:    SupportLevelSupported,
-							Note:     "Maps to Rut RouteTrie prefix route with ancestor fallback preservation",
+							Note:     "Maps to Rut RouteTrie prefix route with exact raw-prefix guard",
 						})
 					}
 				default:
@@ -281,29 +308,41 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				// Actions.
 				if r.Route != nil {
 					if r.Route.WeightedClusters != nil {
-						active := 0
+						var activeClusters []xds.ClusterWeight
 						for _, cw := range r.Route.WeightedClusters.Clusters {
 							if cw.Weight > 0 {
-								active++
+								activeClusters = append(activeClusters, cw)
 							}
 						}
-						if active > 1 {
+						if len(activeClusters) > 1 {
 							add(CompatibilityFinding{
 								Category:    "route",
 								Resource:    rRes,
 								Feature:     "action.weighted_clusters",
 								Level:       SupportLevelUnsupported,
-								Note:        fmt.Sprintf("Multi-cluster traffic split across %d active clusters", active),
+								Note:        fmt.Sprintf("Multi-cluster traffic split across %d active clusters", len(activeClusters)),
 								Remediation: "Merge endpoints into a single weighted EDS group or wait for cross-cluster weighted dispatch",
 							})
-						} else if active == 1 {
-							add(CompatibilityFinding{
-								Category: "route",
-								Resource: rRes,
-								Feature:  "action.weighted_clusters.single",
-								Level:    SupportLevelSupported,
-								Note:     "Single active weighted cluster maps directly to `forward(...)`",
-							})
+						} else if len(activeClusters) == 1 {
+							target := activeClusters[0].Name
+							if _, ok := clusterSet[target]; !ok {
+								add(CompatibilityFinding{
+									Category:    "route",
+									Resource:    rRes,
+									Feature:     fmt.Sprintf("action.weighted_clusters.cluster:%s", target),
+									Level:       SupportLevelUnsupported,
+									Note:        "Referenced weighted cluster is missing from snapshot.clusters",
+									Remediation: "Include the target cluster definition in CDS snapshot",
+								})
+							} else {
+								add(CompatibilityFinding{
+									Category: "route",
+									Resource: rRes,
+									Feature:  "action.weighted_clusters.single",
+									Level:    SupportLevelSupported,
+									Note:     "Single active weighted cluster maps directly to `forward(...)`",
+								})
+							}
 						} else {
 							add(CompatibilityFinding{
 								Category:    "route",
@@ -465,6 +504,22 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 				Level:    SupportLevelAdapted,
 				Note:     "Map to Rut active health check probe configuration",
 			})
+		}
+	}
+
+	// 5. Analyze EDS Endpoints (failover priorities).
+	for _, cla := range snap.Endpoints {
+		for _, loc := range cla.Endpoints {
+			if loc.Priority != 0 {
+				add(CompatibilityFinding{
+					Category:    "endpoint",
+					Resource:    fmt.Sprintf("endpoint/%s", cla.ClusterName),
+					Feature:     fmt.Sprintf("priority:%d", loc.Priority),
+					Level:       SupportLevelUnsupported,
+					Note:        fmt.Sprintf("Nonzero EDS failover priority %d in locality %q is unsupported", loc.Priority, loc.Zone),
+					Remediation: "Keep only priority-0 active endpoints in RUTE snapshots or manage failover in the control plane",
+				})
+			}
 		}
 	}
 

@@ -21,6 +21,10 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 				Port:            8080,
 				Protocol:        "HTTP",
 				RouteConfigName: "main_routes",
+				HttpFilters: []xds.HttpFilter{
+					{Name: "envoy.filters.http.router"},
+					{Name: "envoy.filters.http.lua", Disabled: true},
+				},
 			},
 		},
 		Clusters: []xds.Cluster{
@@ -74,7 +78,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 							{
 								Name: "header_canary",
 								Match: xds.RouteMatch{
-									Prefix: "/api/v1",
+									Prefix: "/api/v1/",
 									Headers: []xds.HeaderMatcher{
 										{Name: "X-Canary", ExactMatch: strPtr("")},
 										{Name: "X-Trace", PresentMatch: boolPtr(true)},
@@ -93,7 +97,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 							{
 								Name: "api_fallback",
 								Match: xds.RouteMatch{
-									Prefix: "/api",
+									Prefix: "/api/",
 								},
 								Route: &xds.RouteAction{
 									Cluster: "api_svc",
@@ -108,7 +112,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 							{
 								Name: "preserve_path_redirect",
 								Match: xds.RouteMatch{
-									Prefix: "/docs",
+									Prefix: "/docs/",
 								},
 								Redirect: &xds.RedirectAction{
 									HttpsRedirect: true,
@@ -120,7 +124,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 							{
 								Name: "self_host_redirect",
 								Match: xds.RouteMatch{
-									Prefix: "/old",
+									Prefix: "/old/",
 								},
 								Redirect: &xds.RedirectAction{
 									SchemeRedirect: "https",
@@ -153,22 +157,24 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 		t.Fatalf("TranslateSnapshot failed: %v", err)
 	}
 
-	// Deterministic alphabetical 1-based upstream_id assignment: api_svc=1, users_svc=2.
+	// Deterministic alphabetical 0-based upstream_id assignment: api_svc=0, users_svc=1.
 	if res.ListenPort != 8080 {
 		t.Fatalf("expected listen port 8080, got %d", res.ListenPort)
 	}
-	if res.ClusterIDs["api_svc"] != 1 || res.ClusterIDs["users_svc"] != 2 {
-		t.Fatalf("unexpected cluster IDs: %+v", res.ClusterIDs)
+	if res.ClusterIDs["api_svc"] != 0 || res.ClusterIDs["users_svc"] != 1 {
+		t.Fatalf("unexpected 0-based cluster IDs: %+v", res.ClusterIDs)
 	}
 
 	src := res.RutSource
 	expectedSnippets := []string{
 		"listen :8080",
-		`upstream cluster_1 at "10.0.1.10:9000"`,
+		`upstream cluster_0 at "10.0.1.10:9000"`,
 		`backends: ["10.0.2.20:8081", "10.0.2.21:8081"]`,
 		`@host("api.example.com") route "/api/health"`,
 		`req.pathOnly == "/api/health"`,
 		`return response(200, body: "ok")`,
+		`req.pathOnly.hasPrefix("/api/v1/")`,
+		`req.pathOnly.hasPrefix("/api/")`,
 		`req.header("X-Canary") != nil && req.header("X-Canary").or("") == ""`,
 		`req.header("X-Trace") != nil`,
 		`load_balance: .leastRequests, target_transform: { strip_prefix: "/api/v1", replace_prefix: "/v2", mode: .rawPrefix }`,
@@ -186,27 +192,162 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 		}
 	}
 
-	// Verify ancestor prefix fallback chaining: /api/health (Exact) and /api/v1 (header-guarded)
-	// must fall back to /api (cluster_1) instead of returning 404.
+	// Verify ancestor prefix fallback chaining within the same vhost:
+	// /api/health (Exact) falls back to /api/ (cluster_0), and NOT to global '*' (return 204).
 	healthIdx := strings.Index(src, `@host("api.example.com") route "/api/health"`)
 	if healthIdx < 0 {
 		t.Fatalf("missing /api/health route")
 	}
 	healthBlock := src[healthIdx:]
-	endIdx := strings.Index(healthBlock, "\n}\n")
-	if endIdx > 0 {
+	if endIdx := strings.Index(healthBlock, "\n}\n"); endIdx > 0 {
 		healthBlock = healthBlock[:endIdx]
 	}
-	if !strings.Contains(healthBlock, "return forward(cluster_1, load_balance: .roundRobin)") {
-		t.Errorf("expected /api/health exact handler to fall back to ancestor /api prefix cluster_1:\n%s", healthBlock)
+	if !strings.Contains(healthBlock, "return forward(cluster_0, load_balance: .roundRobin)") {
+		t.Errorf("expected /api/health exact handler to fall back to ancestor /api/ prefix cluster_0:\n%s", healthBlock)
 	}
-	if strings.Contains(healthBlock, "return 404") {
-		t.Errorf("expected /api/health exact handler NOT to return 404 when ancestor /api prefix exists:\n%s", healthBlock)
+	if strings.Contains(healthBlock, "return 204") {
+		t.Errorf("expected /api/health handler NOT to inherit fallback from '*' vhost:\n%s", healthBlock)
+	}
+}
+
+func TestTranslateSnapshotPreservesListenerBindAddress(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{
+			{Name: "loopback", Address: "127.0.0.1", Port: 9090, Protocol: "HTTP"},
+		},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{{
+				Name:    "vh",
+				Domains: []string{"*"},
+				Routes: []xds.Route{{
+					Match:          xds.RouteMatch{Prefix: "/"},
+					DirectResponse: &xds.DirectResponseAction{Status: 200, Body: "ok"},
+				}},
+			}},
+		}},
+	}
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	if res.ListenAddress != "127.0.0.1" || res.ListenPort != 9090 {
+		t.Fatalf("unexpected listen addr/port: %q:%d", res.ListenAddress, res.ListenPort)
+	}
+	if !strings.Contains(res.RutSource, "listen 127.0.0.1:9090\n") {
+		t.Fatalf("expected `listen 127.0.0.1:9090`, got:\n%s", res.RutSource)
+	}
+}
+
+func TestTranslateSnapshotPreservesDeclarationOrderAndVhostIsolation(t *testing.T) {
+	snap := &xds.Snapshot{
+		Listeners: []xds.Listener{{Name: "http", Port: 8080, Protocol: "HTTP"}},
+		Clusters:  []xds.Cluster{{Name: "broad"}, {Name: "specific"}},
+		Endpoints: []xds.ClusterLoadAssignment{
+			{
+				ClusterName: "broad",
+				Endpoints:   []xds.LocalityLbEndpoints{{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 80}}}},
+			},
+			{
+				ClusterName: "specific",
+				Endpoints:   []xds.LocalityLbEndpoints{{LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.2", Port: 80}}}},
+			},
+		},
+		RouteConfigs: []xds.RouteConfiguration{{
+			Name: "rc",
+			VirtualHosts: []xds.VirtualHost{
+				{
+					Name:    "api_vh",
+					Domains: []string{"api.example.com"},
+					Routes: []xds.Route{
+						// Earlier broad prefix "/" MUST win over later exact "/api/health" (Envoy first-match-wins).
+						{
+							Name:  "broad_first",
+							Match: xds.RouteMatch{Prefix: "/"},
+							Route: &xds.RouteAction{Cluster: "broad"},
+						},
+						{
+							Name:  "later_exact",
+							Match: xds.RouteMatch{Path: "/api/health"},
+							Route: &xds.RouteAction{Cluster: "specific"},
+						},
+					},
+				},
+				{
+					Name:    "isolated_vh",
+					Domains: []string{"isolated.example.com"},
+					Routes: []xds.Route{
+						{
+							Name:  "only_exact",
+							Match: xds.RouteMatch{Path: "/only"},
+							Route: &xds.RouteAction{Cluster: "specific"},
+						},
+					},
+				},
+				{
+					Name:    "wildcard_vh",
+					Domains: []string{"*"},
+					Routes: []xds.Route{
+						{
+							Name:           "wildcard_catchall",
+							Match:          xds.RouteMatch{Prefix: "/"},
+							DirectResponse: &xds.DirectResponseAction{Status: 200, Body: "wildcard"},
+						},
+					},
+				},
+			},
+		}},
+	}
+
+	res, err := TranslateSnapshot(snap)
+	if err != nil {
+		t.Fatalf("TranslateSnapshot failed: %v", err)
+	}
+	src := res.RutSource
+
+	// 1. In api.example.com, broad "/" (cluster_0) was declared BEFORE exact "/api/health" (cluster_1),
+	// so route "/api/health" must unconditionally forward to cluster_0 (never cluster_1).
+	apiHealthIdx := strings.Index(src, `@host("api.example.com") route "/api/health"`)
+	if apiHealthIdx < 0 {
+		t.Fatalf("missing /api/health handler:\n%s", src)
+	}
+	apiHealthBlock := src[apiHealthIdx:]
+	if end := strings.Index(apiHealthBlock, "\n}\n"); end > 0 {
+		apiHealthBlock = apiHealthBlock[:end]
+	}
+	if !strings.Contains(apiHealthBlock, "return forward(cluster_0, load_balance: .roundRobin)") {
+		t.Errorf("expected earlier broad '/' (cluster_0) to win in declaration order:\n%s", apiHealthBlock)
+	}
+	if strings.Contains(apiHealthBlock, "cluster_1") {
+		t.Errorf("expected shadowed later exact route (cluster_1) not to preempt earlier '/':\n%s", apiHealthBlock)
+	}
+
+	// 2. In isolated.example.com, failing to match "/only" must return 404 (NOT leak into '*' wildcard_catchall),
+	// and isolated.example.com must have its own root 404 catch-all.
+	isoIdx := strings.Index(src, `@host("isolated.example.com") route "/only"`)
+	if isoIdx < 0 {
+		t.Fatalf("missing isolated.example.com /only handler:\n%s", src)
+	}
+	isoBlock := src[isoIdx:]
+	if end := strings.Index(isoBlock, "\n}\n"); end > 0 {
+		isoBlock = isoBlock[:end]
+	}
+	if !strings.Contains(isoBlock, "return 404") || strings.Contains(isoBlock, "wildcard") {
+		t.Errorf("expected isolated.example.com /only to fall back to 404, not '*' vhost:\n%s", isoBlock)
+	}
+	if !strings.Contains(src, `@host("isolated.example.com") route "/" { return 404 }`) {
+		t.Errorf("expected isolated.example.com root 404 catch-all:\n%s", src)
 	}
 }
 
 func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 	baseCluster := []xds.Cluster{{Name: "svc_a", Type: "EDS"}}
+	baseEndpoints := []xds.ClusterLoadAssignment{{
+		ClusterName: "svc_a",
+		Endpoints: []xds.LocalityLbEndpoints{{
+			LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080, HealthStatus: "HEALTHY"}},
+		}},
+	}}
 
 	cases := []struct {
 		name    string
@@ -235,12 +376,90 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 					{Name: "http2", Port: 8081, Protocol: "HTTP"},
 				},
 			},
-			wantSub: "multiple distinct HTTP listener ports",
+			wantSub: "multiple distinct HTTP listeners",
+		},
+		{
+			name: "ipv6_listener_bind_rejected",
+			snap: &xds.Snapshot{
+				Listeners: []xds.Listener{{Name: "v6", Address: "::1", Port: 8080, Protocol: "HTTP"}},
+			},
+			wantSub: "unsupported non-IPv4 listener bind address",
+		},
+		{
+			name: "enabled_unimplemented_http_filter_rejected",
+			snap: &xds.Snapshot{
+				Listeners: []xds.Listener{{
+					Name:        "http",
+					Port:        8080,
+					Protocol:    "HTTP",
+					HttpFilters: []xds.HttpFilter{{Name: "envoy.filters.http.ext_authz"}},
+				}},
+			},
+			wantSub: `enabled HTTP filter "envoy.filters.http.ext_authz" is not implemented`,
+		},
+		{
+			name: "top_level_enabled_http_filter_rejected",
+			snap: &xds.Snapshot{
+				HttpFilters: []xds.HttpFilter{{Name: "envoy.filters.http.jwt_authn"}},
+			},
+			wantSub: `enabled HTTP filter "envoy.filters.http.jwt_authn" is not implemented`,
+		},
+		{
+			name: "non_root_prefix_without_trailing_slash_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{Prefix: "/api"},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: `non-root prefix "/api" without trailing '/' is unsupported`,
+		},
+		{
+			name: "referenced_cluster_without_ipv4_endpoints_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				RouteConfigs: []xds.RouteConfiguration{{
+					Name: "rc",
+					VirtualHosts: []xds.VirtualHost{{
+						Name:    "vh",
+						Domains: []string{"*"},
+						Routes: []xds.Route{{
+							Match: xds.RouteMatch{Prefix: "/"},
+							Route: &xds.RouteAction{Cluster: "svc_a"},
+						}},
+					}},
+				}},
+			},
+			wantSub: `referenced cluster "svc_a" has no ready IPv4 endpoints`,
+		},
+		{
+			name: "nonzero_eds_priority_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{
+						{Zone: "az-a", Priority: 0, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080}}},
+						{Zone: "az-b", Priority: 1, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.2", Port: 8080}}},
+					},
+				}},
+			},
+			wantSub: "nonzero EDS failover priority 1",
 		},
 		{
 			name: "safe_regex_path_rejected",
 			snap: &xds.Snapshot{
-				Clusters: baseCluster,
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{
@@ -258,7 +477,8 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 		{
 			name: "safe_regex_header_rejected",
 			snap: &xds.Snapshot{
-				Clusters: baseCluster,
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{
@@ -279,7 +499,8 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 		{
 			name: "colon_literal_segment_rejected",
 			snap: &xds.Snapshot{
-				Clusters: baseCluster,
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{
@@ -297,14 +518,15 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 		{
 			name: "star_literal_segment_rejected",
 			snap: &xds.Snapshot{
-				Clusters: baseCluster,
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{
 						Name:    "vh",
 						Domains: []string{"*"},
 						Routes: []xds.Route{{
-							Match: xds.RouteMatch{Prefix: "/files/*rest"},
+							Match: xds.RouteMatch{Prefix: "/files/*rest/"},
 							Route: &xds.RouteAction{Cluster: "svc_a"},
 						}},
 					}},
@@ -315,7 +537,8 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 		{
 			name: "multi_cluster_weighted_rejected",
 			snap: &xds.Snapshot{
-				Clusters: []xds.Cluster{{Name: "svc_a"}, {Name: "svc_b"}},
+				Clusters:  []xds.Cluster{{Name: "svc_a"}, {Name: "svc_b"}},
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{
@@ -340,7 +563,8 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 		{
 			name: "unknown_cluster_ref_rejected",
 			snap: &xds.Snapshot{
-				Clusters: baseCluster,
+				Clusters:  baseCluster,
+				Endpoints: baseEndpoints,
 				RouteConfigs: []xds.RouteConfiguration{{
 					Name: "rc",
 					VirtualHosts: []xds.VirtualHost{{

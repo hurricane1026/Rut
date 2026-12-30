@@ -20,7 +20,7 @@ const validXDSJSON = `{
       "protocol": "HTTP",
       "route_config_name": "main",
       "http_filters": [
-        { "name": "envoy.filters.http.jwt_authn" },
+        { "name": "envoy.filters.http.jwt_authn", "disabled": true },
         { "name": "envoy.filters.http.router" }
       ]
     }
@@ -96,7 +96,7 @@ func TestCLIEndToEndTranslateAndAnalyze(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("unmarshal compatibility report: %v\nstdout=%s", err, stdout.String())
 	}
-	if !report.ReadyForDirectMigration || report.Summary.AdaptedCount != 1 {
+	if !report.ReadyForDirectMigration || report.Summary.UnsupportedCount != 0 {
 		t.Fatalf("unexpected compatibility report: %+v", report)
 	}
 
@@ -118,7 +118,7 @@ func TestCLIEndToEndTranslateAndAnalyze(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeEndpointSnapshot failed: %v", err)
 	}
-	if epSnap.Generation != 7 || len(epSnap.Groups) != 1 || len(epSnap.Endpoints) != 2 {
+	if epSnap.Generation != 7 || len(epSnap.Groups) != 1 || epSnap.Groups[0].UpstreamID != 0 || len(epSnap.Endpoints) != 2 {
 		t.Fatalf("unexpected endpoint snapshot: %+v", epSnap)
 	}
 

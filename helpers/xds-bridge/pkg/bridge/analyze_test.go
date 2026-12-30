@@ -54,6 +54,14 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				LbPolicy: "RING_HASH",
 			},
 		},
+		Endpoints: []xds.ClusterLoadAssignment{
+			{
+				ClusterName: "api",
+				Endpoints: []xds.LocalityLbEndpoints{
+					{Zone: "az-b", Priority: 1, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.2", Port: 8080}}},
+				},
+			},
+		},
 		RouteConfigs: []xds.RouteConfiguration{
 			{
 				Name: "main",
@@ -64,8 +72,24 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 						Routes: []xds.Route{
 							{
 								Name:  "ok_route",
-								Match: xds.RouteMatch{Prefix: "/api"},
+								Match: xds.RouteMatch{Prefix: "/api/"},
 								Route: &xds.RouteAction{Cluster: "api", PrefixRewrite: "/v1", TimeoutMs: 1500},
+							},
+							{
+								Name:  "non_slash_prefix",
+								Match: xds.RouteMatch{Prefix: "/v1"},
+								Route: &xds.RouteAction{Cluster: "api"},
+							},
+							{
+								Name:  "missing_single_weighted",
+								Match: xds.RouteMatch{Path: "/missing-weighted"},
+								Route: &xds.RouteAction{
+									WeightedClusters: &xds.WeightedCluster{
+										Clusters: []xds.ClusterWeight{
+											{Name: "ghost_cluster", Weight: 100},
+										},
+									},
+								},
 							},
 							{
 								Name:  "regex_route",
@@ -74,7 +98,7 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 							},
 							{
 								Name:  "weighted_split",
-								Match: xds.RouteMatch{Prefix: "/canary"},
+								Match: xds.RouteMatch{Prefix: "/canary/"},
 								Route: &xds.RouteAction{
 									WeightedClusters: &xds.WeightedCluster{
 										Clusters: []xds.ClusterWeight{
@@ -138,7 +162,10 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 		{"http_filter", "envoy.filters.http.lua"},
 		{"http_filter", "envoy.filters.http.wasm"},
 		{"route", "match.safe_regex"},
+		{"route", "match.prefix.raw_non_slash"},
 		{"route", "action.weighted_clusters"},
+		{"route", "action.weighted_clusters.cluster:ghost_cluster"},
+		{"endpoint", "priority:1"},
 	} {
 		if !hasFinding(report.Unsupported, want[0], want[1]) {
 			t.Errorf("expected unsupported %s/%s", want[0], want[1])
