@@ -1,4 +1,5 @@
 // Unit tests for Peak EWMA + Power-of-Two-Choices (P2C) load balancer.
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/runtime/peak_ewma.h"
@@ -6,13 +7,17 @@
 
 namespace {
 
+struct SplitMixSeqTag {};
+
 // Deterministic SplitMix64 PRNG for reproducible P2C traffic simulations.
 rut::u64 next_rng(rut::u64& state) {
-    state += 0x9e3779b97f4a7c15ULL;
-    rut::u64 z = state;
-    z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27u)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31u);
+    rut::WrapSeq<SplitMixSeqTag, rut::u64> seq{state};
+    seq.advance(0x9e3779b97f4a7c15ULL);
+    state = seq.raw();
+    rut::ModularBits<rut::u64> z{state};
+    z = (z ^ z.shift_right<30u>()) * rut::ModularBits<rut::u64>{0xbf58476d1ce4e5b9ULL};
+    z = (z ^ z.shift_right<27u>()) * rut::ModularBits<rut::u64>{0x94d049bb133111ebULL};
+    return (z ^ z.shift_right<31u>()).bits();
 }
 
 }  // namespace
@@ -182,8 +187,10 @@ TEST(peak_ewma, high_throughput_sub_resolution_decay) {
 // === Idle decay vs active inflight cost ===
 
 TEST(peak_ewma, idle_decay_and_active_inflight_cost) {
+    constexpr rut::i64 kDecayWindowUs = 10'000'000;
+    constexpr rut::i64 kHorizonNowUs = 1'000'000 + 16 * kDecayWindowUs;
     rut::PeakEwmaConfig cfg{};
-    cfg.decay_window_us = 10'000'000;
+    cfg.decay_window_us = kDecayWindowUs;
     cfg.default_rtt_us = 10'000;
 
     rut::PeakEwmaPool pool;
@@ -196,14 +203,14 @@ TEST(peak_ewma, idle_decay_and_active_inflight_cost) {
     // When idle (inflight == 0), load_cost decays toward 1us over time.
     const rut::i64 cost_1tau = pool.load_cost(0, 11'000'000);
     CHECK(cost_1tau >= 18'000 && cost_1tau <= 19'000);
-    const rut::i64 cost_horizon = pool.load_cost(0, 1'000'000 + 16 * cfg.decay_window_us);
+    const rut::i64 cost_horizon = pool.load_cost(0, kHorizonNowUs);
     CHECK_EQ(cost_horizon, rut::kMinPeakEwmaRttUs);
 
     // When inflight > 0, RTT does NOT decay toward 1us and cost multiplies by (inflight + 1).
     pool.on_request_start(0);
     pool.on_request_start(0);
     CHECK_EQ(pool.inflight(0), 2);
-    CHECK_EQ(pool.load_cost(0, 1'000'000 + 16 * cfg.decay_window_us), rut::i64{150'000});
+    CHECK_EQ(pool.load_cost(0, kHorizonNowUs), 150'000);
 }
 
 // === Inflight accounting & underflow guard ===
@@ -361,9 +368,8 @@ TEST(peak_ewma, p2c_prefers_fast_and_uncongested_backends) {
     REQUIRE(congested.init(cfg, 2));
     congested.on_request_complete(0, 5'000, 1'000);
     congested.on_request_complete(1, 5'000, 1'000);
-    for (const auto k : ::safecpp::checked_index_range<10>::constant<10>()) {
+    for ([[maybe_unused]] const auto k : ::safecpp::checked_index_range<10>::constant<10>()) {
         congested.on_request_start(0);
-        (void)k;
     }
     CHECK_EQ(congested.select_p2c(1'000, 0, 0), 1);
     CHECK_EQ(congested.select_p2c(1'000, 1, 0), 1);
@@ -398,7 +404,7 @@ TEST(peak_ewma, max_256_host_pool_scale) {
     rut::range_int<0, kScaleIterations + 1> fast_picks{};
     rut::range_int<0, kScaleIterations + 1> slow_picks{};
     rut::u64 rng = 0xfedcba9876543210ULL;
-    for (const auto step :
+    for ([[maybe_unused]] const auto step :
          ::safecpp::checked_index_range<kScaleIterations>::constant<kScaleIterations>()) {
         const rut::u64 ra = next_rng(rng);
         const rut::u64 rb = next_rng(rng);
@@ -411,7 +417,6 @@ TEST(peak_ewma, max_256_host_pool_scale) {
         } else {
             REQUIRE(slow_picks.try_set((slow_picks + rut::range_constant<1>()).value()));
         }
-        (void)step;
     }
 
     // With 50% fast hosts, P2C picks a fast host ~75% of the time (1 - 0.5^2 = 0.75).
