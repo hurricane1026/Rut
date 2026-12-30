@@ -529,6 +529,27 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 			})
 		}
 
+		if c.ConnectTimeoutMs > 0 {
+			if err := validateConnectTimeoutMs(c.ConnectTimeoutMs); err != nil {
+				add(CompatibilityFinding{
+					Category:    "cluster",
+					Resource:    res,
+					Feature:     fmt.Sprintf("connect_timeout_ms:%d", c.ConnectTimeoutMs),
+					Level:       SupportLevelUnsupported,
+					Note:        err.Error(),
+					Remediation: "Use whole-second connect_timeout_ms between 1000 and 63000 (1s..63s)",
+				})
+			} else {
+				add(CompatibilityFinding{
+					Category: "cluster",
+					Resource: res,
+					Feature:  fmt.Sprintf("connect_timeout_ms:%d", c.ConnectTimeoutMs),
+					Level:    SupportLevelSupported,
+					Note:     fmt.Sprintf("Maps directly to `connect_timeout: %ds`", c.ConnectTimeoutMs/1000),
+				})
+			}
+		}
+
 		if c.OutlierDetection != nil {
 			add(CompatibilityFinding{
 				Category: "cluster",
@@ -549,8 +570,10 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 		}
 	}
 
-	// 5. Analyze EDS Endpoints (failover priorities).
+	// 5. Analyze EDS Endpoints (failover priorities, health status, static backend limit).
+	edsByCluster := make(map[string][]xds.ClusterLoadAssignment, len(snap.Endpoints))
 	for _, cla := range snap.Endpoints {
+		edsByCluster[cla.ClusterName] = append(edsByCluster[cla.ClusterName], cla)
 		for _, loc := range cla.Endpoints {
 			if loc.Priority != 0 {
 				add(CompatibilityFinding{
@@ -562,6 +585,30 @@ func AnalyzeSnapshot(snap *xds.Snapshot) *CompatibilityReport {
 					Remediation: "Keep only priority-0 active endpoints in RUTE snapshots or manage failover in the control plane",
 				})
 			}
+			for _, ep := range loc.LbEndpoints {
+				if _, _, err := endpointFlagsFromHealthStatus(ep.HealthStatus); err != nil {
+					add(CompatibilityFinding{
+						Category:    "endpoint",
+						Resource:    fmt.Sprintf("endpoint/%s", cla.ClusterName),
+						Feature:     fmt.Sprintf("health_status:%s", ep.HealthStatus),
+						Level:       SupportLevelUnsupported,
+						Note:        err.Error(),
+						Remediation: "Use standard Envoy health_status values (HEALTHY, DEGRADED, DRAINING, UNHEALTHY, TIMEOUT, UNKNOWN)",
+					})
+				}
+			}
+		}
+	}
+	for _, c := range snap.Clusters {
+		if _, v4, _, err := collectReadyIPv4Endpoints(edsByCluster[c.Name]); err == nil && len(v4) > MaxStaticUpstreamBackends {
+			add(CompatibilityFinding{
+				Category:    "cluster",
+				Resource:    fmt.Sprintf("cluster/%s", c.Name),
+				Feature:     "static_upstream_backend_limit",
+				Level:       SupportLevelUnsupported,
+				Note:        fmt.Sprintf("Cluster has %d ready IPv4 endpoints, exceeding Rut static .rut limit of %d", len(v4), MaxStaticUpstreamBackends),
+				Remediation: "Use RUTE v1 fast-path endpoint snapshots for clusters with >8 backends",
+			})
 		}
 	}
 

@@ -50,9 +50,10 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				HealthChecks:     []xds.HealthCheck{{Path: "/healthz"}},
 			},
 			{
-				Name:     "sticky",
-				Type:     "STRICT_DNS",
-				LbPolicy: "RING_HASH",
+				Name:             "sticky",
+				Type:             "STRICT_DNS",
+				LbPolicy:         "RING_HASH",
+				ConnectTimeoutMs: 500,
 			},
 		},
 		Endpoints: []xds.ClusterLoadAssignment{
@@ -60,6 +61,7 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 				ClusterName: "api",
 				Endpoints: []xds.LocalityLbEndpoints{
 					{Zone: "az-b", Priority: 1, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.2", Port: 8080}}},
+					{Zone: "az-a", Priority: 0, LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.3", Port: 8080, HealthStatus: "BOGUS"}}},
 				},
 			},
 		},
@@ -177,7 +179,9 @@ func TestAnalyzeSnapshotClassifiesSupportedAdaptedUnsupported(t *testing.T) {
 		{"route", "header.pseudo::method"},
 		{"route", "action.weighted_clusters"},
 		{"route", "action.weighted_clusters.cluster:ghost_cluster"},
+		{"cluster", "connect_timeout_ms:500"},
 		{"endpoint", "priority:1"},
+		{"endpoint", "health_status:BOGUS"},
 	} {
 		if !hasFinding(report.Unsupported, want[0], want[1]) {
 			t.Errorf("expected unsupported %s/%s", want[0], want[1])

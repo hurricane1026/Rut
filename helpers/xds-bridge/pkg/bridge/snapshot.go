@@ -296,11 +296,11 @@ func BuildEndpointSnapshot(
 
 func endpointFlagsFromHealthStatus(status string) (uint8, bool, error) {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case "", "HEALTHY", "DEGRADED":
+	case "", "UNKNOWN", "HEALTHY", "DEGRADED":
 		return EndpointFlagNone, true, nil
 	case "DRAINING":
 		return EndpointFlagDraining, true, nil
-	case "UNHEALTHY":
+	case "UNHEALTHY", "TIMEOUT":
 		return 0, false, nil
 	default:
 		return 0, false, fmt.Errorf("%w: unsupported health_status %q", ErrInvalidEndpoint, status)

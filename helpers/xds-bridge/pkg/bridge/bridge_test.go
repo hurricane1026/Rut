@@ -28,7 +28,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 			},
 		},
 		Clusters: []xds.Cluster{
-			{Name: "users_svc", Type: "EDS", LbPolicy: "LEAST_REQUEST"},
+			{Name: "users_svc", Type: "EDS", LbPolicy: "LEAST_REQUEST", ConnectTimeoutMs: 3000},
 			{Name: "api_svc", Type: "EDS", LbPolicy: "ROUND_ROBIN"},
 		},
 		Endpoints: []xds.ClusterLoadAssignment{
@@ -40,6 +40,7 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 						LbEndpoints: []xds.LbEndpoint{
 							{Address: "10.0.1.10", Port: 9000, Weight: 2, HealthStatus: "HEALTHY"},
 							{Address: "10.0.1.11", Port: 9000, Weight: 1, HealthStatus: "UNHEALTHY"},
+							{Address: "10.0.1.12", Port: 9000, Weight: 1, HealthStatus: "TIMEOUT"},
 						},
 					},
 				},
@@ -170,19 +171,21 @@ func TestTranslateSnapshotFullFeatures(t *testing.T) {
 		"listen :8080",
 		`upstream cluster_0 at "10.0.1.10:9000"`,
 		`backends: ["10.0.2.20:8081", "10.0.2.21:8081"]`,
+		`connect_timeout: 3s`,
 		`@host("api.example.com") route "/api/health"`,
 		`req.pathOnly == "/api/health"`,
 		`return response(200, body: "ok")`,
 		`req.pathOnly.hasPrefix("/api/v1/")`,
 		`req.pathOnly.hasPrefix("/api/")`,
-		`req.header("X-Canary") != nil && req.header("X-Canary").or("") == ""`,
-		`req.header("X-Trace") != nil`,
+		`req.uniqueHeader("X-Canary") != nil && req.uniqueHeader("X-Canary").or("") == ""`,
+		`req.headerCount("X-Trace") > 0`,
 		`load_balance: .leastRequests, target_transform: { strip_prefix: "/api/v1/", replace_prefix: "/v2", mode: .rawPrefix }`,
 		`load_balance: .roundRobin`,
 		`@host("legacy.example.com") route "/docs"`,
 		`"https://docs.example.com:8443" + req.path`,
 		`let resp = response(308)`,
-		`func redirectAuthorityHost(_ rawHost: str) -> str`,
+		`func redirectAuthorityPreservePort(_ rawHost: str, _ stripPortA: str, _ stripPortB: str) -> str`,
+		`redirectAuthorityPreservePort(rawRedirectHost, ":80", ":443")`,
 		`"/new" + req.path.trimPrefix("/old/")`,
 		`return 204`,
 	}
@@ -448,12 +451,12 @@ func TestTranslateSnapshotInvertedHeaderEmptyVhostQueryRedirectAndWeightedBacken
 	}
 	src := res.RutSource
 
-	// 1. Inverted exact header must keep presence check outside negation.
-	wantHeaderGuard := `req.header("X-Mode") != nil && req.header("X-Mode").or("") != "blocked"`
+	// 1. Inverted exact header must keep presence check outside negation and use uniqueHeader.
+	wantHeaderGuard := `req.uniqueHeader("X-Mode") != nil && req.uniqueHeader("X-Mode").or("") != "blocked"`
 	if !strings.Contains(src, wantHeaderGuard) {
 		t.Errorf("expected presence-preserving inverted header guard %q\n--- generated ---\n%s", wantHeaderGuard, src)
 	}
-	if strings.Contains(src, `!(req.header("X-Mode") != nil`) {
+	if strings.Contains(src, `!(req.uniqueHeader("X-Mode") != nil`) {
 		t.Errorf("inverted exact header must not negate presence check:\n%s", src)
 	}
 
@@ -758,6 +761,50 @@ func TestTranslateSnapshotFailClosedNegativeCases(t *testing.T) {
 				}},
 			},
 			wantSub: `port-qualified wildcard domain "*:8080" is unsupported`,
+		},
+		{
+			name: "unknown_health_status_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{{Address: "10.0.0.1", Port: 8080, HealthStatus: "BOGUS_STATUS"}},
+					}},
+				}},
+			},
+			wantSub: `unsupported health_status "BOGUS_STATUS"`,
+		},
+		{
+			name: "more_than_8_static_ipv4_endpoints_rejected",
+			snap: &xds.Snapshot{
+				Clusters: baseCluster,
+				Endpoints: []xds.ClusterLoadAssignment{{
+					ClusterName: "svc_a",
+					Endpoints: []xds.LocalityLbEndpoints{{
+						LbEndpoints: []xds.LbEndpoint{
+							{Address: "10.0.0.1", Port: 8080},
+							{Address: "10.0.0.2", Port: 8080},
+							{Address: "10.0.0.3", Port: 8080},
+							{Address: "10.0.0.4", Port: 8080},
+							{Address: "10.0.0.5", Port: 8080},
+							{Address: "10.0.0.6", Port: 8080},
+							{Address: "10.0.0.7", Port: 8080},
+							{Address: "10.0.0.8", Port: 8080},
+							{Address: "10.0.0.9", Port: 8080},
+						},
+					}},
+				}},
+			},
+			wantSub: "exceeding Rut static upstream limit of 8",
+		},
+		{
+			name: "subsecond_connect_timeout_ms_rejected",
+			snap: &xds.Snapshot{
+				Clusters:  []xds.Cluster{{Name: "svc_a", ConnectTimeoutMs: 500}},
+				Endpoints: baseEndpoints,
+			},
+			wantSub: "connect_timeout_ms 500 is unsupported",
 		},
 		{
 			name: "unknown_cluster_ref_rejected",

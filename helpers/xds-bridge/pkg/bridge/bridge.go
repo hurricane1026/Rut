@@ -57,13 +57,14 @@ type WeightedEndpoint struct {
 // ClusterBinding binds an Envoy Cluster to a deterministic 0-based Rut upstream_id
 // matching src/compiler/analyze.cc upstream declaration order.
 type ClusterBinding struct {
-	Name           string             `json:"name"`
-	UpstreamID     uint32             `json:"upstreamId"`
-	UpstreamName   string             `json:"upstreamName"`
-	LbPolicy       string             `json:"lbPolicy"`
-	IPv4Endpoints  []string           `json:"ipv4Endpoints,omitempty"`
-	WeightedIPv4   []WeightedEndpoint `json:"weightedIpv4,omitempty"`
-	TotalEndpoints int                `json:"totalEndpoints"`
+	Name             string             `json:"name"`
+	UpstreamID       uint32             `json:"upstreamId"`
+	UpstreamName     string             `json:"upstreamName"`
+	LbPolicy         string             `json:"lbPolicy"`
+	ConnectTimeoutMs uint32             `json:"connectTimeoutMs,omitempty"`
+	IPv4Endpoints    []string           `json:"ipv4Endpoints,omitempty"`
+	WeightedIPv4     []WeightedEndpoint `json:"weightedIpv4,omitempty"`
+	TotalEndpoints   int                `json:"totalEndpoints"`
 }
 
 // TranslationResult is the deterministic output of TranslateSnapshot.
@@ -233,8 +234,32 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 	orderedClusters := make([]ClusterBinding, 0, len(clusterNames))
 	for _, name := range clusterNames {
 		c := clusterByName[name]
-		weightedV4, v4, total := collectReadyIPv4Endpoints(edsByCluster[name])
+		if err := validateConnectTimeoutMs(c.ConnectTimeoutMs); err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  err.Error(),
+			})
+			continue
+		}
+		weightedV4, v4, total, err := collectReadyIPv4Endpoints(edsByCluster[name])
+		if err != nil {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("endpoint/%s", name),
+				Message:  err.Error(),
+			})
+			continue
+		}
 		if len(v4) == 0 {
+			continue
+		}
+		if len(v4) > MaxStaticUpstreamBackends {
+			errs = append(errs, Diagnostic{
+				Severity: "error",
+				Resource: fmt.Sprintf("cluster/%s", name),
+				Message:  fmt.Sprintf("cluster %q has %d ready IPv4 endpoints, exceeding Rut static upstream limit of %d (fail-closed; refusing to truncate backends)", name, len(v4), MaxStaticUpstreamBackends),
+			})
 			continue
 		}
 		uid := uint32(len(orderedClusters))
@@ -248,13 +273,14 @@ func TranslateSnapshot(snap *xds.Snapshot) (*TranslationResult, error) {
 			})
 		}
 		orderedClusters = append(orderedClusters, ClusterBinding{
-			Name:           name,
-			UpstreamID:     uid,
-			UpstreamName:   fmt.Sprintf("cluster_%d", uid),
-			LbPolicy:       lbPolicy,
-			IPv4Endpoints:  v4,
-			WeightedIPv4:   weightedV4,
-			TotalEndpoints: total,
+			Name:             name,
+			UpstreamID:       uid,
+			UpstreamName:     fmt.Sprintf("cluster_%d", uid),
+			LbPolicy:         lbPolicy,
+			ConnectTimeoutMs: c.ConnectTimeoutMs,
+			IPv4Endpoints:    v4,
+			WeightedIPv4:     weightedV4,
+			TotalEndpoints:   total,
 		})
 	}
 
@@ -624,6 +650,16 @@ func normalizeListenerAddress(raw string) (string, error) {
 	return addr.String(), nil
 }
 
+func validateConnectTimeoutMs(ms uint32) error {
+	if ms == 0 {
+		return nil
+	}
+	if ms%1000 != 0 || ms < 1000 || ms > 63000 {
+		return fmt.Errorf("connect_timeout_ms %d is unsupported (Rut upstream connect_timeout accepts whole seconds 1s..63s)", ms)
+	}
+	return nil
+}
+
 func mapLbPolicy(raw string) (string, string) {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
 	case "", "ROUND_ROBIN":
@@ -635,7 +671,7 @@ func mapLbPolicy(raw string) (string, string) {
 	}
 }
 
-func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]WeightedEndpoint, []string, int) {
+func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]WeightedEndpoint, []string, int, error) {
 	v4Weights := make(map[string]uint16)
 	total := 0
 	for _, cla := range assignments {
@@ -644,8 +680,11 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 				continue
 			}
 			for _, ep := range loc.LbEndpoints {
-				st := strings.ToUpper(strings.TrimSpace(ep.HealthStatus))
-				if st == "UNHEALTHY" || st == "DRAINING" {
+				flags, include, err := endpointFlagsFromHealthStatus(ep.HealthStatus)
+				if err != nil {
+					return nil, nil, 0, fmt.Errorf("endpoint %q: %w", ep.Address, err)
+				}
+				if !include || (flags&EndpointFlagDraining) != 0 {
 					continue
 				}
 				if ep.Port == 0 {
@@ -678,7 +717,7 @@ func collectReadyIPv4Endpoints(assignments []xds.ClusterLoadAssignment) ([]Weigh
 	for i, ep := range v4 {
 		weighted[i] = WeightedEndpoint{Address: ep, Weight: v4Weights[ep]}
 	}
-	return weighted, v4, total
+	return weighted, v4, total, nil
 }
 
 // normalizeEnvoyDomain normalizes an Envoy VirtualHost domain:
@@ -869,6 +908,40 @@ const redirectAuthorityHostHelper = `func redirectAuthorityHost(_ rawHost: str) 
 }
 `
 
+const redirectAuthorityPreservePortHelper = `func redirectAuthorityPreservePort(_ rawHost: str, _ stripPortA: str, _ stripPortB: str) -> str {
+    let authority = rawHost.trim()
+    guard !authority.isEmpty else { nil }
+    if authority.hasPrefix("[") {
+        guard let closeIdx = authority.find("]") else { nil }
+        guard closeIdx > 1 else { nil }
+        let hostEnd = closeIdx + 1
+        guard !hostEnd.overflow else { nil }
+        guard let tail = authority.slice(hostEnd.value, authority.len) else { nil }
+        guard tail == "" || tail.matches(re"^:[0-9]+$") else { nil }
+        if tail == stripPortA || tail == stripPortB {
+            guard let host = authority.slice(0, hostEnd.value) else { nil }
+            host
+        } else {
+            authority
+        }
+    } else {
+        if let colonIdx = authority.find(":") {
+            guard colonIdx > 0 else { nil }
+            guard let tail = authority.slice(colonIdx, authority.len) else { nil }
+            guard tail.matches(re"^:[0-9]+$") else { nil }
+            if tail == stripPortA || tail == stripPortB {
+                guard let host = authority.slice(0, colonIdx) else { nil }
+                host
+            } else {
+                authority
+            }
+        } else {
+            authority
+        }
+    }
+}
+`
+
 const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
     if query == "" {
         path
@@ -879,8 +952,9 @@ const appendQueryHelper = `func appendQuery(_ path: str, _ query: str) -> str {
 `
 
 type rutEmitState struct {
-	needsRedirectAuthorityHelper bool
-	needsAppendQueryHelper       bool
+	needsRedirectAuthorityHelper             bool
+	needsRedirectAuthorityPreservePortHelper bool
+	needsAppendQueryHelper                   bool
 }
 
 type activeRule struct {
@@ -912,7 +986,7 @@ func emitRutSource(
 	for _, c := range clusters {
 		clusterByID[c.UpstreamID] = c
 		fmt.Fprintf(&b, "// upstream_id=%d cluster=%s\n", c.UpstreamID, c.Name)
-		if len(c.IPv4Endpoints) == 1 {
+		if len(c.IPv4Endpoints) == 1 && c.ConnectTimeoutMs == 0 {
 			fmt.Fprintf(&b, "upstream %s at %s\n", c.UpstreamName, strconv.Quote(c.IPv4Endpoints[0]))
 		} else {
 			emitEps := c.WeightedIPv4
@@ -922,19 +996,13 @@ func emitRutSource(
 					emitEps[i] = WeightedEndpoint{Address: ep, Weight: 1}
 				}
 			}
-			extra := 0
-			if len(emitEps) > MaxStaticUpstreamBackends {
-				extra = len(emitEps) - MaxStaticUpstreamBackends
-				emitEps = emitEps[:MaxStaticUpstreamBackends]
-			}
-			if extra > 0 {
-				fmt.Fprintf(&b, "// +%d additional endpoints managed via RUTE fast-path snapshot\n", extra)
-			}
 			useWeightedDict := false
-			for _, ep := range emitEps {
-				if ep.Weight != 1 {
-					useWeightedDict = true
-					break
+			if len(emitEps) > 1 {
+				for _, ep := range emitEps {
+					if ep.Weight != 1 {
+						useWeightedDict = true
+						break
+					}
 				}
 			}
 			b.WriteString("upstream ")
@@ -950,7 +1018,11 @@ func emitRutSource(
 					b.WriteString(strconv.Quote(ep.Address))
 				}
 			}
-			b.WriteString("]\n}\n")
+			b.WriteString("]\n")
+			if c.ConnectTimeoutMs > 0 {
+				fmt.Fprintf(&b, "    connect_timeout: %ds\n", c.ConnectTimeoutMs/1000)
+			}
+			b.WriteString("}\n")
 		}
 	}
 	if len(clusters) > 0 {
@@ -1121,6 +1193,10 @@ func emitRutSource(
 		b.WriteString(redirectAuthorityHostHelper)
 		b.WriteString("\n")
 	}
+	if state.needsRedirectAuthorityPreservePortHelper {
+		b.WriteString(redirectAuthorityPreservePortHelper)
+		b.WriteString("\n")
+	}
 	if state.needsAppendQueryHelper {
 		b.WriteString(appendQueryHelper)
 		b.WriteString("\n")
@@ -1146,13 +1222,15 @@ func buildRouteConditions(r resolvedRoute) []string {
 			if h.InvertMatch {
 				op = "!="
 			}
-			conds = append(conds, fmt.Sprintf("req.header(%s) != nil && req.header(%s).or(\"\") %s %s", qName, qName, op, strconv.Quote(*h.ExactMatch)))
+			// Use req.uniqueHeader so repeated headers fail closed (yield nil)
+			// rather than spoofing the first field value against Envoy's comma-join semantics.
+			conds = append(conds, fmt.Sprintf("req.uniqueHeader(%s) != nil && req.uniqueHeader(%s).or(\"\") %s %s", qName, qName, op, strconv.Quote(*h.ExactMatch)))
 		} else if h.PresentMatch != nil {
 			wantPresent := *h.PresentMatch != h.InvertMatch
 			if wantPresent {
-				conds = append(conds, fmt.Sprintf("req.header(%s) != nil", qName))
+				conds = append(conds, fmt.Sprintf("req.headerCount(%s) > 0", qName))
 			} else {
-				conds = append(conds, fmt.Sprintf("req.header(%s) == nil", qName))
+				conds = append(conds, fmt.Sprintf("req.headerCount(%s) == 0", qName))
 			}
 		}
 	}
@@ -1502,7 +1580,7 @@ func emitRedirectAction(
 		} else {
 			locExpr = fmt.Sprintf("%s + %s", strconv.Quote(scheme+"://"+hostPart), pathExpr)
 		}
-	} else {
+	} else if rd.PortRedirect != 0 {
 		state.needsRedirectAuthorityHelper = true
 		fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
 		fmt.Fprintf(b, "%sguard let redirectHost = redirectAuthorityHost(rawRedirectHost) else { return 400 }\n", indent)
@@ -1512,6 +1590,18 @@ func emitRedirectAction(
 		} else {
 			locExpr = fmt.Sprintf("%s + redirectHost + %s", strconv.Quote(scheme+"://"), pathExpr)
 		}
+	} else {
+		// Preserve non-default incoming authority ports (e.g. Host: example.com:8443)
+		// while stripping default ports (:80 / :443 for https, :80 for http).
+		state.needsRedirectAuthorityPreservePortHelper = true
+		stripA, stripB := ":80", ":80"
+		if scheme == "https" {
+			stripB = ":443"
+		}
+		fmt.Fprintf(b, "%sguard let rawRedirectHost = req.host else { return 400 }\n", indent)
+		fmt.Fprintf(b, "%sguard let redirectAuthority = redirectAuthorityPreservePort(rawRedirectHost, %s, %s) else { return 400 }\n", indent, strconv.Quote(stripA), strconv.Quote(stripB))
+		stmtCount += 2
+		locExpr = fmt.Sprintf("%s + redirectAuthority + %s", strconv.Quote(scheme+"://"), pathExpr)
 	}
 
 	fmt.Fprintf(b, "%slet resp = response(%d)\n", indent, status)
