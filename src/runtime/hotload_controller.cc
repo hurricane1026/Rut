@@ -1,6 +1,7 @@
 #include "rut/runtime/hotload_controller.h"
 
 #include "rut/common/modular_int.h"
+#include <utility>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -11,52 +12,75 @@ namespace rut {
 namespace {
 
 void write_be16(u8* dst, u16 value) {
-    dst[0] = static_cast<u8>(shift_right_bits<8>(value) & 0xffu);
-    dst[1] = static_cast<u8>(value & 0xffu);
+    const u64 wide = value;
+    dst[0] = bounded_remainder<256>(shift_right_bits<8u>(wide)).to<u8>();
+    dst[1] = bounded_remainder<256>(wide).to<u8>();
 }
 
 void write_be32(u8* dst, u64 value) {
-    dst[0] = static_cast<u8>(shift_right_bits<24>(value) & 0xffu);
-    dst[1] = static_cast<u8>(shift_right_bits<16>(value) & 0xffu);
-    dst[2] = static_cast<u8>(shift_right_bits<8>(value) & 0xffu);
-    dst[3] = static_cast<u8>(value & 0xffu);
+    dst[0] = bounded_remainder<256>(shift_right_bits<24u>(value)).to<u8>();
+    dst[1] = bounded_remainder<256>(shift_right_bits<16u>(value)).to<u8>();
+    dst[2] = bounded_remainder<256>(shift_right_bits<8u>(value)).to<u8>();
+    dst[3] = bounded_remainder<256>(value).to<u8>();
 }
 
 void write_be64(u8* dst, u64 value) {
-    dst[0] = static_cast<u8>(shift_right_bits<56>(value) & 0xffu);
-    dst[1] = static_cast<u8>(shift_right_bits<48>(value) & 0xffu);
-    dst[2] = static_cast<u8>(shift_right_bits<40>(value) & 0xffu);
-    dst[3] = static_cast<u8>(shift_right_bits<32>(value) & 0xffu);
-    dst[4] = static_cast<u8>(shift_right_bits<24>(value) & 0xffu);
-    dst[5] = static_cast<u8>(shift_right_bits<16>(value) & 0xffu);
-    dst[6] = static_cast<u8>(shift_right_bits<8>(value) & 0xffu);
-    dst[7] = static_cast<u8>(value & 0xffu);
+    dst[0] = bounded_remainder<256>(shift_right_bits<56u>(value)).to<u8>();
+    dst[1] = bounded_remainder<256>(shift_right_bits<48u>(value)).to<u8>();
+    dst[2] = bounded_remainder<256>(shift_right_bits<40u>(value)).to<u8>();
+    dst[3] = bounded_remainder<256>(shift_right_bits<32u>(value)).to<u8>();
+    dst[4] = bounded_remainder<256>(shift_right_bits<24u>(value)).to<u8>();
+    dst[5] = bounded_remainder<256>(shift_right_bits<16u>(value)).to<u8>();
+    dst[6] = bounded_remainder<256>(shift_right_bits<8u>(value)).to<u8>();
+    dst[7] = bounded_remainder<256>(value).to<u8>();
 }
 
 [[nodiscard]] u16 read_be16(const u8* src) {
-    return static_cast<u16>(shift_left_bits<8>(u64{src[0]}) | u64{src[1]});
+    return (range_int{src[0]}.scaled_by<256>() + range_int{src[1]}).to<u16>();
 }
 
 [[nodiscard]] u64 read_be32(const u8* src) {
-    return shift_left_bits<24>(u64{src[0]}) | shift_left_bits<16>(u64{src[1]}) |
-           shift_left_bits<8>(u64{src[2]}) | u64{src[3]};
+    const ModularBits<u64> b0{src[0]};
+    const ModularBits<u64> b1{src[1]};
+    const ModularBits<u64> b2{src[2]};
+    const ModularBits<u64> b3{src[3]};
+    return (b0.shift_left<24u>() | b1.shift_left<16u>() | b2.shift_left<8u>() | b3).bits();
 }
 
 [[nodiscard]] u64 read_be64(const u8* src) {
-    return shift_left_bits<56>(u64{src[0]}) | shift_left_bits<48>(u64{src[1]}) |
-           shift_left_bits<40>(u64{src[2]}) | shift_left_bits<32>(u64{src[3]}) |
-           shift_left_bits<24>(u64{src[4]}) | shift_left_bits<16>(u64{src[5]}) |
-           shift_left_bits<8>(u64{src[6]}) | u64{src[7]};
+    const ModularBits<u64> b0{src[0]};
+    const ModularBits<u64> b1{src[1]};
+    const ModularBits<u64> b2{src[2]};
+    const ModularBits<u64> b3{src[3]};
+    const ModularBits<u64> b4{src[4]};
+    const ModularBits<u64> b5{src[5]};
+    const ModularBits<u64> b6{src[6]};
+    const ModularBits<u64> b7{src[7]};
+    return (b0.shift_left<56u>() | b1.shift_left<48u>() | b2.shift_left<40u>() |
+            b3.shift_left<32u>() | b4.shift_left<24u>() | b5.shift_left<16u>() |
+            b6.shift_left<8u>() | b7)
+        .bits();
 }
 
-[[nodiscard]] bool valid_control_op(u8 raw) {
+[[nodiscard]] bool try_parse_control_op(u8 raw, HotloadControlOp* out) {
     switch (raw) {
-        case static_cast<u8>(HotloadControlOp::PrepareProgram):
-        case static_cast<u8>(HotloadControlOp::Commit):
-        case static_cast<u8>(HotloadControlOp::ApplyEndpointSnapshot):
-        case static_cast<u8>(HotloadControlOp::ApplySniSnapshot):
-        case static_cast<u8>(HotloadControlOp::Ack):
-        case static_cast<u8>(HotloadControlOp::Nack):
+        case std::to_underlying(HotloadControlOp::PrepareProgram):
+            if (out != nullptr) *out = HotloadControlOp::PrepareProgram;
+            return true;
+        case std::to_underlying(HotloadControlOp::Commit):
+            if (out != nullptr) *out = HotloadControlOp::Commit;
+            return true;
+        case std::to_underlying(HotloadControlOp::ApplyEndpointSnapshot):
+            if (out != nullptr) *out = HotloadControlOp::ApplyEndpointSnapshot;
+            return true;
+        case std::to_underlying(HotloadControlOp::ApplySniSnapshot):
+            if (out != nullptr) *out = HotloadControlOp::ApplySniSnapshot;
+            return true;
+        case std::to_underlying(HotloadControlOp::Ack):
+            if (out != nullptr) *out = HotloadControlOp::Ack;
+            return true;
+        case std::to_underlying(HotloadControlOp::Nack):
+            if (out != nullptr) *out = HotloadControlOp::Nack;
             return true;
         default:
             return false;
@@ -110,12 +134,11 @@ i64 HotloadEpochRing::reclaim_quiescent(u64 min_pinned_generation) {
                     entries_[dst_slot.index()] = entry;
                     entry = Entry{};
                 }
-                const auto next_write = write_idx + range_constant<1>();
-                (void)write_idx.try_set(next_write.value());
+                write_idx = dst_slot + range_constant<1>();
             }
         }
     }
-    (void)count_.try_set(write_idx.value());
+    count_ = write_idx;
     return reclaimed.value();
 }
 
@@ -169,12 +192,11 @@ i64 HotloadEpochRing::reclaim_unreferenced(const RouteConfig* const* active_conf
                     entries_[dst_slot.index()] = entry;
                     entry = Entry{};
                 }
-                const auto next_write = write_idx + range_constant<1>();
-                (void)write_idx.try_set(next_write.value());
+                write_idx = dst_slot + range_constant<1>();
             }
         }
     }
-    (void)count_.try_set(write_idx.value());
+    count_ = write_idx;
     return reclaimed.value();
 }
 
@@ -204,7 +226,7 @@ i64 HotloadEpochRing::reclaim_all_for_shutdown() {
             if (!reclaimed.try_set(next_reclaimed.value())) break;
         }
     }
-    (void)count_.try_set(0);
+    count_ = range_constant<0>();
     return reclaimed.value();
 }
 
@@ -220,7 +242,7 @@ bool compute_hotload_sha256(const u8* data,
     unsigned int digest_len = 0;
     return EVP_Digest(
                input, checked_len.to_u64(), out_digest, &digest_len, EVP_sha256(), nullptr) == 1 &&
-           digest_len == static_cast<unsigned int>(HotloadControlHeader::kSha256Size);
+           digest_len == range_constant<HotloadControlHeader::kSha256Size>().to<unsigned int>();
 }
 
 HotloadFrameError encode_hotload_frame(
@@ -230,7 +252,8 @@ HotloadFrameError encode_hotload_frame(
     if (header.magic != HotloadControlHeader::kMagic) return HotloadFrameError::InvalidMagic;
     if (header.version != HotloadControlHeader::kVersion)
         return HotloadFrameError::UnsupportedVersion;
-    if (!valid_control_op(static_cast<u8>(header.op))) return HotloadFrameError::InvalidOp;
+    if (!try_parse_control_op(std::to_underlying(header.op), nullptr))
+        return HotloadFrameError::InvalidOp;
     range_int<0, HotloadControlHeader::kMaxPayloadLen + 1> payload_size;
     if (!payload_size.try_set(header.payload_len)) return HotloadFrameError::OversizedPayload;
     if (payload_size.value() > 0 && payload == nullptr) return HotloadFrameError::NullBuffer;
@@ -244,7 +267,7 @@ HotloadFrameError encode_hotload_frame(
 
     write_be32(out_buf + 0, header.magic);
     write_be16(out_buf + 4, header.version);
-    out_buf[6] = static_cast<u8>(header.op);
+    out_buf[6] = std::to_underlying(header.op);
     out_buf[7] = 0;
     write_be16(out_buf + 8, header.status_code);
     write_be16(out_buf + 10, 0);
@@ -271,7 +294,8 @@ HotloadFrameError decode_hotload_frame(const u8* in_buf,
     const u16 version = read_be16(in_buf + 4);
     if (version != HotloadControlHeader::kVersion) return HotloadFrameError::UnsupportedVersion;
     const u8 raw_op = in_buf[6];
-    if (!valid_control_op(raw_op)) return HotloadFrameError::InvalidOp;
+    HotloadControlOp parsed_op = HotloadControlOp::PrepareProgram;
+    if (!try_parse_control_op(raw_op, &parsed_op)) return HotloadFrameError::InvalidOp;
     const u8 reserved0 = in_buf[7];
     const u16 status_code = read_be16(in_buf + 8);
     const u16 reserved1 = read_be16(in_buf + 10);
@@ -295,7 +319,7 @@ HotloadFrameError decode_hotload_frame(const u8* in_buf,
 
     out_header->magic = magic;
     out_header->version = version;
-    out_header->op = static_cast<HotloadControlOp>(raw_op);
+    out_header->op = parsed_op;
     out_header->status_code = status_code;
     out_header->generation = generation;
     out_header->payload_len = payload_size.value();

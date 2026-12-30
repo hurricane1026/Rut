@@ -69,7 +69,7 @@ public:
     HotloadEpochRing(const HotloadEpochRing&) = delete;
     [[nodiscard]] HotloadEpochRing& operator=(const HotloadEpochRing&) = delete;
 
-    ~HotloadEpochRing() { (void)reclaim_all_for_shutdown(); }
+    ~HotloadEpochRing() { [[maybe_unused]] const i64 reclaimed = reclaim_all_for_shutdown(); }
 
     [[nodiscard]] bool has_room() const { return count_.value() < kMaxRetiredArtifacts; }
     [[nodiscard]] bool empty() const { return count_.value() == 0; }

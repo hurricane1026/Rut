@@ -1,5 +1,6 @@
 #include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
+#include "rut/common/trap.h"
 #ifdef __APPLE__
 #include "rut/runtime/kqueue_event_loop.h"
 #else
@@ -11,7 +12,9 @@
 #include "rut/runtime/shard.h"
 #include "rut/runtime/socket.h"
 #include "test.h"
+#include <utility>
 
+#include <stddef.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,7 +29,8 @@ using TestLoop = KqueueEventLoop;
 using TestLoop = EpollEventLoop;
 #endif
 
-struct FakeArtifactHandle : HotloadArtifactHandle {
+struct FakeArtifactHandle {
+    HotloadArtifactHandle tag{};
     i64 id = 0;
     i64 retire_calls = 0;
     i64* order_log = nullptr;
@@ -41,16 +45,20 @@ struct FakeArtifactHandle : HotloadArtifactHandle {
           order_log(order_log_in),
           order_count(order_count_in),
           order_cap(order_cap_in) {}
+
+    [[nodiscard]] HotloadArtifactHandle* as_handle() { return &tag; }
 };
+static_assert(__is_standard_layout(FakeArtifactHandle));
+static_assert(offsetof(FakeArtifactHandle, tag) == 0);
 
 void fake_retire_fn(HotloadArtifactHandle* raw) {
     if (raw == nullptr) return;
-    auto* handle = static_cast<FakeArtifactHandle*>(raw);
-    handle->retire_calls += 1;
+    auto* handle = reinterpret_cast<FakeArtifactHandle*>(raw);
+    if (!try_add_to(&handle->retire_calls, 1)) RUT_TRAP("retire_calls overflow");
     if (handle->order_log != nullptr && handle->order_count != nullptr &&
-        *handle->order_count < handle->order_cap) {
+        *handle->order_count >= 0 && *handle->order_count < handle->order_cap) {
         handle->order_log[*handle->order_count] = handle->id;
-        *handle->order_count += 1;
+        if (!try_add_to(handle->order_count, 1)) RUT_TRAP("order_count overflow");
     }
 }
 
@@ -76,9 +84,9 @@ TEST(hotload_controller, epoch_ring_deferred_fifo_and_zero_double_free) {
         CHECK(ring.has_room());
         CHECK_EQ(ring.size(), 0);
 
-        CHECK(ring.enqueue(1, &configs[0], &h1, fake_retire_fn) == HotloadStatus::Ok);
-        CHECK(ring.enqueue(2, &configs[1], &h2, fake_retire_fn) == HotloadStatus::Ok);
-        CHECK(ring.enqueue(3, &configs[2], &h3, fake_retire_fn) == HotloadStatus::Ok);
+        CHECK(ring.enqueue(1, &configs[0], h1.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
+        CHECK(ring.enqueue(2, &configs[1], h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
+        CHECK(ring.enqueue(3, &configs[2], h3.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         CHECK_EQ(ring.size(), 3);
 
         // Min pinned gen 1 -> nothing retired yet.
@@ -125,9 +133,9 @@ TEST(hotload_controller, epoch_ring_selective_unreferenced_and_mask_reclamation)
     FakeArtifactHandle h2{12, 0, nullptr, nullptr, 0};
 
     HotloadEpochRing ring;
-    REQUIRE(ring.enqueue(1, &configs[0], &h0, fake_retire_fn) == HotloadStatus::Ok);
-    REQUIRE(ring.enqueue(2, &configs[1], &h1, fake_retire_fn) == HotloadStatus::Ok);
-    REQUIRE(ring.enqueue(3, &configs[2], &h2, fake_retire_fn) == HotloadStatus::Ok);
+    REQUIRE(ring.enqueue(1, &configs[0], h0.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
+    REQUIRE(ring.enqueue(2, &configs[1], h1.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
+    REQUIRE(ring.enqueue(3, &configs[2], h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
 
     // Shard 0 references configs[0], shard 1 references configs[2], and an
     // in-flight request still pins configs[1] -> nothing reclaimed yet!
@@ -171,29 +179,31 @@ TEST(hotload_controller, epoch_ring_full_backpressure) {
 
     for (const auto idx : checked_index_range<HotloadEpochRing::kMaxRetiredArtifacts>::constant<
              HotloadEpochRing::kMaxRetiredArtifacts>()) {
-        handles[idx.index()].id = idx.value() + 1;
-        CHECK(ring.enqueue(static_cast<u64>(idx.value() + 1),
-                           nullptr,
-                           &handles[idx.index()],
-                           fake_retire_fn) == HotloadStatus::Ok);
+        const auto next_id = idx + range_constant<1>();
+        handles[idx.index()].id = next_id.value();
+        CHECK(ring.enqueue(
+                  next_id.to_u64(), nullptr, handles[idx.index()].as_handle(), fake_retire_fn) ==
+              HotloadStatus::Ok);
     }
     CHECK(ring.full());
     CHECK_FALSE(ring.has_room());
 
     // 9th enqueue must fail closed with BusyRetiredFull and NOT call retire_fn.
     handles[HotloadEpochRing::kMaxRetiredArtifacts].id = 99;
-    CHECK(ring.enqueue(
-              99, nullptr, &handles[HotloadEpochRing::kMaxRetiredArtifacts], fake_retire_fn) ==
-          HotloadStatus::BusyRetiredFull);
+    CHECK(ring.enqueue(99,
+                       nullptr,
+                       handles[HotloadEpochRing::kMaxRetiredArtifacts].as_handle(),
+                       fake_retire_fn) == HotloadStatus::BusyRetiredFull);
     CHECK_EQ(handles[HotloadEpochRing::kMaxRetiredArtifacts].retire_calls, 0);
 
     // Reclaim oldest entry -> ring has room again.
     CHECK_EQ(ring.reclaim_quiescent(2), 1);
     CHECK_EQ(handles[0].retire_calls, 1);
     CHECK(ring.has_room());
-    CHECK(ring.enqueue(
-              99, nullptr, &handles[HotloadEpochRing::kMaxRetiredArtifacts], fake_retire_fn) ==
-          HotloadStatus::Ok);
+    CHECK(ring.enqueue(99,
+                       nullptr,
+                       handles[HotloadEpochRing::kMaxRetiredArtifacts].as_handle(),
+                       fake_retire_fn) == HotloadStatus::Ok);
     CHECK(ring.full());
 }
 
@@ -226,22 +236,27 @@ TEST(hotload_controller, coordinator_prepare_commit_ack_and_deferred_retirement)
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
 
         // Fail-closed prepare validations.
-        CHECK(coord.prepare(0, cfg2, &h2, fake_retire_fn) == HotloadStatus::NonMonotonicGeneration);
-        CHECK(coord.prepare(1, cfg2, &h2, fake_retire_fn) == HotloadStatus::NonMonotonicGeneration);
-        CHECK(coord.prepare(2, nullptr, &h2, fake_retire_fn) == HotloadStatus::InvalidArgument);
-        CHECK(coord.prepare(2, bad_cfg, &h2, fake_retire_fn) == HotloadStatus::BatchInvalid);
+        CHECK(coord.prepare(0, cfg2, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::NonMonotonicGeneration);
+        CHECK(coord.prepare(1, cfg2, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::NonMonotonicGeneration);
+        CHECK(coord.prepare(2, nullptr, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::InvalidArgument);
+        CHECK(coord.prepare(2, bad_cfg, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::BatchInvalid);
         CHECK_EQ(coord.active_generation(), 1u);
         CHECK(coord.active_config() == cfg1);
         CHECK_EQ(h1.retire_calls, 0);
         CHECK_EQ(h2.retire_calls, 0);
 
         // Valid prepare -> commit -> shards install -> Ack.
-        CHECK(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        CHECK(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         // Second prepare while in flight fails closed.
-        CHECK(coord.prepare(3, cfg2, &h2, fake_retire_fn) == HotloadStatus::TransactionInFlight);
+        CHECK(coord.prepare(3, cfg2, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::TransactionInFlight);
 
         CHECK(coord.begin_commit() == HotloadStatus::Ok);
         CHECK(coord.poll_commit() == HotloadCommitState::Pending);
@@ -308,10 +323,10 @@ TEST(hotload_controller, coordinator_rejected_and_cancelled_nack_cleans_candidat
     FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
 
         // Case 1: Cancelled before any shard installs.
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
         CHECK(coord.cancel_commit() == HotloadCommitState::Nack);
         CHECK_EQ(coord.active_generation(), 1u);
@@ -320,7 +335,7 @@ TEST(hotload_controller, coordinator_rejected_and_cancelled_nack_cleans_candidat
         CHECK_EQ(h2.retire_calls, 1);
 
         // Case 2: All shards reject/stop.
-        REQUIRE(coord.prepare(2, cfg3, &h3, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.prepare(2, cfg3, h3.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
         shards[0].control.stop_queued_tracked();
         shards[1].control.stop_queued_tracked();
@@ -367,9 +382,9 @@ TEST(hotload_controller, coordinator_partial_install_rolls_back_and_converges) {
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
 
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
         // Shard 0 installs cfg2; shard 1 rejects/fails -> Partial!
@@ -471,8 +486,8 @@ TEST(hotload_controller, coordinator_partial_rollback_failure_surfaces_degraded)
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
 
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
         u64 t0 = 0;
@@ -491,7 +506,8 @@ TEST(hotload_controller, coordinator_partial_rollback_failure_surfaces_degraded)
         // Must not UAF candidate while degraded.
         CHECK_EQ(h2.retire_calls, 0);
         // New prepares are refused fail-closed while degraded.
-        CHECK(coord.prepare(3, cfg2, &h2, fake_retire_fn) == HotloadStatus::TransactionInFlight);
+        CHECK(coord.prepare(3, cfg2, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::TransactionInFlight);
     }
 
     CHECK_EQ(h1.retire_calls, 1);
@@ -522,14 +538,16 @@ TEST(hotload_controller, coordinator_backpressure_when_retired_ring_full) {
     shards[1].thread_spawned = true;
 
     FakeArtifactHandle handles[HotloadEpochRing::kMaxRetiredArtifacts + 2]{};
-    HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg_a, &handles[0], fake_retire_fn);
+    HotloadCoordinator<TestLoop, 2> coord(
+        shards, 2, 1, cfg_a, handles[0].as_handle(), fake_retire_fn);
 
     for (const auto idx : checked_index_range<HotloadEpochRing::kMaxRetiredArtifacts>::constant<
              HotloadEpochRing::kMaxRetiredArtifacts>()) {
-        const u64 gen = static_cast<u64>(idx.value() + 2);
-        const RouteConfig* next_cfg = (idx.value() % 2 == 0) ? cfg_b : cfg_a;
-        REQUIRE(coord.prepare(gen, next_cfg, &handles[idx.index() + 1], fake_retire_fn) ==
-                HotloadStatus::Ok);
+        const u64 gen = (idx + range_constant<2>()).to_u64();
+        const RouteConfig* next_cfg = (bounded_remainder<2>(idx.to_u64()) == 0) ? cfg_b : cfg_a;
+        REQUIRE(
+            coord.prepare(gen, next_cfg, handles[idx.index() + 1].as_handle(), fake_retire_fn) ==
+            HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
         u64 t0 = 0;
         u64 t1 = 0;
@@ -541,15 +559,17 @@ TEST(hotload_controller, coordinator_backpressure_when_retired_ring_full) {
     }
 
     CHECK(coord.retired_full());
-    CHECK(coord.prepare(
-              100, cfg_a, &handles[HotloadEpochRing::kMaxRetiredArtifacts + 1], fake_retire_fn) ==
-          HotloadStatus::BusyRetiredFull);
+    CHECK(coord.prepare(100,
+                        cfg_a,
+                        handles[HotloadEpochRing::kMaxRetiredArtifacts + 1].as_handle(),
+                        fake_retire_fn) == HotloadStatus::BusyRetiredFull);
 
     // Reclaim drains space so prepare succeeds again.
     CHECK_EQ(coord.reclaim_quiescent(10), HotloadEpochRing::kMaxRetiredArtifacts);
-    CHECK(coord.prepare(
-              100, cfg_a, &handles[HotloadEpochRing::kMaxRetiredArtifacts + 1], fake_retire_fn) ==
-          HotloadStatus::Ok);
+    CHECK(coord.prepare(100,
+                        cfg_a,
+                        handles[HotloadEpochRing::kMaxRetiredArtifacts + 1].as_handle(),
+                        fake_retire_fn) == HotloadStatus::Ok);
     coord.abort_prepared();
 
     shards[0].thread_spawned = false;
@@ -579,8 +599,8 @@ TEST(hotload_controller, coordinator_real_spawned_shards_ack) {
     FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
         HotloadCommitState state = HotloadCommitState::Pending;
@@ -657,8 +677,8 @@ TEST(hotload_controller, coordinator_initializes_ticket_above_existing_shard_his
     FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
         u64 t0 = 0;
@@ -698,22 +718,21 @@ TEST(hotload_controller, coordinator_ticket_exhaustion_boundary) {
     shards[0].thread_spawned = true;
     shards[1].thread_spawned = true;
 
-    u64 start_ticket = 0;
-    REQUIRE(!sub_overflow(ShardControlBlock::kTrackedMaxTicket, u64{2}, &start_ticket));
+    static_assert(ShardControlBlock::kTrackedMaxTicket > u64{2});
+    static constexpr u64 kStartTicket = ShardControlBlock::kTrackedMaxTicket - u64{2};
     {
         ConfigReloadBatch<TestLoop, 2> prior(shards, 2);
-        REQUIRE(prior.begin(cfg1, start_ticket) == ConfigBatchStart::Started);
+        REQUIRE(prior.begin(cfg1, kStartTicket) == ConfigBatchStart::Started);
         u64 t0 = 0;
         u64 t1 = 0;
         REQUIRE(shards[0].control.claim_tracked(&t0) == cfg1);
         REQUIRE(shards[1].control.claim_tracked(&t1) == cfg1);
         shards[0].control.finish_tracked(t0, true);
         shards[1].control.finish_tracked(t1, true);
-        REQUIRE(prior.consume(start_ticket));
+        REQUIRE(prior.consume(kStartTicket));
     }
 
-    u64 expected_commit_ticket = 0;
-    REQUIRE(!add_overflow(start_ticket, u64{1}, &expected_commit_ticket));
+    static constexpr u64 kExpectedCommitTicket = kStartTicket + u64{1};
 
     FakeArtifactHandle h1{1, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
@@ -722,16 +741,16 @@ TEST(hotload_controller, coordinator_ticket_exhaustion_boundary) {
         // Ctor advances start_ticket -> kTrackedMaxTicket - 1.
         // Commit uses kTrackedMaxTicket - 1 and advances next_ticket_ -> kTrackedMaxTicket.
         // Rollback uses kTrackedMaxTicket and advances next_ticket_ -> 0 (exhausted).
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
 
         u64 t0 = 0;
         u64 t1 = 0;
         REQUIRE(shards[0].control.claim_tracked(&t0) == cfg2);
         REQUIRE(shards[1].control.claim_tracked(&t1) == cfg2);
-        CHECK_EQ(t0, expected_commit_ticket);
-        CHECK_EQ(t1, expected_commit_ticket);
+        CHECK_EQ(t0, kExpectedCommitTicket);
+        CHECK_EQ(t1, kExpectedCommitTicket);
         shards[0].control.finish_tracked(t0, true);
         shards[1].control.finish_tracked(t1, false);
         CHECK(coord.poll_commit() == HotloadCommitState::ReconcilingRollback);
@@ -745,13 +764,15 @@ TEST(hotload_controller, coordinator_ticket_exhaustion_boundary) {
         shards[1].control.finish_tracked(t1, true);
         CHECK(coord.reconcile_step() == HotloadCommitState::NackRolledBack);
 
-        CHECK(coord.prepare(3, cfg3, &h3, fake_retire_fn) == HotloadStatus::TicketExhausted);
+        CHECK(coord.prepare(3, cfg3, h3.as_handle(), fake_retire_fn) ==
+              HotloadStatus::TicketExhausted);
     }
 
     // Fresh coordinator constructed when shards are already at kTrackedMaxTicket fails closed.
     {
         HotloadCoordinator<TestLoop, 2> exhausted(shards, 2, 1, cfg1, nullptr, nullptr);
-        CHECK(exhausted.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::TicketExhausted);
+        CHECK(exhausted.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) ==
+              HotloadStatus::TicketExhausted);
     }
 
     shards[0].thread_spawned = false;
@@ -783,10 +804,10 @@ TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_infligh
     FakeArtifactHandle h2{2, 0, nullptr, nullptr, 0};
     FakeArtifactHandle h3{3, 0, nullptr, nullptr, 0};
     {
-        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, &h1, fake_retire_fn);
+        HotloadCoordinator<TestLoop, 2> coord(shards, 2, 1, cfg1, h1.as_handle(), fake_retire_fn);
 
         // First commit: gen 1 -> gen 2, parking h1 in retired_ring_.
-        REQUIRE(coord.prepare(2, cfg2, &h2, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.prepare(2, cfg2, h2.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         REQUIRE(coord.begin_commit() == HotloadStatus::Ok);
         u64 t0 = 0;
         u64 t1 = 0;
@@ -800,7 +821,7 @@ TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_infligh
 
         // Start a second commit (gen 2 -> gen 3). While Prepared or Committing,
         // reclaim_after_pin_scan must fail closed and return 0 without touching h1.
-        REQUIRE(coord.prepare(3, cfg3, &h3, fake_retire_fn) == HotloadStatus::Ok);
+        REQUIRE(coord.prepare(3, cfg3, h3.as_handle(), fake_retire_fn) == HotloadStatus::Ok);
         CHECK_EQ(coord.reclaim_after_pin_scan(nullptr, 0), 0);
         CHECK_EQ(h1.retire_calls, 0);
 
@@ -847,7 +868,8 @@ TEST(hotload_controller, coordinator_reclaim_after_pin_scan_blocks_while_infligh
 
 TEST(hotload_controller, control_frame_roundtrip_all_ops) {
     static constexpr u8 kPayload[] = "artifact-manifest-v2";
-    static constexpr i64 kPayloadLen = static_cast<i64>(sizeof(kPayload) - 1u);
+    static constexpr auto kPayloadLen = range_constant<20>();
+    static_assert(sizeof(kPayload) - 1 == kPayloadLen.to_u64());
     const HotloadControlOp ops[] = {
         HotloadControlOp::PrepareProgram,
         HotloadControlOp::Commit,
@@ -860,15 +882,15 @@ TEST(hotload_controller, control_frame_roundtrip_all_ops) {
     for (const auto op : ops) {
         HotloadControlHeader in{};
         in.op = op;
-        in.status_code = static_cast<u16>(HotloadStatus::Ok);
+        in.status_code = std::to_underlying(HotloadStatus::Ok);
         in.generation = 0x1122334455667788ULL;
-        in.payload_len = kPayloadLen;
+        in.payload_len = kPayloadLen.value();
 
         u8 wire[256]{};
         i64 wire_len = 0;
         REQUIRE(encode_hotload_frame(in, kPayload, wire, sizeof(wire), &wire_len) ==
                 HotloadFrameError::Ok);
-        CHECK_EQ(wire_len, HotloadControlHeader::kHeaderSize + kPayloadLen);
+        CHECK_EQ(wire_len, HotloadControlHeader::kHeaderSize + kPayloadLen.value());
 
         HotloadControlHeader out{};
         const u8* out_payload = nullptr;
@@ -878,12 +900,12 @@ TEST(hotload_controller, control_frame_roundtrip_all_ops) {
         CHECK(out.op == op);
         CHECK_EQ(out.status_code, in.status_code);
         CHECK_EQ(out.generation, in.generation);
-        CHECK_EQ(out.payload_len, kPayloadLen);
+        CHECK_EQ(out.payload_len, kPayloadLen.value());
         REQUIRE(out_payload != nullptr);
-        CHECK_EQ(memcmp(out_payload, kPayload, static_cast<size_t>(kPayloadLen)), 0);
+        CHECK_EQ(memcmp(out_payload, kPayload, kPayloadLen.to_u64()), 0);
 
         u8 expected_sha[HotloadControlHeader::kSha256Size]{};
-        REQUIRE(compute_hotload_sha256(kPayload, kPayloadLen, expected_sha));
+        REQUIRE(compute_hotload_sha256(kPayload, kPayloadLen.value(), expected_sha));
         CHECK_EQ(memcmp(out.sha256, expected_sha, HotloadControlHeader::kSha256Size), 0);
     }
 
@@ -908,12 +930,13 @@ TEST(hotload_controller, control_frame_roundtrip_all_ops) {
 
 TEST(hotload_controller, control_frame_fail_closed_negative_cases) {
     static constexpr u8 kPayload[] = "hello-hotload";
-    static constexpr i64 kPayloadLen = static_cast<i64>(sizeof(kPayload) - 1u);
+    static constexpr auto kPayloadLen = range_constant<13>();
+    static_assert(sizeof(kPayload) - 1 == kPayloadLen.to_u64());
 
     HotloadControlHeader hdr{};
     hdr.op = HotloadControlOp::PrepareProgram;
     hdr.generation = 7;
-    hdr.payload_len = kPayloadLen;
+    hdr.payload_len = kPayloadLen.value();
 
     u8 valid_wire[128]{};
     i64 valid_len = 0;
@@ -944,37 +967,40 @@ TEST(hotload_controller, control_frame_fail_closed_negative_cases) {
           HotloadFrameError::TruncatedHeader);
 
     // Truncated payload.
-    CHECK(decode_hotload_frame(valid_wire, valid_len - 1, &out) ==
-          HotloadFrameError::TruncatedPayload);
+    u8 bad[128]{};
+    range_int<1, sizeof(bad) + 1> checked_valid_len;
+    REQUIRE(checked_valid_len.try_set(valid_len));
+    CHECK(decode_hotload_frame(valid_wire,
+                               (checked_valid_len - range_constant<1>()).value(),
+                               &out) == HotloadFrameError::TruncatedPayload);
 
     // Bad magic.
-    u8 bad[128]{};
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[0] ^= 0xffu;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::InvalidMagic);
 
     // Bad version.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[5] = 2u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::UnsupportedVersion);
 
     // Invalid op.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[6] = 0u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::InvalidOp);
     bad[6] = 99u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::InvalidOp);
 
     // Non-zero reserved bytes.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[7] = 1u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::NonZeroReserved);
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[10] = 1u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::NonZeroReserved);
 
     // Oversized payload_len on wire.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[20] = 0x7fu;
     bad[21] = 0xffu;
     bad[22] = 0xffu;
@@ -982,12 +1008,12 @@ TEST(hotload_controller, control_frame_fail_closed_negative_cases) {
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::OversizedPayload);
 
     // Corrupted SHA-256 digest.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[24] ^= 0x01u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::ChecksumMismatch);
 
     // Corrupted payload byte.
-    memcpy(bad, valid_wire, static_cast<size_t>(valid_len));
+    memcpy(bad, valid_wire, checked_valid_len.to_u64());
     bad[HotloadControlHeader::kHeaderSize] ^= 0x01u;
     CHECK(decode_hotload_frame(bad, valid_len, &out) == HotloadFrameError::ChecksumMismatch);
 }
