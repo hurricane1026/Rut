@@ -30363,6 +30363,16 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                         "or response state until effects execute at response time"));
     }
 
+    bool has_local_resp_carrier = false;
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> li; li < route->locals.len; ++li) {
+        if (is_response_effect(route->locals[li.index()].init.kind)) {
+            has_local_resp_carrier = true;
+            break;
+        }
+    }
+
+    FixedVec<HirExpr, HirTerminator::kMaxHeaders> instantiated_effects;
+    bool step_needs_guard_ordering = false;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei; ei < fn.exprs.len; ++ei) {
         if (!is_response_effect(fn.exprs[ei.index()].kind)) continue;
         auto effect = instantiate_function_expr(
@@ -30375,16 +30385,48 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                                   lit_str("chain after Response header values cannot read time, "
                                           "randomness, cache, or response "
                                           "state until effects execute at response time"));
-        // Waits and loops evaluate headers only on a selected response
-        // edge. A header expression cannot create another continuation or
-        // depend on the order of a potentially failing initializer.
-        if (defer_to_exit) {
-            if (effect->lhs && hir_needs_guard_ordering(*effect->lhs))
+        if (effect->lhs != nullptr && hir_needs_guard_ordering(*effect->lhs)) {
+            if (defer_to_exit)
                 return frontend_error(FrontendError::UnsupportedSyntax,
                                       effect->lhs->span,
                                       lit_str("chain after on wait or for routes requires header "
                                               "values without ordered effects or suspension"));
-            if (!route->exprs.push(effect.value()))
+            step_needs_guard_ordering = true;
+        }
+        if (!instantiated_effects.push(effect.value()))
+            return frontend_error(FrontendError::TooManyItems, step.span);
+    }
+
+    // Pure chain-after header effects (no ordered/fallible sub-expressions)
+    // evaluate on response commit without consuming HirRoute::kMaxLocals slots,
+    // allowing stacked middleware (CORS, response-transformer, correlation-id)
+    // to compose independently of route-local variables.
+    const bool use_commit_effects =
+        defer_to_exit || (!step_needs_guard_ordering && !has_local_resp_carrier);
+
+    if (!use_commit_effects && !route->response_commit_effects.empty()) {
+        // Preserve declaration order when a later chain-after step requires
+        // guard-ordered evaluation by promoting earlier deferred effects first.
+        for (::safecpp::range_int<0, UINT32_MAX + 1LL> ci; ci < route->response_commit_effects.len;
+             ++ci) {
+            const i64 expr_idx = route->response_commit_effects[ci.index()];
+            if (expr_idx < 0 || expr_idx >= range_int{route->exprs.len}.value())
+                return frontend_error(FrontendError::UnsupportedSyntax, step.span);
+            HirLocal carrier{};
+            carrier.span = step.span;
+            carrier.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
+            carrier.type = HirTypeKind::Str;
+            carrier.init = route->exprs[expr_idx];
+            if (!route->locals.push(carrier))
+                return frontend_error(FrontendError::TooManyItems, step.span);
+        }
+        route->response_commit_effects.len = 0;
+    }
+
+    for (::safecpp::range_int<0, UINT32_MAX + 1LL> ei; ei < instantiated_effects.len; ++ei) {
+        const auto& effect = instantiated_effects[ei.index()];
+        if (use_commit_effects) {
+            if (!route->exprs.push(effect))
                 return frontend_error(FrontendError::OutOfMemory, step.span);
             if (!route->response_commit_effects.push(route->exprs.last_index()))
                 return frontend_error(FrontendError::TooManyItems, step.span);
@@ -30394,7 +30436,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         carrier.span = step.span;
         carrier.ref_index = next_local_ref_index(route, route->locals.data, route->locals.len);
         carrier.type = HirTypeKind::Str;
-        carrier.init = effect.value();
+        carrier.init = effect;
         if (!route->locals.push(carrier))
             return frontend_error(FrontendError::TooManyItems, step.span);
     }

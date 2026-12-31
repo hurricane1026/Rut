@@ -1,0 +1,63 @@
+// Command rut-kong-translate converts a Kong DB-less 3.0 JSON configuration
+// into idiomatic Rut (.rut) source code with fail-closed validation.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+
+	"github.com/hurricane1026/Rut/helpers/kong/pkg/model"
+	"github.com/hurricane1026/Rut/helpers/kong/pkg/translator"
+)
+
+func main() {
+	inputPath := flag.String("input", "", "Path to Kong DB-less JSON configuration file")
+	outRut := flag.String("out-rut", "", "Path to write generated .rut source (stdout if omitted)")
+	listenAddr := flag.String("listen", "", "Optional Rut listen address (e.g. 127.0.0.1:8080)")
+	hashSeed := flag.String("hash-seed", "", "Optional 32-char lowercase hex seed for consistent-hashing upstreams")
+	reportPath := flag.String("report", "", "Optional path to write JSON translation summary")
+	flag.Parse()
+
+	if *inputPath == "" {
+		fmt.Fprintln(os.Stderr, "error: --input is required")
+		os.Exit(2)
+	}
+
+	raw, err := os.ReadFile(*inputPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error reading %s: %v\n", *inputPath, err)
+		os.Exit(1)
+	}
+
+	cfg, err := model.ParseConfig(raw)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	res, err := translator.Translate(cfg, translator.Options{
+		ListenAddr: *listenAddr,
+		HashSeed:   *hashSeed,
+	})
+	if *reportPath != "" && res != nil {
+		repBytes, _ := json.MarshalIndent(res, "", "  ")
+		_ = os.WriteFile(*reportPath, append(repBytes, '\n'), 0o644)
+	}
+	if err != nil {
+		for _, d := range res.Diagnostics {
+			fmt.Fprintf(os.Stderr, "diagnostic: %s\n", d.Error())
+		}
+		os.Exit(1)
+	}
+
+	if *outRut != "" {
+		if err := os.WriteFile(*outRut, []byte(res.RutSource), 0o644); err != nil {
+			fmt.Fprintf(os.Stderr, "error writing %s: %v\n", *outRut, err)
+			os.Exit(1)
+		}
+	} else {
+		fmt.Print(res.RutSource)
+	}
+}

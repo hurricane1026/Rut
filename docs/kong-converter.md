@@ -1,0 +1,84 @@
+> Architecture: the standalone pure-Go helper lives in `helpers/kong/` with zero
+> third-party dependencies and emits ordinary `.rut` source. The `rut` binary,
+> compiler, JIT, and runtime do not depend on Kong schemas or Lua.
+
+# Kong DB-less Declarative Translator (`helpers/kong`)
+
+## Goal
+
+`helpers/kong` wraps up the static declarative migration path from Kong OSS
+DB-less (`_format_version: "3.0"`) JSON configurations to Rut `.rut` programs.
+It follows the same fail-closed contract as [envoy-converter.md](envoy-converter.md)
+and [k8s-gateway](../helpers/k8s-gateway/README.md):
+
+- Strict JSON decoding (`DisallowUnknownFields`) rejects unrecognized fields.
+- Unsupported Kong plugins, conflicting `allow`/`deny` lists, invalid CIDRs,
+  all-zero target weights, ACL without authentication, or colliding route keys
+  fail closed with structured diagnostics rather than being silently dropped.
+- Plugin scope precedence matches Kong (`route` > `service` > `global`), and
+  `enabled: false` at a narrower scope disables an inherited plugin.
+
+## Supported Classic Kong Capabilities
+
+| Kong Capability | Rut Lowering | Live E2E Status (`epoll` & `io_uring`) |
+|---|---|---|
+| Weighted `upstreams` + weight `0` disablement | `upstream { backends: ["ip:port": w, ...] }` + `.roundRobin` | Verified (`3:1:0` -> `6:2:0` across 8 requests) |
+| `consistent-hashing` (`hash_on: header`) | `forward(..., load_balance: .consistentHash, hash_key:, hash_seed:)` | Verified (6/6 sticky to same backend) |
+| Host / Method / Header / Path routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.header(...)`, `target_transform: { ..., mode: .rawPrefix }` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items/sku-9` -> `/sku-9`, `Host` preserved) |
+| `request-transformer` (global / service / route override) | Pre-guard `req.remove(...)` / `req.set(...)` | Verified (`global` < `service` < `route`, spoofed headers stripped) |
+| `response-transformer` | `chain ... { after ... }` (`resp.remove`, `resp.set`) | Verified (`X-Internal` stripped, `X-Powered-By` added) |
+| `request-termination` | `return response(status, body: ...)` | Verified (`403 blocked`, zero upstream hits) |
+| `key-auth` + `consumers` + `acl` | Top-level lookup funcs + `guard` (401/403) + `hide_credentials` + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` | Verified (missing/bad key -> 401, unauthorized group -> 403, authorized -> 200) |
+| `ip-restriction` (`allow` / `deny` IPv4/CIDR) | `ipInCidr(req.remoteAddr, "...")` guards | Verified (`allow` admits loopback, `deny` returns 403) |
+| `rate-limiting` (`local`, `second`/`minute`/`hour`) | `@rateLimit(limit:, window:, burst:, by:, scope: global)` | Verified (`3/min` -> `[200, 200, 200, 429]`) |
+| `cors` | Explicit `OPTIONS` preflight (`204`) + `chain after` CORS headers | Verified (`204` preflight + `Access-Control-*` headers) |
+| `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes | Verified (2 GETs -> 1 upstream hit) |
+| `correlation-id` (`uuid`, `echo_downstream`) | `uuid()` + `req.set(...)` + `chain after` echo | Verified (generates 36-char UUID to upstream; preserves & echoes client-supplied ID) |
+
+## Observed Rut Semantic Boundaries (Important Notes)
+
+Running real translated Kong configs on `build/src/rut` highlighted four
+concrete Rut compiler/runtime behaviors that the translator accounts for:
+
+1. **Pre-guard request header mutations**: Rut's type checker requires
+   `req.remove` / `req.set` to execute before `guard`s (or inside a selected
+   `match` arm). The translator computes auth values and emits static header
+   mutations before guards, and places post-`uuid()` `correlation-id` header
+   injection in a `match` arm.
+2. **Decoupled middleware header budget (`HirRoute::kMaxLocals = 16` + `response_commit_effects = 16`)**:
+   Pure `chain after` response header mutations (`resp.set`, `resp.add`,
+   `resp.remove` without fallible/ordered sub-expressions) evaluate via
+   `response_commit_effects` rather than consuming `HirRoute::kMaxLocals` slots,
+   so stacked middleware (CORS + `response-transformer` + security headers +
+   `correlation-id` echo alongside `key-auth` + `acl` + `request-transformer`)
+   compose without exhausting per-route local slots. The translator also
+   deduplicates `req.remove(k)` when immediately followed by `req.set(k, v)`.
+3. **`@cache` with request mutations**: Rut's `@cache` conservatively bypasses
+   caching when a route mutates outgoing request headers (`req.set`), and
+   honors RFC 9111 `Cache-Control` response headers. Cached routes should
+   disable inherited `request-transformer` if caching is intended.
+4. **`correlation-id` `echo_downstream`**: Rut's `chain after` helpers read
+   incoming `req.header(...)` and cannot read runtime `uuid()` results directly;
+   client-supplied correlation IDs are echoed downstream automatically, while
+   gateway-generated UUIDs are forwarded to the upstream.
+
+## Verification
+
+```bash
+# 1. Pure-Go translator unit tests
+cd helpers/kong && go vet ./... && go test -v -race ./...
+
+# 2. Translate the classic gateway example
+go build -o /tmp/rut-kong-translate ./cmd/rut-kong-translate
+/tmp/rut-kong-translate \
+  --input examples/classic-gateway.json \
+  --out-rut /tmp/classic-gateway.rut \
+  --listen 127.0.0.1:8080
+
+# 3. Live Rut E2E verification across both epoll and io_uring
+cd ../..
+python3 tests/test_kong_converter_e2e.py \
+  --rut build/src/rut \
+  --translator /tmp/rut-kong-translate \
+  --backends epoll io_uring
+```

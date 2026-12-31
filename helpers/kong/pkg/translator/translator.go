@@ -1,0 +1,1407 @@
+// Package translator compiles a validated Kong DB-less 3.0 configuration into
+// ordinary, idiomatic Rut (.rut) source code. Unsupported directives, plugins,
+// or combinations fail closed with structured diagnostics rather than silently
+// dropping behavior.
+package translator
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/hurricane1026/Rut/helpers/kong/pkg/model"
+)
+
+const (
+	// DefaultHashSeed is a deterministic non-zero 32-char lowercase hex seed
+	// used when a Kong upstream selects consistent-hashing.
+	DefaultHashSeed = "0123456789abcdef0123456789abcdef"
+
+	// MaxStaticUpstreamBackends matches Rut's K017 static IPv4 backend limit.
+	MaxStaticUpstreamBackends = 16
+	// MaxUpstreams matches Rut's compiler upstream limit.
+	MaxUpstreams = 32
+	// MaxRoutes matches Rut's K015 compiler route limit.
+	MaxRoutes = 128
+)
+
+// Options controls translation output details.
+type Options struct {
+	// ListenAddr, when non-empty, emits a top-level `listen <addr>` directive.
+	ListenAddr string
+	// HashSeed overrides DefaultHashSeed for consistent-hashing upstreams.
+	HashSeed string
+}
+
+// Diagnostic describes a fail-closed validation or translation error.
+type Diagnostic struct {
+	Location string `json:"location"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+}
+
+func (d Diagnostic) Error() string {
+	return fmt.Sprintf("%s [%s]: %s", d.Location, d.Code, d.Message)
+}
+
+// Result holds the generated Rut source and structured translation summary.
+type Result struct {
+	RutSource     string            `json:"rut_source"`
+	Upstreams     []string          `json:"upstreams"`
+	RoutesEmitted int               `json:"routes_emitted"`
+	PluginsUsed   []string          `json:"plugins_used"`
+	Diagnostics   []Diagnostic      `json:"diagnostics,omitempty"`
+	Warnings      []string          `json:"warnings,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+}
+
+type resolvedUpstream struct {
+	ident        string
+	kongName     string
+	singleHost   string
+	singlePort   int
+	backends     []weightedBackend
+	algorithm    string // "round-robin" or "consistent-hashing"
+	hashOn       string // "", "header", "ip"
+	hashOnHeader string
+}
+
+type weightedBackend struct {
+	addr   string
+	weight int
+}
+
+type headerKV struct {
+	name  string
+	value string
+}
+
+type parsedRequestTransformer struct {
+	remove  []string
+	replace []headerKV
+	add     []headerKV
+}
+
+type parsedResponseTransformer struct {
+	remove  []string
+	replace []headerKV
+	add     []headerKV
+}
+
+type effectivePlugins struct {
+	requestTransformer  *parsedRequestTransformer
+	responseTransformer *parsedResponseTransformer
+	requestTermination  *model.RequestTerminationConfig
+	keyAuth             *model.KeyAuthConfig
+	acl                 *model.ACLConfig
+	ipRestriction       *model.IPRestrictionConfig
+	rateLimiting        *model.RateLimitingConfig
+	cors                *model.CORSConfig
+	proxyCache          *model.ProxyCacheConfig
+	correlationID       *model.CorrelationIDConfig
+}
+
+type consumerEntry struct {
+	username string
+	customID string
+	keys     []string
+	groups   map[string]bool
+}
+
+// Translate validates cfg and emits deterministic Rut source code.
+// Any unsupported entity, plugin, or option returns an error with Diagnostics.
+func Translate(cfg *model.Config, opts Options) (*Result, error) {
+	if cfg == nil {
+		return nil, Diagnostic{Location: "config", Code: "INVALID_CONFIG", Message: "config is nil"}
+	}
+	res := &Result{
+		Metadata: map[string]string{},
+	}
+	var diags []Diagnostic
+	addDiag := func(loc, code, msg string) {
+		diags = append(diags, Diagnostic{Location: loc, Code: code, Message: msg})
+	}
+
+	if cfg.FormatVersion != "3.0" && cfg.FormatVersion != "2.1" && cfg.FormatVersion != "1.1" {
+		addDiag("_format_version", "UNSUPPORTED_FORMAT_VERSION",
+			fmt.Sprintf("unsupported Kong _format_version %q (expected 3.0, 2.1, or 1.1)", cfg.FormatVersion))
+	}
+
+	hashSeed := opts.HashSeed
+	if hashSeed == "" {
+		hashSeed = DefaultHashSeed
+	}
+	if !isValidHexSeed(hashSeed) {
+		addDiag("options.hash_seed", "INVALID_HASH_SEED",
+			"hash_seed must be a non-zero 32-character lowercase hex string")
+	}
+
+	// 1. Parse Kong consumers (for key-auth and acl).
+	consumers := make([]consumerEntry, 0, len(cfg.Consumers))
+	consumerByName := make(map[string]consumerEntry, len(cfg.Consumers))
+	for i, c := range cfg.Consumers {
+		loc := fmt.Sprintf("consumers[%d]", i)
+		if strings.TrimSpace(c.Username) == "" {
+			addDiag(loc, "MISSING_USERNAME", "consumer username must be non-empty")
+			continue
+		}
+		if _, dup := consumerByName[c.Username]; dup {
+			addDiag(loc, "DUPLICATE_CONSUMER", fmt.Sprintf("duplicate consumer username %q", c.Username))
+			continue
+		}
+		entry := consumerEntry{
+			username: c.Username,
+			customID: c.CustomID,
+			groups:   make(map[string]bool, len(c.ACLs)),
+		}
+		for j, k := range c.KeyAuthCredentials {
+			if k.Key == "" {
+				addDiag(fmt.Sprintf("%s.keyauth_credentials[%d]", loc, j), "EMPTY_KEY", "key-auth key must be non-empty")
+				continue
+			}
+			entry.keys = append(entry.keys, k.Key)
+		}
+		for j, a := range c.ACLs {
+			if a.Group == "" {
+				addDiag(fmt.Sprintf("%s.acls[%d]", loc, j), "EMPTY_GROUP", "ACL group must be non-empty")
+				continue
+			}
+			entry.groups[a.Group] = true
+		}
+		consumers = append(consumers, entry)
+		consumerByName[c.Username] = entry
+	}
+
+	// 2. Parse Kong Upstreams.
+	kongUpstreams := make(map[string]*resolvedUpstream, len(cfg.Upstreams))
+	usedIdents := make(map[string]bool)
+	for i, u := range cfg.Upstreams {
+		loc := fmt.Sprintf("upstreams[%d]", i)
+		if strings.TrimSpace(u.Name) == "" {
+			addDiag(loc, "MISSING_NAME", "upstream name must be non-empty")
+			continue
+		}
+		if _, dup := kongUpstreams[u.Name]; dup {
+			addDiag(loc, "DUPLICATE_UPSTREAM", fmt.Sprintf("duplicate upstream %q", u.Name))
+			continue
+		}
+		algo := u.Algorithm
+		if algo == "" {
+			algo = "round-robin"
+		}
+		if algo != "round-robin" && algo != "consistent-hashing" {
+			addDiag(loc+".algorithm", "UNSUPPORTED_ALGORITHM",
+				fmt.Sprintf("unsupported upstream algorithm %q (supported: round-robin, consistent-hashing)", algo))
+			continue
+		}
+		hashOn := u.HashOn
+		if algo == "consistent-hashing" {
+			if hashOn == "" {
+				hashOn = "header"
+			}
+			if hashOn != "header" && hashOn != "ip" {
+				addDiag(loc+".hash_on", "UNSUPPORTED_HASH_ON",
+					fmt.Sprintf("unsupported hash_on %q for consistent-hashing (supported: header, ip)", hashOn))
+				continue
+			}
+			if hashOn == "header" && strings.TrimSpace(u.HashOnHeader) == "" {
+				addDiag(loc+".hash_on_header", "MISSING_HASH_HEADER",
+					"consistent-hashing with hash_on=header requires hash_on_header")
+				continue
+			}
+		} else if hashOn != "" && hashOn != "none" {
+			addDiag(loc+".hash_on", "UNSUPPORTED_HASH_ON",
+				fmt.Sprintf("hash_on=%q is only supported with algorithm=consistent-hashing", hashOn))
+			continue
+		}
+		if len(u.Targets) == 0 {
+			addDiag(loc+".targets", "EMPTY_TARGETS", fmt.Sprintf("upstream %q has no targets", u.Name))
+			continue
+		}
+		if len(u.Targets) > MaxStaticUpstreamBackends {
+			addDiag(loc+".targets", "TOO_MANY_TARGETS",
+				fmt.Sprintf("upstream %q has %d targets (max %d)", u.Name, len(u.Targets), MaxStaticUpstreamBackends))
+			continue
+		}
+		var backends []weightedBackend
+		positiveCount := 0
+		for j, t := range u.Targets {
+			tloc := fmt.Sprintf("%s.targets[%d]", loc, j)
+			host, port, err := parseHostPort(t.Target)
+			if err != nil {
+				addDiag(tloc, "INVALID_TARGET", err.Error())
+				continue
+			}
+			if _, err := netip.ParseAddr(host); err != nil {
+				addDiag(tloc, "NON_LITERAL_IP_TARGET",
+					fmt.Sprintf("target %q must use a literal IPv4 address for static Rut upstream", t.Target))
+				continue
+			}
+			weight := 100
+			if t.Weight != nil {
+				weight = *t.Weight
+			}
+			if weight < 0 || weight > 65535 {
+				addDiag(tloc+".weight", "INVALID_WEIGHT",
+					fmt.Sprintf("target weight %d out of range [0, 65535]", weight))
+				continue
+			}
+			if weight > 0 {
+				positiveCount++
+			}
+			backends = append(backends, weightedBackend{
+				addr:   fmt.Sprintf("%s:%d", host, port),
+				weight: weight,
+			})
+		}
+		if positiveCount == 0 && len(backends) > 0 {
+			addDiag(loc+".targets", "ALL_ZERO_WEIGHT",
+				fmt.Sprintf("upstream %q has no target with positive weight", u.Name))
+			continue
+		}
+		ident := allocateIdent("up_"+u.Name, usedIdents)
+		kongUpstreams[u.Name] = &resolvedUpstream{
+			ident:        ident,
+			kongName:     u.Name,
+			backends:     backends,
+			algorithm:    algo,
+			hashOn:       hashOn,
+			hashOnHeader: u.HashOnHeader,
+		}
+	}
+
+	// 3. Validate global plugins.
+	globalPlugins := make(map[string]model.Plugin)
+	for i, p := range cfg.Plugins {
+		loc := fmt.Sprintf("plugins[%d]", i)
+		if !validatePlugin(p, loc, addDiag) {
+			continue
+		}
+		globalPlugins[p.Name] = p
+	}
+
+	// 4. Parse Services & collect emitted upstreams and route specs.
+	type routeSpec struct {
+		serviceName    string
+		servicePath    string
+		upstream       *resolvedUpstream
+		route          model.Route
+		routeLoc       string
+		plugins        effectivePlugins
+		effectiveNames []string
+		stripPath      bool
+		preserveHost   bool
+	}
+
+	var emittedUpstreams []*resolvedUpstream
+	emittedUpstreamSeen := make(map[string]bool)
+	var routeSpecs []routeSpec
+	pluginsUsedSet := make(map[string]bool)
+
+	for i, svc := range cfg.Services {
+		sloc := fmt.Sprintf("services[%d]", i)
+		if strings.TrimSpace(svc.Name) == "" {
+			addDiag(sloc, "MISSING_NAME", "service name must be non-empty")
+			continue
+		}
+		proto, host, port, svcPath, err := resolveServiceEndpoint(svc)
+		if err != nil {
+			addDiag(sloc, "INVALID_SERVICE_ENDPOINT", err.Error())
+			continue
+		}
+		if proto != "http" {
+			addDiag(sloc+".protocol", "UNSUPPORTED_PROTOCOL",
+				fmt.Sprintf("service %q uses protocol %q (translator currently supports http)", svc.Name, proto))
+			continue
+		}
+		var up *resolvedUpstream
+		if ku, ok := kongUpstreams[host]; ok {
+			up = ku
+			if !emittedUpstreamSeen[up.ident] {
+				emittedUpstreams = append(emittedUpstreams, up)
+				emittedUpstreamSeen[up.ident] = true
+			}
+		} else {
+			if _, err := netip.ParseAddr(host); err != nil {
+				addDiag(sloc+".host", "UNRESOLVED_HOST",
+					fmt.Sprintf("service %q host %q is neither a declared Kong upstream nor a literal IP address", svc.Name, host))
+				continue
+			}
+			ident := allocateIdent("svc_"+svc.Name, usedIdents)
+			up = &resolvedUpstream{
+				ident:      ident,
+				kongName:   svc.Name,
+				singleHost: host,
+				singlePort: port,
+				algorithm:  "round-robin",
+			}
+			emittedUpstreams = append(emittedUpstreams, up)
+			emittedUpstreamSeen[up.ident] = true
+		}
+
+		// Merge global + service plugins.
+		svcPlugins := make(map[string]model.Plugin, len(globalPlugins))
+		for k, v := range globalPlugins {
+			svcPlugins[k] = v
+		}
+		for j, p := range svc.Plugins {
+			ploc := fmt.Sprintf("%s.plugins[%d]", sloc, j)
+			if !validatePlugin(p, ploc, addDiag) {
+				continue
+			}
+			svcPlugins[p.Name] = p
+		}
+
+		for j, rt := range svc.Routes {
+			rloc := fmt.Sprintf("%s.routes[%d]", sloc, j)
+			if rt.Name == "" {
+				rt.Name = fmt.Sprintf("%s_route_%d", svc.Name, j)
+			}
+			for _, protoName := range rt.Protocols {
+				if protoName != "http" && protoName != "https" {
+					addDiag(rloc+".protocols", "UNSUPPORTED_ROUTE_PROTOCOL",
+						fmt.Sprintf("route %q has unsupported protocol %q", rt.Name, protoName))
+				}
+			}
+			if rt.PathHandling != "" && rt.PathHandling != "v0" {
+				addDiag(rloc+".path_handling", "UNSUPPORTED_PATH_HANDLING",
+					fmt.Sprintf("route %q path_handling %q unsupported (only v0 supported)", rt.Name, rt.PathHandling))
+			}
+			// Merge service + route plugins (route overrides service overrides global).
+			merged := make(map[string]model.Plugin, len(svcPlugins))
+			for k, v := range svcPlugins {
+				merged[k] = v
+			}
+			for k, p := range rt.Plugins {
+				ploc := fmt.Sprintf("%s.plugins[%d]", rloc, k)
+				if !validatePlugin(p, ploc, addDiag) {
+					continue
+				}
+				merged[p.Name] = p
+			}
+
+			eff, names := parseEffectivePlugins(merged, rloc, consumerByName, addDiag)
+			for _, n := range names {
+				pluginsUsedSet[n] = true
+			}
+			// Validate ACL requires key-auth.
+			if eff.acl != nil && eff.keyAuth == nil {
+				addDiag(rloc+".plugins.acl", "ACL_REQUIRES_AUTH",
+					fmt.Sprintf("route %q enables acl without key-auth", rt.Name))
+			}
+			// Validate key-auth has at least one consumer or anonymous fallback.
+			if eff.keyAuth != nil && len(consumers) == 0 && eff.keyAuth.Anonymous == "" {
+				addDiag(rloc+".plugins.key-auth", "NO_CONSUMERS",
+					fmt.Sprintf("route %q enables key-auth but no consumers are defined", rt.Name))
+			}
+
+			stripPath := true
+			if rt.StripPath != nil {
+				stripPath = *rt.StripPath
+			}
+			preserveHost := false
+			if rt.PreserveHost != nil {
+				preserveHost = *rt.PreserveHost
+			}
+
+			routeSpecs = append(routeSpecs, routeSpec{
+				serviceName:    svc.Name,
+				servicePath:    svcPath,
+				upstream:       up,
+				route:          rt,
+				routeLoc:       rloc,
+				plugins:        eff,
+				effectiveNames: names,
+				stripPath:      stripPath,
+				preserveHost:   preserveHost,
+			})
+		}
+	}
+
+	if len(emittedUpstreams) > MaxUpstreams {
+		addDiag("upstreams", "TOO_MANY_UPSTREAMS",
+			fmt.Sprintf("emitted %d upstreams (max %d)", len(emittedUpstreams), MaxUpstreams))
+	}
+
+	if len(diags) > 0 {
+		res.Diagnostics = diags
+		return res, diags[0]
+	}
+
+	// 5. Emit deterministic .rut source.
+	var b strings.Builder
+	b.WriteString("// Generated by rut-kong-translate from Kong DB-less configuration.\n")
+	b.WriteString("// Do not edit manually; regenerate from the source Kong JSON.\n\n")
+
+	if opts.ListenAddr != "" {
+		b.WriteString(fmt.Sprintf("listen %s\n\n", opts.ListenAddr))
+	}
+
+	// Emit upstreams.
+	for _, up := range emittedUpstreams {
+		res.Upstreams = append(res.Upstreams, up.ident)
+		if len(up.backends) > 0 {
+			b.WriteString(fmt.Sprintf("upstream %s {\n    backends: [", up.ident))
+			for idx, bk := range up.backends {
+				if idx > 0 {
+					b.WriteString(", ")
+				}
+				b.WriteString(fmt.Sprintf("%q: %d", bk.addr, bk.weight))
+			}
+			b.WriteString("]\n}\n")
+		} else {
+			b.WriteString(fmt.Sprintf("upstream %s { host: %q, port: %d }\n",
+				up.ident, up.singleHost, up.singlePort))
+		}
+	}
+	if len(emittedUpstreams) > 0 {
+		b.WriteString("\n")
+	}
+
+	// Emit helper functions for correlation-id / key-auth if needed.
+	needsPickHelper := false
+	for _, rs := range routeSpecs {
+		if rs.plugins.correlationID != nil || rs.plugins.keyAuth != nil {
+			needsPickHelper = true
+			break
+		}
+	}
+	if needsPickHelper {
+		b.WriteString("func kongPickNonEmpty(_ primary: str, _ fallback: str) -> str {\n")
+		b.WriteString("    if primary != \"\" { primary } else { fallback }\n")
+		b.WriteString("}\n\n")
+	}
+
+	type keyAuthHelpers struct {
+		resolveUserFn   string
+		resolveCustomFn string
+	}
+	routeKeyAuthHelpers := make([]keyAuthHelpers, len(routeSpecs))
+	for i, rs := range routeSpecs {
+		if rs.plugins.keyAuth == nil {
+			continue
+		}
+		ka := rs.plugins.keyAuth
+		userFn := allocateIdent("kongAuthUser_"+rs.route.Name, usedIdents)
+		defaultUser := `""`
+		if ka.Anonymous != "" {
+			defaultUser = fmt.Sprintf("%q", ka.Anonymous)
+		}
+		userExpr := defaultUser
+		anyCustomID := false
+		for ci := len(consumers) - 1; ci >= 0; ci-- {
+			c := consumers[ci]
+			if c.customID != "" {
+				anyCustomID = true
+			}
+			for ki := len(c.keys) - 1; ki >= 0; ki-- {
+				userExpr = fmt.Sprintf("if key == %q { %q } else { %s }", c.keys[ki], c.username, userExpr)
+			}
+		}
+		b.WriteString(fmt.Sprintf("func %s(_ key: str) -> str {\n    %s\n}\n", userFn, userExpr))
+
+		customFn := ""
+		if anyCustomID {
+			customFn = allocateIdent("kongAuthCustomId_"+rs.route.Name, usedIdents)
+			cidExpr := `""`
+			for ci := len(consumers) - 1; ci >= 0; ci-- {
+				c := consumers[ci]
+				if c.customID != "" {
+					cidExpr = fmt.Sprintf("if user == %q { %q } else { %s }", c.username, c.customID, cidExpr)
+				}
+			}
+			b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", customFn, cidExpr))
+		}
+		b.WriteString("\n")
+		routeKeyAuthHelpers[i] = keyAuthHelpers{
+			resolveUserFn:   userFn,
+			resolveCustomFn: customFn,
+		}
+	}
+
+	// Emit response-phase chains (for response-transformer, cors, correlation-id echo).
+	type chainBinding struct {
+		chainName string
+	}
+	routeChains := make([]chainBinding, len(routeSpecs))
+	for i, rs := range routeSpecs {
+		needsAfter := rs.plugins.responseTransformer != nil ||
+			rs.plugins.cors != nil ||
+			(rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream)
+		if !needsAfter {
+			continue
+		}
+		fnName := allocateIdent("after_"+rs.route.Name, usedIdents)
+		chainName := allocateIdent("chain_"+rs.route.Name, usedIdents)
+		routeChains[i] = chainBinding{chainName: chainName}
+
+		b.WriteString(fmt.Sprintf("func %s(_ req: i32, _ resp: Response) -> i32 {\n", fnName))
+		if rs.plugins.cors != nil {
+			emitCORSAfterBody(&b, rs.plugins.cors)
+		}
+		if rs.plugins.responseTransformer != nil {
+			emitResponseTransformerBody(&b, rs.plugins.responseTransformer)
+		}
+		if rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream {
+			hdr := rs.plugins.correlationID.HeaderName
+			if hdr == "" {
+				hdr = "Kong-Request-ID"
+			}
+			b.WriteString(fmt.Sprintf("    resp.set(%q, req.header(%q))\n", hdr, hdr))
+		}
+		b.WriteString("    0\n}\n")
+		b.WriteString(fmt.Sprintf("chain %s { after %s(req, resp) }\n\n", chainName, fnName))
+	}
+
+	// Track emitted (host, method, path) keys to detect collisions cleanly.
+	type routeKey struct {
+		host   string
+		method string
+		path   string
+	}
+	seenRouteKeys := make(map[routeKey]string)
+	routesEmitted := 0
+
+	// Sort routes deterministically: more specific paths first, then host/method/name.
+	order := make([]int, len(routeSpecs))
+	for i := range routeSpecs {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		ra, rb := routeSpecs[order[a]], routeSpecs[order[b]]
+		pa, pb := firstPath(ra.route.Paths), firstPath(rb.route.Paths)
+		if len(pa) != len(pb) {
+			return len(pa) > len(pb)
+		}
+		if pa != pb {
+			return pa < pb
+		}
+		return ra.route.Name < rb.route.Name
+	})
+
+	for _, idx := range order {
+		rs := routeSpecs[idx]
+		paths := rs.route.Paths
+		if len(paths) == 0 {
+			paths = []string{"/"}
+		}
+		hosts := rs.route.Hosts
+		if len(hosts) == 0 {
+			hosts = []string{""}
+		}
+		methods := rs.route.Methods
+		if len(methods) == 0 {
+			// If proxy-cache is enabled, Rut requires explicit GET method on @cache routes.
+			if rs.plugins.proxyCache != nil {
+				methods = []string{"GET"}
+			} else {
+				methods = []string{""}
+			}
+		}
+
+		// If CORS is enabled, also emit an explicit OPTIONS preflight route per (host, path)
+		// if not already covered by methods.
+		if rs.plugins.cors != nil {
+			for _, h := range hosts {
+				for _, p := range paths {
+					rk := routeKey{host: h, method: "OPTIONS", path: p}
+					if _, exists := seenRouteKeys[rk]; !exists {
+						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
+						if h != "" {
+							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
+						}
+						b.WriteString(fmt.Sprintf("route OPTIONS %q use chain %s {\n", p, routeChains[idx].chainName))
+						b.WriteString("    return 204\n}\n\n")
+						routesEmitted++
+					}
+				}
+			}
+		}
+
+		for _, h := range hosts {
+			for _, m := range methods {
+				methodUpper := strings.ToUpper(m)
+				for _, p := range paths {
+					if !strings.HasPrefix(p, "/") {
+						addDiag(rs.routeLoc+".paths", "INVALID_PATH",
+							fmt.Sprintf("route %q path %q must start with '/'", rs.route.Name, p))
+						continue
+					}
+					rk := routeKey{host: h, method: methodUpper, path: p}
+					if prev, exists := seenRouteKeys[rk]; exists {
+						addDiag(rs.routeLoc, "DUPLICATE_ROUTE_KEY",
+							fmt.Sprintf("route %q collides with %q on (host=%q, method=%q, path=%q)",
+								rs.route.Name, prev, h, methodUpper, p))
+						continue
+					}
+					seenRouteKeys[rk] = rs.route.Name
+
+					// Emit decorators.
+					if h != "" {
+						b.WriteString(fmt.Sprintf("@host(%q)\n", h))
+					}
+					if rs.plugins.rateLimiting != nil {
+						emitRateLimitDecorator(&b, rs.plugins.rateLimiting)
+					}
+					if rs.plugins.proxyCache != nil && (methodUpper == "GET" || methodUpper == "") {
+						ttl := rs.plugins.proxyCache.CacheTTL
+						if ttl <= 0 {
+							ttl = 300
+						}
+						b.WriteString(fmt.Sprintf("@cache(ttl: %ds)\n", ttl))
+					}
+
+					// Emit route header.
+					b.WriteString("route ")
+					if methodUpper != "" {
+						b.WriteString(methodUpper + " ")
+					}
+					b.WriteString(fmt.Sprintf("%q", p))
+					if routeChains[idx].chainName != "" {
+						b.WriteString(" use chain " + routeChains[idx].chainName)
+					}
+					b.WriteString(" {\n")
+
+					// 1. Read any headers needed before mutations/guards.
+					if rs.plugins.keyAuth != nil {
+						emitKeyAuthExtract(&b, rs.plugins.keyAuth, routeKeyAuthHelpers[idx].resolveUserFn)
+					}
+
+					// 2. Emit all pre-guard req.remove() and req.set() mutations (Rut compiler rule).
+					// Mutations have no observable effect if a subsequent guard rejects.
+					// Because Rut's req.set(k, v) replaces any existing header k, skip redundant
+					// req.remove(k) calls when k is immediately overwritten by req.set(k, v).
+					if rs.plugins.requestTermination == nil {
+						if rs.plugins.keyAuth != nil {
+							if rs.plugins.keyAuth.HideCredentials {
+								for _, kn := range rs.plugins.keyAuth.KeyNames {
+									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", kn))
+								}
+							}
+							b.WriteString("    req.set(\"X-Consumer-Username\", auth_user)\n")
+							if routeKeyAuthHelpers[idx].resolveCustomFn != "" {
+								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Custom-ID\", %s(auth_user))\n",
+									routeKeyAuthHelpers[idx].resolveCustomFn))
+							} else {
+								b.WriteString("    req.remove(\"X-Consumer-Custom-ID\")\n")
+							}
+						}
+						if rs.plugins.requestTransformer != nil {
+							overwritten := make(map[string]bool)
+							for _, kv := range rs.plugins.requestTransformer.replace {
+								overwritten[strings.ToLower(kv.name)] = true
+							}
+							for _, kv := range rs.plugins.requestTransformer.add {
+								overwritten[strings.ToLower(kv.name)] = true
+							}
+							for _, h := range rs.plugins.requestTransformer.remove {
+								if !overwritten[strings.ToLower(h)] {
+									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", h))
+								}
+							}
+							emitRequestTransformerSet(&b, rs.plugins.requestTransformer)
+						}
+					}
+
+					// 3. Header match conditions (route.headers).
+					if len(rs.route.Headers) > 0 {
+						hdrNames := make([]string, 0, len(rs.route.Headers))
+						for hn := range rs.route.Headers {
+							hdrNames = append(hdrNames, hn)
+						}
+						sort.Strings(hdrNames)
+						for _, hn := range hdrNames {
+							vals := rs.route.Headers[hn]
+							if len(vals) == 0 {
+								continue
+							}
+							var conds []string
+							for _, v := range vals {
+								conds = append(conds, fmt.Sprintf("req.header(%q).or(\"\") == %q", hn, v))
+							}
+							b.WriteString(fmt.Sprintf("    guard %s else { return 404 }\n", strings.Join(conds, " || ")))
+						}
+					}
+
+					// 4. IP Restriction.
+					if rs.plugins.ipRestriction != nil {
+						emitIPRestriction(&b, rs.plugins.ipRestriction)
+					}
+
+					// 5. Key-Auth + ACL enforcement guards.
+					if rs.plugins.keyAuth != nil {
+						emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers)
+					}
+
+					// 6. Request-Termination (short-circuit).
+					if rs.plugins.requestTermination != nil {
+						emitRequestTermination(&b, rs.plugins.requestTermination)
+						b.WriteString("}\n\n")
+						routesEmitted++
+						continue
+					}
+
+					// 7. Correlation ID + Forward statement.
+					if rs.plugins.correlationID != nil {
+						hdr := rs.plugins.correlationID.HeaderName
+						if hdr == "" {
+							hdr = "Kong-Request-ID"
+						}
+						b.WriteString("    let pending_cid = uuid()\n")
+						b.WriteString("    guard let generated_cid = pending_cid else { return 503 }\n")
+						b.WriteString("    match true {\n")
+						b.WriteString("        true => {\n")
+						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
+						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
+						b.WriteString("        }\n")
+						b.WriteString("        _ => { return 500 }\n")
+						b.WriteString("    }\n")
+					} else {
+						emitForwardIndented(&b, "    ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
+					}
+
+					b.WriteString("}\n\n")
+					routesEmitted++
+				}
+			}
+		}
+	}
+
+	if routesEmitted > MaxRoutes {
+		addDiag("routes", "TOO_MANY_ROUTES",
+			fmt.Sprintf("emitted %d routes (max %d)", routesEmitted, MaxRoutes))
+	}
+
+	if len(diags) > 0 {
+		res.Diagnostics = diags
+		return res, diags[0]
+	}
+
+	res.RutSource = b.String()
+	res.RoutesEmitted = routesEmitted
+	for name := range pluginsUsedSet {
+		res.PluginsUsed = append(res.PluginsUsed, name)
+	}
+	sort.Strings(res.PluginsUsed)
+	res.Metadata["format_version"] = cfg.FormatVersion
+	res.Metadata["services"] = strconv.Itoa(len(cfg.Services))
+	res.Metadata["upstreams"] = strconv.Itoa(len(emittedUpstreams))
+	res.Metadata["consumers"] = strconv.Itoa(len(consumers))
+	return res, nil
+}
+
+func validatePlugin(p model.Plugin, loc string, addDiag func(string, string, string)) bool {
+	if strings.TrimSpace(p.Name) == "" {
+		addDiag(loc, "MISSING_PLUGIN_NAME", "plugin name must be non-empty")
+		return false
+	}
+	switch p.Name {
+	case "request-transformer",
+		"response-transformer",
+		"request-termination",
+		"key-auth",
+		"acl",
+		"ip-restriction",
+		"rate-limiting",
+		"cors",
+		"proxy-cache",
+		"correlation-id":
+		return true
+	default:
+		addDiag(loc, "UNSUPPORTED_PLUGIN",
+			fmt.Sprintf("unsupported Kong plugin %q; failing closed instead of ignoring it", p.Name))
+		return false
+	}
+}
+
+func parseEffectivePlugins(
+	merged map[string]model.Plugin,
+	rloc string,
+	consumerByName map[string]consumerEntry,
+	addDiag func(string, string, string),
+) (effectivePlugins, []string) {
+	var eff effectivePlugins
+	var names []string
+	pluginNames := make([]string, 0, len(merged))
+	for n := range merged {
+		pluginNames = append(pluginNames, n)
+	}
+	sort.Strings(pluginNames)
+
+	for _, name := range pluginNames {
+		p := merged[name]
+		if p.Enabled != nil && !*p.Enabled {
+			continue
+		}
+		ploc := rloc + ".plugins." + name
+		names = append(names, name)
+		switch name {
+		case "request-transformer":
+			var cfg model.RequestTransformerConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			parsed, err := parseTransformerHeaders(cfg.Remove, cfg.Replace, cfg.Add, cfg.Append)
+			if err != nil {
+				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
+				continue
+			}
+			eff.requestTransformer = parsed
+
+		case "response-transformer":
+			var cfg model.ResponseTransformerConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			parsed, err := parseTransformerHeaders(cfg.Remove, cfg.Replace, cfg.Add, cfg.Append)
+			if err != nil {
+				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
+				continue
+			}
+			eff.responseTransformer = &parsedResponseTransformer{
+				remove:  parsed.remove,
+				replace: parsed.replace,
+				add:     parsed.add,
+			}
+
+		case "request-termination":
+			var cfg model.RequestTerminationConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if cfg.StatusCode == 0 {
+				cfg.StatusCode = 503
+			}
+			if cfg.StatusCode < 100 || cfg.StatusCode > 599 {
+				addDiag(ploc+".status_code", "INVALID_STATUS",
+					fmt.Sprintf("status_code %d out of range [100, 599]", cfg.StatusCode))
+				continue
+			}
+			eff.requestTermination = &cfg
+
+		case "key-auth":
+			var cfg model.KeyAuthConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if len(cfg.KeyNames) == 0 {
+				cfg.KeyNames = []string{"apikey"}
+			}
+			if cfg.Anonymous != "" {
+				if _, ok := consumerByName[cfg.Anonymous]; !ok {
+					addDiag(ploc+".anonymous", "UNKNOWN_ANONYMOUS_CONSUMER",
+						fmt.Sprintf("anonymous consumer %q not found in consumers", cfg.Anonymous))
+					continue
+				}
+			}
+			eff.keyAuth = &cfg
+
+		case "acl":
+			var cfg model.ACLConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if len(cfg.Allow) > 0 && len(cfg.Deny) > 0 {
+				addDiag(ploc, "CONFLICTING_ACL", "acl cannot specify both allow and deny")
+				continue
+			}
+			if len(cfg.Allow) == 0 && len(cfg.Deny) == 0 {
+				addDiag(ploc, "EMPTY_ACL", "acl requires either allow or deny groups")
+				continue
+			}
+			eff.acl = &cfg
+
+		case "ip-restriction":
+			var cfg model.IPRestrictionConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if len(cfg.Allow) > 0 && len(cfg.Deny) > 0 {
+				addDiag(ploc, "CONFLICTING_IP_RESTRICTION", "ip-restriction cannot specify both allow and deny")
+				continue
+			}
+			if len(cfg.Allow) == 0 && len(cfg.Deny) == 0 {
+				addDiag(ploc, "EMPTY_IP_RESTRICTION", "ip-restriction requires allow or deny entries")
+				continue
+			}
+			for _, cidr := range append(append([]string{}, cfg.Allow...), cfg.Deny...) {
+				if _, err := normalizeCIDR(cidr); err != nil {
+					addDiag(ploc, "INVALID_CIDR", fmt.Sprintf("invalid IP/CIDR %q: %v", cidr, err))
+				}
+			}
+			eff.ipRestriction = &cfg
+
+		case "rate-limiting":
+			var cfg model.RateLimitingConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			windows := 0
+			if cfg.Second > 0 {
+				windows++
+			}
+			if cfg.Minute > 0 {
+				windows++
+			}
+			if cfg.Hour > 0 {
+				windows++
+			}
+			if windows != 1 {
+				addDiag(ploc, "INVALID_RATE_LIMIT_WINDOW",
+					"rate-limiting requires exactly one positive window among second, minute, hour")
+				continue
+			}
+			if cfg.Policy != "" && cfg.Policy != "local" {
+				addDiag(ploc+".policy", "UNSUPPORTED_RATE_LIMIT_POLICY",
+					fmt.Sprintf("rate-limiting policy %q unsupported in standalone translator (only local)", cfg.Policy))
+				continue
+			}
+			if cfg.LimitBy != "" && cfg.LimitBy != "ip" && cfg.LimitBy != "consumer" {
+				addDiag(ploc+".limit_by", "UNSUPPORTED_LIMIT_BY",
+					fmt.Sprintf("rate-limiting limit_by %q unsupported (supported: ip, consumer)", cfg.LimitBy))
+				continue
+			}
+			eff.rateLimiting = &cfg
+
+		case "cors":
+			var cfg model.CORSConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			eff.cors = &cfg
+
+		case "proxy-cache":
+			var cfg model.ProxyCacheConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if cfg.Strategy != "" && cfg.Strategy != "memory" {
+				addDiag(ploc+".strategy", "UNSUPPORTED_CACHE_STRATEGY",
+					fmt.Sprintf("proxy-cache strategy %q unsupported (only memory)", cfg.Strategy))
+				continue
+			}
+			if cfg.CacheTTL < 0 || cfg.CacheTTL > 86400 {
+				addDiag(ploc+".cache_ttl", "INVALID_CACHE_TTL",
+					fmt.Sprintf("proxy-cache cache_ttl %d out of range [1, 86400]", cfg.CacheTTL))
+				continue
+			}
+			eff.proxyCache = &cfg
+
+		case "correlation-id":
+			var cfg model.CorrelationIDConfig
+			if err := model.DecodeStrict(p.Config, &cfg); err != nil {
+				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
+				continue
+			}
+			if cfg.Generator != "" && cfg.Generator != "uuid" && cfg.Generator != "uuid#counter" {
+				addDiag(ploc+".generator", "UNSUPPORTED_GENERATOR",
+					fmt.Sprintf("correlation-id generator %q unsupported (supported: uuid)", cfg.Generator))
+				continue
+			}
+			eff.correlationID = &cfg
+		}
+	}
+	return eff, names
+}
+
+func parseTransformerHeaders(remove, replace, add, appendSpec *model.HeaderListSpec) (*parsedRequestTransformer, error) {
+	out := &parsedRequestTransformer{}
+	if remove != nil {
+		for _, h := range remove.Headers {
+			if strings.TrimSpace(h) == "" {
+				return nil, fmt.Errorf("empty header name in remove.headers")
+			}
+			out.remove = append(out.remove, h)
+		}
+	}
+	parsePairs := func(spec *model.HeaderListSpec) ([]headerKV, error) {
+		if spec == nil {
+			return nil, nil
+		}
+		var res []headerKV
+		for _, item := range spec.Headers {
+			idx := strings.IndexByte(item, ':')
+			if idx <= 0 {
+				return nil, fmt.Errorf("header entry %q must be in 'Name:Value' form", item)
+			}
+			name := strings.TrimSpace(item[:idx])
+			val := strings.TrimSpace(item[idx+1:])
+			res = append(res, headerKV{name: name, value: val})
+		}
+		return res, nil
+	}
+	var err error
+	if out.replace, err = parsePairs(replace); err != nil {
+		return nil, err
+	}
+	if out.add, err = parsePairs(add); err != nil {
+		return nil, err
+	}
+	appended, err := parsePairs(appendSpec)
+	if err != nil {
+		return nil, err
+	}
+	out.add = append(out.add, appended...)
+	return out, nil
+}
+
+func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
+	origin := "*"
+	if len(cfg.Origins) > 0 {
+		origin = cfg.Origins[0]
+	}
+	methods := "GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS"
+	if len(cfg.Methods) > 0 {
+		methods = strings.Join(cfg.Methods, ", ")
+	}
+	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Origin\", %q)\n", origin))
+	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Methods\", %q)\n", methods))
+	if len(cfg.Headers) > 0 {
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Headers\", %q)\n", strings.Join(cfg.Headers, ", ")))
+	}
+	if len(cfg.ExposedHeaders) > 0 {
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Expose-Headers\", %q)\n", strings.Join(cfg.ExposedHeaders, ", ")))
+	}
+	if cfg.MaxAge > 0 {
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Max-Age\", %q)\n", strconv.Itoa(cfg.MaxAge)))
+	}
+	if cfg.Credentials {
+		b.WriteString("    resp.set(\"Access-Control-Allow-Credentials\", \"true\")\n")
+	}
+}
+
+func emitResponseTransformerBody(b *strings.Builder, rt *parsedResponseTransformer) {
+	for _, h := range rt.remove {
+		b.WriteString(fmt.Sprintf("    resp.remove(%q)\n", h))
+	}
+	for _, kv := range rt.replace {
+		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
+	}
+	for _, kv := range rt.add {
+		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
+	}
+}
+
+func emitRateLimitDecorator(b *strings.Builder, rl *model.RateLimitingConfig) {
+	var limit int
+	var window string
+	switch {
+	case rl.Second > 0:
+		limit = rl.Second
+		window = "1s"
+	case rl.Minute > 0:
+		limit = rl.Minute
+		window = "1m"
+	default:
+		limit = rl.Hour
+		window = "1h"
+	}
+	by := "ip"
+	if rl.LimitBy == "consumer" {
+		by = `header("X-Consumer-Username")`
+	}
+	b.WriteString(fmt.Sprintf("@rateLimit(limit: %d, window: %s, burst: %d, by: %s, scope: global)\n",
+		limit, window, limit, by))
+}
+
+func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
+	status := cfg.Status
+	if status == 0 {
+		status = 403
+	}
+	if len(cfg.Allow) > 0 {
+		var conds []string
+		for _, raw := range cfg.Allow {
+			cidr, _ := normalizeCIDR(raw)
+			conds = append(conds, fmt.Sprintf("ipInCidr(req.remoteAddr, %q)", cidr))
+		}
+		if cfg.Message != "" {
+			b.WriteString(fmt.Sprintf("    guard %s else { return response(%d, body: %q) }\n",
+				strings.Join(conds, " || "), status, cfg.Message))
+		} else {
+			b.WriteString(fmt.Sprintf("    guard %s else { return %d }\n",
+				strings.Join(conds, " || "), status))
+		}
+	}
+	if len(cfg.Deny) > 0 {
+		for _, raw := range cfg.Deny {
+			cidr, _ := normalizeCIDR(raw)
+			if cfg.Message != "" {
+				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return response(%d, body: %q) }\n",
+					cidr, status, cfg.Message))
+			} else {
+				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return %d }\n",
+					cidr, status))
+			}
+		}
+	}
+}
+
+func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUserFn string) {
+	// Extract credential from configured key_names (header first, then query if enabled)
+	// in a single expression to keep Rut per-route local count minimal.
+	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
+	inQuery := ka.KeyInQuery == nil || *ka.KeyInQuery
+
+	keyExpr := `""`
+	if len(ka.KeyNames) > 0 {
+		kn := ka.KeyNames[0]
+		switch {
+		case inHeader && inQuery:
+			keyExpr = fmt.Sprintf("kongPickNonEmpty(req.header(%q).or(\"\"), req.query(%q).or(\"\"))", kn, kn)
+		case inHeader:
+			keyExpr = fmt.Sprintf("req.header(%q).or(\"\")", kn)
+		case inQuery:
+			keyExpr = fmt.Sprintf("req.query(%q).or(\"\")", kn)
+		}
+	}
+	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyExpr))
+}
+
+func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) {
+	if ka.Anonymous == "" {
+		b.WriteString("    guard auth_user != \"\" else { return response(401, body: \"No API key found in request\") }\n")
+	}
+
+	// Enforce ACL after authentication.
+	if acl != nil {
+		var allowedUsers []string
+		for _, c := range consumers {
+			if consumerAllowedByACL(c, acl) {
+				allowedUsers = append(allowedUsers, fmt.Sprintf("auth_user == %q", c.username))
+			}
+		}
+		if len(allowedUsers) == 0 {
+			b.WriteString("    return response(403, body: \"You cannot consume this service\")\n")
+		} else {
+			b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: \"You cannot consume this service\") }\n",
+				strings.Join(allowedUsers, " || ")))
+		}
+	}
+}
+
+func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {
+	if len(acl.Allow) > 0 {
+		for _, g := range acl.Allow {
+			if c.groups[g] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, g := range acl.Deny {
+		if c.groups[g] {
+			return false
+		}
+	}
+	return true
+}
+
+func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) {
+	body := rt.Body
+	if body == "" && rt.Message != "" {
+		body = fmt.Sprintf(`{"message":%q}`, rt.Message)
+	}
+	if body != "" {
+		b.WriteString(fmt.Sprintf("    return response(%d, body: %q)\n", rt.StatusCode, body))
+	} else {
+		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
+	}
+}
+
+func emitRequestTransformerSet(b *strings.Builder, rt *parsedRequestTransformer) {
+	for _, kv := range rt.replace {
+		b.WriteString(fmt.Sprintf("    req.set(%q, %q)\n", kv.name, kv.value))
+	}
+	for _, kv := range rt.add {
+		b.WriteString(fmt.Sprintf("    req.set(%q, %q)\n", kv.name, kv.value))
+	}
+}
+
+func emitForwardIndented(
+	b *strings.Builder,
+	indent string,
+	up *resolvedUpstream,
+	routePath string,
+	servicePath string,
+	stripPath bool,
+	preserveHost bool,
+	hashSeed string,
+) {
+	var args []string
+	args = append(args, up.ident)
+
+	if up.algorithm == "consistent-hashing" {
+		args = append(args, "load_balance: .consistentHash")
+		if up.hashOn == "header" {
+			b.WriteString(fmt.Sprintf("%sguard let hash_key = req.header(%q) else { return 400 }\n", indent, up.hashOnHeader))
+			args = append(args, "hash_key: hash_key")
+		} else {
+			args = append(args, "hash_key: req.path")
+		}
+		args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
+	} else {
+		args = append(args, "load_balance: .roundRobin")
+	}
+
+	// Note: Rut's native forward() preserves the client's Host header by default,
+	// so preserve_host=true works natively alongside chain after and target_transform.
+	_ = preserveHost
+
+	// Emit target_transform when strip_path is true (and routePath != "/") or servicePath is set.
+	if stripPath && routePath != "/" {
+		stripPrefix := routePath
+		if !strings.HasSuffix(stripPrefix, "/") {
+			stripPrefix += "/"
+		}
+		replacePrefix := "/"
+		if servicePath != "" && servicePath != "/" {
+			replacePrefix = strings.TrimRight(servicePath, "/") + "/"
+		}
+		args = append(args, fmt.Sprintf(
+			"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
+			stripPrefix, replacePrefix))
+	} else if !stripPath && servicePath != "" && servicePath != "/" {
+		args = append(args, fmt.Sprintf(
+			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
+			strings.TrimRight(servicePath, "/")+"/"))
+	}
+
+	b.WriteString(fmt.Sprintf("%sreturn forward(%s)\n", indent, strings.Join(args, ", ")))
+}
+
+func resolveServiceEndpoint(svc model.Service) (proto, host string, port int, path string, err error) {
+	if svc.URL != "" {
+		u, err := url.Parse(svc.URL)
+		if err != nil {
+			return "", "", 0, "", fmt.Errorf("invalid service url %q: %w", svc.URL, err)
+		}
+		proto = u.Scheme
+		host = u.Hostname()
+		if p := u.Port(); p != "" {
+			port, err = strconv.Atoi(p)
+			if err != nil || port <= 0 || port > 65535 {
+				return "", "", 0, "", fmt.Errorf("invalid port in service url %q", svc.URL)
+			}
+		} else if proto == "https" {
+			port = 443
+		} else {
+			port = 80
+		}
+		path = u.Path
+		return proto, host, port, path, nil
+	}
+	proto = svc.Protocol
+	if proto == "" {
+		proto = "http"
+	}
+	host = svc.Host
+	if host == "" {
+		return "", "", 0, "", fmt.Errorf("service %q must specify url or host", svc.Name)
+	}
+	port = svc.Port
+	if port == 0 {
+		if proto == "https" {
+			port = 443
+		} else {
+			port = 80
+		}
+	}
+	if port < 1 || port > 65535 {
+		return "", "", 0, "", fmt.Errorf("service %q port %d out of range", svc.Name, port)
+	}
+	return proto, host, port, svc.Path, nil
+}
+
+func parseHostPort(target string) (string, int, error) {
+	host, portStr, err := net.SplitHostPort(target)
+	if err != nil {
+		return "", 0, fmt.Errorf("invalid target %q (expected host:port): %w", target, err)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, fmt.Errorf("invalid port in target %q", target)
+	}
+	return host, port, nil
+}
+
+func normalizeCIDR(raw string) (string, error) {
+	if strings.Contains(raw, "/") {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return "", err
+		}
+		if !p.Addr().Is4() {
+			return "", fmt.Errorf("only IPv4 CIDR is supported")
+		}
+		return p.Masked().String(), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return "", err
+	}
+	if !addr.Is4() {
+		return "", fmt.Errorf("only IPv4 address is supported")
+	}
+	return addr.String() + "/32", nil
+}
+
+func isValidHexSeed(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	nonZero := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			if c != '0' {
+				nonZero = true
+			}
+			continue
+		}
+		return false
+	}
+	return nonZero
+}
+
+func allocateIdent(raw string, used map[string]bool) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	base := b.String()
+	if base == "" || (base[0] >= '0' && base[0] <= '9') {
+		base = "k_" + base
+	}
+	ident := base
+	for suffix := 2; used[ident]; suffix++ {
+		ident = fmt.Sprintf("%s_%d", base, suffix)
+	}
+	used[ident] = true
+	return ident
+}
+
+func firstPath(paths []string) string {
+	if len(paths) == 0 {
+		return "/"
+	}
+	return paths[0]
+}
