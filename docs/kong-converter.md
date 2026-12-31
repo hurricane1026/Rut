@@ -44,6 +44,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `HirTerminator::kMaxHeaders`),
   modules exceeding 320 emitted top-level helper functions
   (`UNSUPPORTED_FUNCTION_BUDGET`, matching `HirModule::kMaxFunctions`),
+  `request-termination` or `ip-restriction` serialized response bodies exceeding
+  4096 bytes (`UNSUPPORTED_RESPONSE_BODY_TOO_LARGE`, matching
+  `kMaxStrictLocalResponseBodyLen`),
   `preserve_host: false` against a multi-target declared upstream without
   `host_header` (`UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER`; single-target
   upstreams derive the backend authority, and explicit `host_header` is

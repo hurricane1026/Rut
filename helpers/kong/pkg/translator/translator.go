@@ -40,6 +40,9 @@ const (
 	// MaxFunctions matches Rut's HirModule::kMaxFunctions limit on total
 	// top-level helper functions emitted into a single .rut module.
 	MaxFunctions = 320
+	// MaxLocalResponseBodyBytes matches Rut's kMaxStrictLocalResponseBodyLen
+	// limit on decoded local response body bytes (include/rut/common/strict_local_response.h).
+	MaxLocalResponseBodyBytes = 4096
 )
 
 // Options controls translation output details.
@@ -885,12 +888,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				if idx > 0 {
 					b.WriteString(", ")
 				}
-				b.WriteString(fmt.Sprintf("%q: %d", bk.addr, bk.weight))
+				b.WriteString(fmt.Sprintf("%s: %d", formatRutStringLiteral(bk.addr), bk.weight))
 			}
 			b.WriteString("]\n}\n")
 		} else {
-			b.WriteString(fmt.Sprintf("upstream %s { host: %q, port: %d }\n",
-				up.ident, up.singleHost, up.singlePort))
+			b.WriteString(fmt.Sprintf("upstream %s { host: %s, port: %d }\n",
+				up.ident, formatRutStringLiteral(up.singleHost), up.singlePort))
 		}
 	}
 	if len(emittedUpstreams) > 0 {
@@ -938,7 +941,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		userFn := allocateIdent("kongAuthUser_"+rs.route.Name, usedIdents)
 		defaultUser := `""`
 		if ka.Anonymous != "" {
-			defaultUser = fmt.Sprintf("%q", ka.Anonymous)
+			defaultUser = formatRutStringLiteral(ka.Anonymous)
 		}
 		userExpr := defaultUser
 		isAnonExpr := "true"
@@ -949,8 +952,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				anyCustomID = true
 			}
 			for ki := len(c.keys) - 1; ki >= 0; ki-- {
-				userExpr = fmt.Sprintf("if key == %q { %q } else { %s }", c.keys[ki], c.username, userExpr)
-				isAnonExpr = fmt.Sprintf("if key == %q { false } else { %s }", c.keys[ki], isAnonExpr)
+				userExpr = fmt.Sprintf("if key == %s { %s } else { %s }", formatRutStringLiteral(c.keys[ki]), formatRutStringLiteral(c.username), userExpr)
+				isAnonExpr = fmt.Sprintf("if key == %s { false } else { %s }", formatRutStringLiteral(c.keys[ki]), isAnonExpr)
 			}
 		}
 		b.WriteString(fmt.Sprintf("func %s(_ key: str) -> str {\n    %s\n}\n", userFn, userExpr))
@@ -970,7 +973,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			for ci := len(consumers) - 1; ci >= 0; ci-- {
 				c := consumers[ci]
 				if c.customID != "" {
-					cidExpr = fmt.Sprintf("if user == %q { %q } else { %s }", c.username, c.customID, cidExpr)
+					cidExpr = fmt.Sprintf("if user == %s { %s } else { %s }", formatRutStringLiteral(c.username), formatRutStringLiteral(c.customID), cidExpr)
 				}
 			}
 			b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", customFn, cidExpr))
@@ -991,7 +994,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				for ci := len(consumers) - 1; ci >= 0; ci-- {
 					c := consumers[ci]
 					if len(c.groupList) > 0 {
-						grpExpr = fmt.Sprintf("if user == %q { %q } else { %s }", c.username, strings.Join(c.groupList, ", "), grpExpr)
+						grpExpr = fmt.Sprintf("if user == %s { %s } else { %s }", formatRutStringLiteral(c.username), formatRutStringLiteral(strings.Join(c.groupList, ", ")), grpExpr)
 					}
 				}
 				b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", groupsFn, grpExpr))
@@ -1144,9 +1147,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
 						preflightPolicies[rk] = preflightEntry{routeName: rs.route.Name, policy: curPolicy}
 						if h != "" {
-							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
+							b.WriteString(fmt.Sprintf("@host(%s)\n", formatRutStringLiteral(h)))
 						}
-						b.WriteString(fmt.Sprintf("route OPTIONS %q use chain %s {\n", p, routeChains[idx].chainName))
+						b.WriteString(fmt.Sprintf("route OPTIONS %s use chain %s {\n", formatRutStringLiteral(p), routeChains[idx].chainName))
 						b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
 						b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
 						if protocolGuard != "" {
@@ -1180,7 +1183,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 					// Emit decorators.
 					if h != "" {
-						b.WriteString(fmt.Sprintf("@host(%q)\n", h))
+						b.WriteString(fmt.Sprintf("@host(%s)\n", formatRutStringLiteral(h)))
 					}
 					if rs.plugins.rateLimiting != nil {
 						emitRateLimitDecorator(&b, rs.plugins.rateLimiting)
@@ -1198,7 +1201,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					if methodUpper != "" {
 						b.WriteString(methodUpper + " ")
 					}
-					b.WriteString(fmt.Sprintf("%q", p))
+					b.WriteString(formatRutStringLiteral(p))
 					if routeChains[idx].chainName != "" {
 						b.WriteString(" use chain " + routeChains[idx].chainName)
 					}
@@ -1243,13 +1246,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					}
 					if rs.plugins.requestTermination == nil {
 						if !rs.preserveHost && !overwritten["host"] {
-							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %q)\n", rs.serviceHostHeader))
+							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %s)\n", formatRutStringLiteral(rs.serviceHostHeader)))
 							routeLocals++
 						}
 						if rs.plugins.keyAuth != nil {
 							if rs.plugins.keyAuth.HideCredentials {
 								for _, kn := range rs.plugins.keyAuth.KeyNames {
-									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", kn))
+									b.WriteString(fmt.Sprintf("    req.remove(%s)\n", formatRutStringLiteral(kn)))
 									routeLocals++
 								}
 							}
@@ -1315,28 +1318,30 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							}
 							pendingIdent := fmt.Sprintf("kong_hdr_pending_%d", hi)
 							valIdent := fmt.Sprintf("kong_hdr_val_%d", hi)
-							b.WriteString(fmt.Sprintf("    let %s = req.header(%q).or(\"\").lower()\n", pendingIdent, hn))
+							b.WriteString(fmt.Sprintf("    let %s = req.header(%s).or(\"\").lower()\n", pendingIdent, formatRutStringLiteral(hn)))
 							b.WriteString(fmt.Sprintf("    guard let %s = %s else { return 503 }\n", valIdent, pendingIdent))
 							routeLocals += 2
 							routeGuards++
 							var conds []string
 							for _, v := range vals {
-								conds = append(conds, fmt.Sprintf("%s == %q", valIdent, strings.ToLower(v)))
+								conds = append(conds, fmt.Sprintf("%s == %s", valIdent, formatRutStringLiteral(strings.ToLower(v))))
 							}
 							b.WriteString(fmt.Sprintf("    guard %s else { return 404 }\n", strings.Join(conds, " || ")))
 							routeGuards++
 						}
 					}
 
-					// 4. IP Restriction.
+					// 5. Access-phase guards in Kong descending priority order:
+					// key-auth (1250) -> ip-restriction (990) -> acl (950).
+					if rs.plugins.keyAuth != nil {
+						routeGuards += emitKeyAuthGuard(&b, rs.plugins.keyAuth)
+					}
 					if rs.plugins.ipRestriction != nil {
 						routeGuards += emitIPRestriction(&b, rs.plugins.ipRestriction)
 					}
-
-					// 5. Key-Auth + ACL enforcement guards.
-					if rs.plugins.keyAuth != nil {
-						kg, terminated := emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers)
-						routeGuards += kg
+					if rs.plugins.acl != nil {
+						ag, terminated := emitACLGuard(&b, rs.plugins.acl, consumers)
+						routeGuards += ag
 						if terminated {
 							checkRouteBudgets()
 							b.WriteString("}\n\n")
@@ -1359,7 +1364,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						// Bind once via kongPickNonEmpty so empty/absent headers use the
 						// non-colliding " " sentinel without adding nested if branches
 						// inside match arms (Rut rejects 2-level nested if inside match arms).
-						b.WriteString(fmt.Sprintf("    let kong_hash_key = kongPickNonEmpty(req.header(%q).or(\"\"), \" \")\n", rs.upstream.hashOnHeader))
+						b.WriteString(fmt.Sprintf("    let kong_hash_key = kongPickNonEmpty(req.header(%s).or(\"\"), \" \")\n", formatRutStringLiteral(rs.upstream.hashOnHeader)))
 						routeLocals++
 					}
 					if routeKeyAuthHelpers[idx].isAnonFn != "" {
@@ -1385,7 +1390,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						routeGuards++
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
-						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
+						b.WriteString(fmt.Sprintf("            req.set(%s, kongPickNonEmpty(req.header(%s).or(\"\"), generated_cid))\n", formatRutStringLiteral(hdr), formatRutStringLiteral(hdr)))
 						if cidRequestOps != nil {
 							emitRequestTransformerOps(&b, "            ", cidRequestOps, overwritten)
 						}
@@ -1549,6 +1554,16 @@ func parseEffectivePlugins(
 			if cfg.Body == "" && cfg.Message != "" && cfg.ContentType == "" {
 				cfg.ContentType = "application/json; charset=utf-8"
 			}
+			finalBody := cfg.Body
+			if finalBody == "" && cfg.Message != "" {
+				finalBody = string(encodeJSONMessage(cfg.Message))
+			}
+			if len(finalBody) > MaxLocalResponseBodyBytes {
+				addDiag(ploc, "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
+					fmt.Sprintf("request-termination serialized body is %d bytes (max %d = kMaxStrictLocalResponseBodyLen)",
+						len(finalBody), MaxLocalResponseBodyBytes))
+				continue
+			}
 			eff.requestTermination = &cfg
 
 		case "key-auth":
@@ -1627,6 +1642,16 @@ func parseEffectivePlugins(
 				if _, err := normalizeCIDR(cidr); err != nil {
 					addDiag(ploc, "INVALID_CIDR", fmt.Sprintf("invalid IP/CIDR %q: %v", cidr, err))
 				}
+			}
+			ipMsg := cfg.Message
+			if ipMsg == "" {
+				ipMsg = "Your IP address is not allowed"
+			}
+			if bodyBytes := encodeJSONMessage(ipMsg); len(bodyBytes) > MaxLocalResponseBodyBytes {
+				addDiag(ploc+".message", "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
+					fmt.Sprintf("ip-restriction serialized JSON error body is %d bytes (max %d = kMaxStrictLocalResponseBodyLen)",
+						len(bodyBytes), MaxLocalResponseBodyBytes))
+				continue
 			}
 			eff.ipRestriction = &cfg
 
@@ -1848,18 +1873,18 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	if len(cfg.Methods) > 0 {
 		methods = strings.Join(cfg.Methods, ", ")
 	}
-	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Origin\", %q)\n", origin))
-	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Methods\", %q)\n", methods))
+	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Origin\", %s)\n", formatRutStringLiteral(origin)))
+	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Methods\", %s)\n", formatRutStringLiteral(methods)))
 	if len(cfg.Headers) > 0 {
-		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Headers\", %q)\n", strings.Join(cfg.Headers, ", ")))
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Headers\", %s)\n", formatRutStringLiteral(strings.Join(cfg.Headers, ", "))))
 	} else {
 		b.WriteString("    resp.set(\"Access-Control-Allow-Headers\", req.header(\"Access-Control-Request-Headers\"))\n")
 	}
 	if len(cfg.ExposedHeaders) > 0 {
-		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Expose-Headers\", %q)\n", strings.Join(cfg.ExposedHeaders, ", ")))
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Expose-Headers\", %s)\n", formatRutStringLiteral(strings.Join(cfg.ExposedHeaders, ", "))))
 	}
 	if cfg.MaxAge > 0 {
-		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Max-Age\", %q)\n", strconv.Itoa(cfg.MaxAge)))
+		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Max-Age\", %s)\n", formatRutStringLiteral(strconv.Itoa(cfg.MaxAge))))
 	}
 	if cfg.Credentials {
 		b.WriteString("    resp.set(\"Access-Control-Allow-Credentials\", \"true\")\n")
@@ -2018,17 +2043,17 @@ func emitResponseTransformerBody(b *strings.Builder, rt *parsedResponseTransform
 	}
 	for _, h := range rt.remove {
 		if !overwritten[strings.ToLower(h)] {
-			b.WriteString(fmt.Sprintf("    resp.remove(%q)\n", h))
+			b.WriteString(fmt.Sprintf("    resp.remove(%s)\n", formatRutStringLiteral(h)))
 		}
 	}
 	for _, kv := range rt.replace {
-		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("    resp.set(%s, %s)\n", formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 	for _, kv := range rt.add {
-		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("    resp.set(%s, %s)\n", formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 	for _, kv := range rt.append {
-		b.WriteString(fmt.Sprintf("    resp.add(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("    resp.add(%s, %s)\n", formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 }
 
@@ -2060,16 +2085,14 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) int {
 	if msg == "" {
 		msg = "Your IP address is not allowed"
 	}
-	bodyBytes, _ := json.Marshal(struct {
-		Message string `json:"message"`
-	}{Message: msg})
+	bodyBytes := encodeJSONMessage(msg)
 	respExpr := fmt.Sprintf("response(%d, body: %s, headers: { \"Content-Type\": \"application/json; charset=utf-8\" })",
 		status, formatRutByteLiteral(string(bodyBytes)))
 	if len(cfg.Allow) > 0 {
 		var conds []string
 		for _, raw := range cfg.Allow {
 			cidr, _ := normalizeCIDR(raw)
-			conds = append(conds, fmt.Sprintf("ipInCidr(req.remoteAddr, %q)", cidr))
+			conds = append(conds, fmt.Sprintf("ipInCidr(req.remoteAddr, %s)", formatRutStringLiteral(cidr)))
 		}
 		b.WriteString(fmt.Sprintf("    guard %s else { return %s }\n",
 			strings.Join(conds, " || "), respExpr))
@@ -2079,7 +2102,7 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) int {
 		var conds []string
 		for _, raw := range cfg.Deny {
 			cidr, _ := normalizeCIDR(raw)
-			conds = append(conds, fmt.Sprintf("!ipInCidr(req.remoteAddr, %q)", cidr))
+			conds = append(conds, fmt.Sprintf("!ipInCidr(req.remoteAddr, %s)", formatRutStringLiteral(cidr)))
 		}
 		b.WriteString(fmt.Sprintf("    guard %s else { return %s }\n",
 			strings.Join(conds, " && "), respExpr))
@@ -2098,11 +2121,11 @@ func keyAuthExtractExpr(ka *model.KeyAuthConfig) string {
 	if inHeader && len(ka.KeyNames) > 0 {
 		for i := len(ka.KeyNames) - 1; i >= 0; i-- {
 			kn := ka.KeyNames[i]
-			valExpr := fmt.Sprintf("req.uniqueHeader(%q).or(\"\")", kn)
+			valExpr := fmt.Sprintf("req.uniqueHeader(%s).or(\"\")", formatRutStringLiteral(kn))
 			if i == len(ka.KeyNames)-1 {
 				keyExpr = valExpr
 			} else {
-				keyExpr = fmt.Sprintf("kongPickPresent(req.headerCount(%q), %s, %s)", kn, valExpr, keyExpr)
+				keyExpr = fmt.Sprintf("kongPickPresent(req.headerCount(%s), %s, %s)", formatRutStringLiteral(kn), valExpr, keyExpr)
 			}
 		}
 	}
@@ -2113,30 +2136,28 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyAuthExtractExpr(ka)))
 }
 
-func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) (int, bool) {
-	guards := 0
+func emitKeyAuthGuard(b *strings.Builder, ka *model.KeyAuthConfig) int {
 	if ka.Anonymous == "" {
 		b.WriteString("    guard auth_user != \"\" else { return response(401, body: b\"{\\\"message\\\":\\\"No API key found in request\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\", \"WWW-Authenticate\": \"Key\" }) }\n")
-		guards++
+		return 1
 	}
+	return 0
+}
 
-	// Enforce ACL after authentication.
-	if acl != nil {
-		var allowedUsers []string
-		for _, c := range consumers {
-			if consumerAllowedByACL(c, acl) {
-				allowedUsers = append(allowedUsers, fmt.Sprintf("auth_user == %q", c.username))
-			}
+func emitACLGuard(b *strings.Builder, acl *model.ACLConfig, consumers []consumerEntry) (int, bool) {
+	var allowedUsers []string
+	for _, c := range consumers {
+		if consumerAllowedByACL(c, acl) {
+			allowedUsers = append(allowedUsers, fmt.Sprintf("auth_user == %s", formatRutStringLiteral(c.username)))
 		}
-		if len(allowedUsers) == 0 {
-			b.WriteString("    return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" })\n")
-			return guards, true
-		}
-		b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" }) }\n",
-			strings.Join(allowedUsers, " || ")))
-		guards++
 	}
-	return guards, false
+	if len(allowedUsers) == 0 {
+		b.WriteString("    return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" })\n")
+		return 0, true
+	}
+	b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" }) }\n",
+		strings.Join(allowedUsers, " || ")))
+	return 1, false
 }
 
 func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {
@@ -2182,27 +2203,60 @@ func rateLimitPreGuardBlocker(rt model.Route, eff effectivePlugins) string {
 	}
 }
 
+func encodeJSONMessage(msg string) []byte {
+	encoded, _ := json.Marshal(struct {
+		Message string `json:"message"`
+	}{Message: msg})
+	return encoded
+}
+
 func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) {
 	body := rt.Body
 	if body == "" && rt.Message != "" {
-		encoded, err := json.Marshal(struct {
-			Message string `json:"message"`
-		}{Message: rt.Message})
-		if err == nil {
-			body = string(encoded)
-		} else {
-			body = fmt.Sprintf(`{"message":%q}`, rt.Message)
-		}
+		body = string(encodeJSONMessage(rt.Message))
 	}
 	if body != "" {
 		if rt.ContentType != "" {
-			b.WriteString(fmt.Sprintf("    return response(%d, body: %s, headers: { \"Content-Type\": %q })\n", rt.StatusCode, formatRutByteLiteral(body), rt.ContentType))
+			b.WriteString(fmt.Sprintf("    return response(%d, body: %s, headers: { \"Content-Type\": %s })\n", rt.StatusCode, formatRutByteLiteral(body), formatRutStringLiteral(rt.ContentType)))
 		} else {
 			b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(body)))
 		}
 	} else {
 		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
 	}
+}
+
+// formatRutStringLiteral encodes s using Rut's Swift string-literal escape grammar
+// (src/compiler/analyze.cc:decoded_expression_string): \\, \", \n, \r, \t, \0,
+// printable ASCII verbatim, and \u{hex} for all other Unicode scalars.
+func formatRutStringLiteral(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 2)
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case 0:
+			b.WriteString(`\0`)
+		default:
+			if r >= 0x20 && r <= 0x7e {
+				b.WriteByte(byte(r))
+			} else {
+				fmt.Fprintf(&b, `\u{%x}`, r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func formatRutByteLiteral(s string) string {
@@ -2325,17 +2379,17 @@ func requestTransformerTouchesHeader(rt *parsedRequestTransformer, headerName st
 func emitRequestTransformerOps(b *strings.Builder, indent string, rt *parsedRequestTransformer, overwritten map[string]bool) {
 	for _, h := range rt.remove {
 		if !overwritten[strings.ToLower(h)] {
-			b.WriteString(fmt.Sprintf("%sreq.remove(%q)\n", indent, h))
+			b.WriteString(fmt.Sprintf("%sreq.remove(%s)\n", indent, formatRutStringLiteral(h)))
 		}
 	}
 	for _, kv := range rt.replace {
-		b.WriteString(fmt.Sprintf("%sreq.set(%q, %q)\n", indent, kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.set(%s, %s)\n", indent, formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 	for _, kv := range rt.add {
-		b.WriteString(fmt.Sprintf("%sreq.set(%q, %q)\n", indent, kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.set(%s, %s)\n", indent, formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 	for _, kv := range rt.append {
-		b.WriteString(fmt.Sprintf("%sreq.add(%q, %q)\n", indent, kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.add(%s, %s)\n", indent, formatRutStringLiteral(kv.name), formatRutStringLiteral(kv.value)))
 	}
 }
 
@@ -2359,7 +2413,7 @@ func emitForwardIndented(
 		} else {
 			args = append(args, "hash_key: req.remoteAddr")
 		}
-		args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
+		args = append(args, fmt.Sprintf("hash_seed: %s", formatRutStringLiteral(hashSeed)))
 	} else {
 		args = append(args, "load_balance: .roundRobin")
 	}
@@ -2387,20 +2441,20 @@ func emitForwardIndented(
 			replaceDesc = strings.TrimRight(sp, "/") + "/"
 		}
 		if !strings.HasSuffix(routePath, "/") {
-			b.WriteString(fmt.Sprintf("%sif req.pathOnly == %q {\n", indent, routePath))
+			b.WriteString(fmt.Sprintf("%sif req.pathOnly == %s {\n", indent, formatRutStringLiteral(routePath)))
 			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
-				routePath, replaceExact))
+				"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+				formatRutStringLiteral(routePath), formatRutStringLiteral(replaceExact)))
 			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
 			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
-				routePath+"/", replaceDesc))
+				"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+				formatRutStringLiteral(routePath+"/"), formatRutStringLiteral(replaceDesc)))
 			b.WriteString(fmt.Sprintf("%s}\n", indent))
 			return
 		}
 		emitForwardCall(indent, fmt.Sprintf(
-			"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
-			routePath, replaceDesc))
+			"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+			formatRutStringLiteral(routePath), formatRutStringLiteral(replaceDesc)))
 		return
 	} else if servicePath != "" && servicePath != "/" {
 		sp := servicePath
@@ -2410,18 +2464,18 @@ func emitForwardIndented(
 		if routePath == "/" && !strings.HasSuffix(sp, "/") {
 			b.WriteString(fmt.Sprintf("%sif req.pathOnly == \"/\" {\n", indent))
 			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
-				sp))
+				"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
+				formatRutStringLiteral(sp)))
 			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
 			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
-				sp+"/"))
+				"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
+				formatRutStringLiteral(sp+"/")))
 			b.WriteString(fmt.Sprintf("%s}\n", indent))
 			return
 		}
 		emitForwardCall(indent, fmt.Sprintf(
-			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
-			strings.TrimRight(sp, "/")+"/"))
+			"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
+			formatRutStringLiteral(strings.TrimRight(sp, "/")+"/")))
 		return
 	}
 

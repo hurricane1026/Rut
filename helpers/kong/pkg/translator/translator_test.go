@@ -1414,6 +1414,84 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected UNSUPPORTED_FUNCTION_BUDGET, got %+v", res.Diagnostics)
 		}
 	})
+
+	t.Run("non-printing unicode uses Rut Swift \\u{hex} escape grammar", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [{"name": "response-transformer", "config": {
+						"remove": {"headers": ["X-Label"]},
+						"add": {"headers": ["X-Label:hello\u00a0world\\(x)"]}
+					}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `resp.set("X-Label", "hello\u{a0}world\\(x)")`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("key-auth precedes ip-restriction precedes acl per Kong priority", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}], "acls": [{"group": "orders"}]}],
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"]}},
+						{"name": "acl", "config": {"allow": ["orders"]}},
+						{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		kaIdx := strings.Index(res.RutSource, `guard auth_user != ""`)
+		ipIdx := strings.Index(res.RutSource, `guard !ipInCidr(`)
+		aclIdx := strings.Index(res.RutSource, `guard auth_user == "alice"`)
+		if kaIdx == -1 || ipIdx == -1 || aclIdx == -1 || !(kaIdx < ipIdx && ipIdx < aclIdx) {
+			t.Fatalf("expected guard order key-auth < ip-restriction < acl, got indices (%d, %d, %d) in:\n%s", kaIdx, ipIdx, aclIdx, res.RutSource)
+		}
+	})
+
+	t.Run("request-termination 4096-byte body allowed", func(t *testing.T) {
+		body := strings.Repeat("a", 4096)
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-termination", "config": {"status_code": 503, "body": "` + body + `"}}]}]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true}); err != nil {
+			t.Fatalf("expected 4096-byte body to succeed, got: %v", err)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -2599,6 +2677,21 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name:     "request-termination 4097-byte body rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-termination", "config": {"status_code": 503, "body": "` + strings.Repeat("a", 4097) + `"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
+		},
+		{
+			name:     "request-termination message whose JSON envelope exceeds 4096 bytes rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-termination", "config": {"status_code": 503, "message": "` + strings.Repeat("m", 4090) + `"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
+		},
+		{
+			name:     "ip-restriction oversized JSON message rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"], "message": "` + strings.Repeat("x", 4090) + `"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
 		},
 	}
 
