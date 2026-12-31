@@ -282,32 +282,36 @@ public:
             return true;
         }
 
-        i64 eligible_count = 0;
+        constexpr i64 kMaxTotalDynamicWeight = __int128_t{kMaxEndpoints} * 65535LL;
+        i64 total_weight = 0;
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
             if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
-            i64 next_eligible = 0;
-            if (!try_sum(eligible_count, i64{1}, &next_eligible)) return false;
-            eligible_count = next_eligible;
+            i64 next_total = 0;
+            if (!try_sum(total_weight, range_int{ep.weight}.value(), &next_total)) return false;
+            total_weight = next_total;
         }
 
-        range_int<1, __int128_t{kMaxEndpoints} + 1> eligible{};
-        if (!eligible.try_set(eligible_count)) return false;
+        range_int<1, kMaxTotalDynamicWeight + 1> total_w{};
+        if (!total_w.try_set(total_weight)) return false;
 
         i64& cursor = uid.at(dynamic_endpoint_cursor);
-        range_int<0, __int128_t{kMaxEndpoints} + 1> cur{};
+        range_int<0, kMaxTotalDynamicWeight + 1> cur{};
         if (!cur.try_set(cursor)) cur = range_constant<0>();
-        const auto pick = bounded_remainder(cur.to_u64(), eligible);
-        const auto next_cur = bounded_remainder((pick + range_constant<1>()).to_u64(), eligible);
+        const auto pick = bounded_remainder(cur.to_u64(), total_w);
+        const auto next_cur = bounded_remainder((pick + range_constant<1>()).to_u64(), total_w);
         cursor = next_cur.value();
 
-        i64 seen = 0;
+        i64 cumulative = 0;
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
             if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
-            if (seen == pick.value()) {
+            i64 next_cumulative = 0;
+            if (!try_sum(cumulative, range_int{ep.weight}.value(), &next_cumulative)) return false;
+            cumulative = next_cumulative;
+            if (pick.value() < cumulative) {
                 sockaddr_storage storage{};
                 i64 len = 0;
                 if (!ep.to_sockaddr(&storage, &len) || len <= 0) return false;
@@ -316,9 +320,6 @@ public:
                 c.set_dynamic_endpoint_pinned(true);
                 return true;
             }
-            i64 next_seen = 0;
-            if (!try_sum(seen, i64{1}, &next_seen)) return false;
-            seen = next_seen;
         }
         return false;
     }

@@ -335,6 +335,10 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
         if (!RUT_ENABLE_WEBSOCKET || !c.req_wants_upgrade || !cfg || uid >= cfg->upstream_count ||
             !cfg->upstreams[uid].http2)
             return false;
+        if (c.dynamic_endpoint_addr_len != 0 || c.dynamic_endpoint_pinned()) return false;
+        if constexpr (requires { loop->has_dynamic_endpoint_group(i64{0}); }) {
+            if (loop->has_dynamic_endpoint_group(uid)) return false;
+        }
         auto reject = [&](u16 status) {
             hpack::Header header{lit_str(":status"), {}};
             char digits[] = {last_decimal_digit(range_int{status}.divided_by<100>().to_u64()),

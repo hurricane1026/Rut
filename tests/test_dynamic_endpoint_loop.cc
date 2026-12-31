@@ -1037,6 +1037,171 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     const EndpointAddr one[1] = {EndpointAddr::make_ipv4(kLoopback4, 9010, 1, 0, 0)};
     REQUIRE(updater.apply_group_endpoints(0, one, 1).has_value());
     CHECK(!loop->pin_dynamic_endpoint(conn, 0, lr));
+
+    // Weighted RoundRobin honors published weights (1:3 -> 2:6 over 8, 1:99 -> 1:99 over 100).
+    updater.reclaim_retired();
+    loop->dynamic_endpoint_cursor[0] = 0;
+    const EndpointAddr weighted_1_3[2] = {
+        EndpointAddr::make_ipv4(kLoopback4, 9101, 1, 0, 0),
+        EndpointAddr::make_ipv4(kLoopback4, 9102, 3, 0, 0),
+    };
+    REQUIRE(updater.apply_group_endpoints(0, weighted_1_3, 2).has_value());
+    i64 hits_9101 = 0;
+    i64 hits_9102 = 0;
+    for (i64 i = 0; i < 8; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+        const u16 port = pinned_port();
+        if (port == 9101u)
+            ++hits_9101;
+        else if (port == 9102u)
+            ++hits_9102;
+    }
+    CHECK_EQ(hits_9101, 2);
+    CHECK_EQ(hits_9102, 6);
+
+    updater.reclaim_retired();
+    loop->dynamic_endpoint_cursor[0] = 0;
+    const EndpointAddr weighted_1_99[2] = {
+        EndpointAddr::make_ipv4(kLoopback4, 9201, 1, 0, 0),
+        EndpointAddr::make_ipv4(kLoopback4, 9202, 99, 0, 0),
+    };
+    REQUIRE(updater.apply_group_endpoints(0, weighted_1_99, 2).has_value());
+    i64 hits_9201 = 0;
+    i64 hits_9202 = 0;
+    for (i64 i = 0; i < 100; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+        const u16 port = pinned_port();
+        if (port == 9201u)
+            ++hits_9201;
+        else if (port == 9202u)
+            ++hits_9202;
+    }
+    CHECK_EQ(hits_9201, 1);
+    CHECK_EQ(hits_9202, 99);
+}
+
+TEST(dynamic_endpoint_loop, passive_health_ignores_dynamic_endpoints) {
+    reset_backend_health();
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("api", INADDR_LOOPBACK, 8080);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    auto& policy = cfg->upstreams[0].passive_health;
+    policy.enabled = true;
+    policy.tcp_failures = 1;
+    policy.timeouts = 1;
+    policy.http_failures = 1;
+    policy.successes = 1;
+    policy.healthy_statuses[0] = 1ull;           // 200
+    policy.unhealthy_statuses[4] = 1ull << 44u;  // 500
+    REQUIRE(policy.valid());
+
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+    PinnedConfigSlot slot = PinnedConfigSlot::borrowed(cfg.get());
+    loop->config_ptr = &slot;
+
+    Connection conn{};
+    conn.reset();
+    conn.request_config = slot;
+    conn.upstream_idx = 0;
+    conn.upstream_backend_idx = 0;
+    conn.upstream_fd = 1;
+    conn.upstream_episode = 1;
+    conn.proxy_resp_started = false;
+
+    // Dynamic destination (addr_len != 0) must not taint static backend 0.
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
+    record_passive_connect_result(loop.get(), cfg.get(), conn, -ECONNREFUSED);
+    record_passive_response_status(loop.get(), cfg.get(), conn, 500);
+    record_passive_timeout(loop.get(), conn);
+    CHECK(!backend_ejected(0, 0, monotonic_us()));
+
+    // Dynamic destination (pinned flag only) must also not taint static backend 0.
+    conn.clear_dynamic_endpoint();
+    conn.set_dynamic_endpoint_pinned(true);
+    conn.upstream_episode = 2;
+    record_passive_connect_result(loop.get(), cfg.get(), conn, -ECONNREFUSED);
+    record_passive_response_status(loop.get(), cfg.get(), conn, 500);
+    record_passive_timeout(loop.get(), conn);
+    CHECK(!backend_ejected(0, 0, monotonic_us()));
+
+    // Control: clearing dynamic state restores passive health accounting for static backend 0.
+    conn.clear_dynamic_endpoint();
+    conn.upstream_episode = 3;
+    record_passive_connect_result(loop.get(), cfg.get(), conn, -ECONNREFUSED);
+    CHECK(backend_ejected(0, 0, monotonic_us()));
+    reset_backend_health();
+}
+
+TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
+    MiniOriginServer static_origin;
+    REQUIRE(static_origin.start_v4("static-H2WS-WRONG"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("ws_h2", INADDR_LOOPBACK, static_origin.port);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/ws", /*method=*/0, /*upstream_id=*/0));
+
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, 9301, 1, 0, 0)};
+    REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+
+    // Direct guard check: h1ws_h2_start refuses dynamic group and dynamic connection state.
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+    PinnedConfigSlot slot = PinnedConfigSlot::borrowed(cfg.get());
+    loop->config_ptr = &slot;
+    loop->endpoint_table_store = &updater.store();
+    Connection conn{};
+    conn.reset();
+    conn.request_config = slot;
+    conn.req_wants_upgrade = true;
+    CHECK(!h1ws_h2_start(loop.get(), conn, &cfg->routes[0], 0));
+    loop->endpoint_table_store = nullptr;
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
+    CHECK(!h1ws_h2_start(loop.get(), conn, &cfg->routes[0], 0));
+    conn.clear_dynamic_endpoint();
+    conn.set_dynamic_endpoint_pinned(true);
+    CHECK(!h1ws_h2_start(loop.get(), conn, &cfg->routes[0], 0));
+
+    // End-to-end H1 WebSocket upgrade to H2 upstream with dynamic group returns 503 and never
+    // touches the static origin.
+    DynamicLoopFixture<RealLoop> server;
+    if (server.start(cfg.get(), &updater.store())) {
+        const i32 fd = connect_to(server.port);
+        REQUIRE(fd >= 0);
+        timeval tv{};
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        static constexpr char kWsReq[] =
+            "GET /ws HTTP/1.1\r\n"
+            "Host: dynamic.test\r\n"
+            "Connection: Upgrade\r\n"
+            "Upgrade: websocket\r\n"
+            "Sec-WebSocket-Version: 13\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        REQUIRE(send_all(fd, kWsReq, sizeof(kWsReq) - 1));
+        char resp[512]{};
+        i64 total = 0;
+        while (total + 1 < static_cast<i64>(sizeof(resp))) {
+            const ssize_t n =
+                recv(fd, resp + total, sizeof(resp) - 1 - static_cast<size_t>(total), 0);
+            if (n <= 0) break;
+            total += n;
+        }
+        resp[total] = '\0';
+        CHECK(strstr(resp, "503") != nullptr);
+        CHECK_EQ(static_origin.hits.load(std::memory_order_relaxed), 0);
+        close(fd);
+        server.stop();
+    }
+    static_origin.stop();
 }
 
 TEST(dynamic_endpoint_loop, request_policy_materializes_dynamic_host_and_rejects_v6) {

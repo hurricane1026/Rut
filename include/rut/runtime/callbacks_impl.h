@@ -233,6 +233,7 @@ inline void record_passive_connect_result(Loop* loop,
                                           const RouteConfig* config,
                                           Connection& conn,
                                           i32 result) {
+    if (conn.dynamic_endpoint_addr_len != 0 || conn.dynamic_endpoint_pinned()) return;
     if constexpr (requires { loop->live_dns_target(config, conn.upstream_idx); })
         if (loop->live_dns_target(config, conn.upstream_idx)) return;
     if (!admit_passive_health_result(loop, config, conn.upstream_idx)) return;
@@ -256,6 +257,7 @@ inline void record_passive_response_status(Loop* loop,
                                            const RouteConfig* config,
                                            Connection& conn,
                                            u16 status) {
+    if (conn.dynamic_endpoint_addr_len != 0 || conn.dynamic_endpoint_pinned()) return;
     if (status < 200 || status > 599 || conn.passive_response_episode == conn.upstream_episode ||
         !admit_passive_health_result(loop, config, conn.upstream_idx))
         return;
@@ -274,6 +276,7 @@ inline void record_passive_response_status(Loop* loop,
 
 template <typename Loop>
 inline void record_passive_timeout(Loop* loop, Connection& conn) {
+    if (conn.dynamic_endpoint_addr_len != 0 || conn.dynamic_endpoint_pinned()) return;
     const Http2Conn* h2 = resolve_h2(loop, conn);
     const RouteConfig* health_config =
         h2 ? h2->async_cfg.config_ptr() : conn.request_config.config_ptr();
@@ -4803,6 +4806,7 @@ void dispatch_matched_h1_request(Loop* loop,
         auto& target = config->upstreams[route->upstream_id];
         if (target.http2 && h1ws_h2_start(loop, conn, route, route->upstream_id)) return;
         if (target.http2 || (target.tls.enabled && conn.req_wants_upgrade)) {
+            conn.clear_dynamic_endpoint();
             conn.pending_handler_fn = nullptr;
             conn.resp_status = 503;
             format_static_response(conn,
@@ -7194,9 +7198,11 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             auto& target = config->upstreams[outcome.upstream_id];
-            if (target.http2 && h1ws_h2_start(loop, conn, selected_route, outcome.upstream_id))
+            if (target.http2 && !dynamic_endpoint_target &&
+                h1ws_h2_start(loop, conn, selected_route, outcome.upstream_id))
                 return;
             if (target.http2 || (target.tls.enabled && conn.req_wants_upgrade)) {
+                conn.clear_dynamic_endpoint();
                 conn.pending_handler_fn = nullptr;
                 conn.resp_status = 503;
                 format_static_response(conn,
