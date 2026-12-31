@@ -3394,6 +3394,7 @@ TEST(envoy_convert, e2_multi_endpoint_ipv4_and_ipv6_dual_stack) {
         const std::string emitted = to_string(lowered->value().view());
         CHECK(emitted.find("backends: [\"127.0.0.1:9001\": 3, \"127.0.0.1:9002\": 1]") !=
               std::string::npos);
+        CHECK(emitted.find("connect_attempts: 1") != std::string::npos);
         CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
     }
     // IPv6 dual-stack cluster parses cleanly, fails closed in static .rut
@@ -3447,6 +3448,7 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     CHECK(emitted.find("upstream envoy_weighted_0") != std::string::npos);
     CHECK(emitted.find("backends: [\"127.0.0.1:9201\": 4, \"127.0.0.1:9202\": 1]") !=
           std::string::npos);
+    CHECK(emitted.find("connect_attempts: 1") != std::string::npos);
     CHECK(emitted.find("return response(200, body: \"healthy\")") != std::string::npos);
     CHECK(emitted.find("return redirect({") == std::string::npos);
     CHECK(emitted.find("return response(302, headers: { \"Location\": "
@@ -3469,6 +3471,7 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
       "stat_prefix": "ingress",
       "codec_type": "HTTP1",
       "generate_request_id": false,
+      "strip_trailing_host_dot": true,
       "route_config": {
         "name": "multi",
         "ignore_port_in_host_matching": true,
@@ -3630,6 +3633,7 @@ TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validatio
       "stat_prefix": "ingress",
       "codec_type": "HTTP1",
       "generate_request_id": false,
+      "strip_trailing_host_dot": true,
       "route_config": {
         "name": "multi",
         "ignore_port_in_host_matching": true,
@@ -3730,6 +3734,7 @@ TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validatio
             R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
             R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
             R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("strip_trailing_host_dot":true,)"
             R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":)" +
             vhosts +
             R"(},"http_filters":[{"name":"envoy.filters.http.router","typed_config":{)"
@@ -3909,6 +3914,7 @@ TEST(envoy_convert, e2_codex_round2_edge_cases) {
             R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
             R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
             R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("strip_trailing_host_dot":true,)"
             R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":[)"
             R"({"name":"v0","domains":["*.com"],"routes":[{"match":{"prefix":"/"},"direct_response":{"status":200}}]},)"
             R"({"name":"v1","domains":["api.example.*"],"routes":[{"match":{"prefix":"/"},"direct_response":{"status":201}}]}]},)"
@@ -3976,6 +3982,7 @@ TEST(envoy_convert, e2_codex_round3_forged_metadata_and_host_validation) {
         envoy::Bootstrap forged = parsed.value();
         static constexpr Str kBadDomain = lit_str("-api.example.com");
         forged.listener.filter_chain.hcm.route_config.ignore_port_in_host_matching = true;
+        forged.listener.filter_chain.hcm.strip_trailing_host_dot = true;
         forged.listener.filter_chain.hcm.route_config.virtual_host.domains = &kBadDomain;
         forged.listener.filter_chain.hcm.route_config.virtual_host.domains_len = 1;
         auto* lowered = lower_heap(forged);
@@ -4055,6 +4062,7 @@ TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
             R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
             R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
             R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("strip_trailing_host_dot":true,)"
             R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":[)"
             R"({"name":"v0","domains":["d0.example.com","d1.example.com","d2.example.com","d3.example.com","d4.example.com","d5.example.com","d6.example.com","d7.example.com"],"routes":)" +
             json_array(routes) +
@@ -4070,6 +4078,79 @@ TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
         auto report = envoy::analyze_compatibility_report(str(text), doc);
         REQUIRE(report);
         CHECK_FALSE(report.value().convertible);
+    }
+}
+
+TEST(envoy_convert, e2_codex_round6_edge_cases) {
+    // 1. Overlapping named host (api.example.com without root "/") + suffix
+    // wildcard (*.example.com with root "/") emits a host-scoped root 404
+    // barrier on api.example.com so misses do not fall through to *.example.com.
+    {
+        const std::string text =
+            R"({"static_resources":{"listeners":[{"name":"ingress",)"
+            R"("address":{"socket_address":{"address":"0.0.0.0","port_value":8080}},)"
+            R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
+            R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
+            R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("strip_trailing_host_dot":true,)"
+            R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":[)"
+            R"({"name":"api","domains":["api.example.com"],"routes":[)"
+            R"({"match":{"path":"/api"},"direct_response":{"status":200}},)"
+            R"({"match":{"prefix":"/api/"},"direct_response":{"status":200}}]},)"
+            R"({"name":"wild","domains":["*.example.com"],"routes":[)"
+            R"({"match":{"prefix":"/"},"direct_response":{"status":201}}]}]},)"
+            R"("http_filters":[{"name":"envoy.filters.http.router","typed_config":{)"
+            R"("@type":"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",)"
+            R"("suppress_envoy_headers":true}}]}}]}]}]}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE(*lowered);
+        const std::string emitted = to_string(lowered->value().view());
+        CHECK(emitted.find("@host(\"api.example.com\")\nroute \"/\" {\n    return response(404, "
+                           "body: \"\")\n}") != std::string::npos);
+        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+    }
+    // 2. Non-wildcard domain with ignore_port_in_host_matching: true but
+    // strip_trailing_host_dot omitted fails closed with BLOCKED_BY_RUT.
+    {
+        const std::string text =
+            R"({"static_resources":{"listeners":[{"name":"ingress",)"
+            R"("address":{"socket_address":{"address":"0.0.0.0","port_value":8080}},)"
+            R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
+            R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
+            R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":[)"
+            R"({"name":"api","domains":["api.example.com"],"routes":[)"
+            R"({"match":{"prefix":"/"},"direct_response":{"status":200}}]}]},)"
+            R"("http_filters":[{"name":"envoy.filters.http.router","typed_config":{)"
+            R"("@type":"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",)"
+            R"("suppress_envoy_headers":true}}]}}]}]}]}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("strip_trailing_host_dot") !=
+              std::string::npos);
+    }
+    // 3. path_redirect without leading '/' ("guide") normalizes to "/guide"
+    // in the emitted Location header and compiles through RIR.
+    {
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "guide", "strip_query": true, "response_code": "FOUND"}}])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE(*lowered);
+        const std::string emitted = to_string(lowered->value().view());
+        CHECK(emitted.find("return response(302, headers: { \"Location\": "
+                           "\"http://docs.example.com/guide\" }, body: \"\")") !=
+              std::string::npos);
+        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
     }
 }
 

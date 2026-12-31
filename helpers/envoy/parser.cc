@@ -106,6 +106,8 @@ constexpr Field kStripQuery = RUT_FIELD2("strip_query", "stripQuery");
 constexpr Field kLoadBalancingWeight = RUT_FIELD2("load_balancing_weight", "loadBalancingWeight");
 constexpr Field kIgnorePortInHostMatching =
     RUT_FIELD2("ignore_port_in_host_matching", "ignorePortInHostMatching");
+constexpr Field kStripTrailingHostDot =
+    RUT_FIELD2("strip_trailing_host_dot", "stripTrailingHostDot");
 
 #undef RUT_FIELD
 #undef RUT_FIELD2
@@ -739,9 +741,14 @@ private:
     FrontendResult<bool> parse_hcm(u32 node, HttpConnectionManager* out) {
         auto ok = expect_object(node, lit_str("typed_config must be an object"));
         if (!ok) return ok;
-        const Field allowed[] = {
-            kTypeUrl, kStatPrefix, kCodecType, kGenerateRequestId, kRouteConfig, kHttpFilters};
-        if (auto r = reject_unknown(node, allowed, 6u); !r) return r;
+        const Field allowed[] = {kTypeUrl,
+                                 kStatPrefix,
+                                 kCodecType,
+                                 kGenerateRequestId,
+                                 kStripTrailingHostDot,
+                                 kRouteConfig,
+                                 kHttpFilters};
+        if (auto r = reject_unknown(node, allowed, 7u); !r) return r;
         out->span = doc_.at(node).span;
         if (auto r =
                 expect_type_url(node,
@@ -795,6 +802,16 @@ private:
                                lit_str("generate_request_id: true is unsupported; Rut does not "
                                        "generate x-request-id"));
         out->generate_request_id_span = gen_node.span;
+
+        auto strip_dot = optional(node, kStripTrailingHostDot);
+        if (!strip_dot) return core::make_unexpected(strip_dot.error());
+        if (strip_dot.value() != kJsonNoNode) {
+            const JsonNode& snode = doc_.at(strip_dot.value());
+            if (snode.kind != JsonKind::Bool)
+                return invalid(snode.span, lit_str("strip_trailing_host_dot must be a boolean"));
+            out->strip_trailing_host_dot = snode.bool_value;
+            out->strip_trailing_host_dot_span = snode.span;
+        }
 
         auto route_config =
             required(node, kRouteConfig, lit_str("inline route_config is required"));

@@ -314,6 +314,8 @@ struct HttpConnectionManager {
     // Must be present and false: with the Envoy default (true) the upstream
     // request carries a random x-request-id that Rut does not generate.
     Span generate_request_id_span{};
+    bool strip_trailing_host_dot = false;
+    Span strip_trailing_host_dot_span{};
     RouteConfiguration route_config{};
     RouterFilter router{};
     Span type_url_span{};

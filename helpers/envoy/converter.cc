@@ -414,11 +414,13 @@ bool put_redirect_call(Writer& w, const Redirect& redir, Str /*vhost_domain*/) {
     // response(code, headers: { "Location": "..." }, body: ""). Rut's
     // redirect({...}) builtin requires GET + Connection: close and appends the
     // listener port, so it is never emitted here.
+    const bool needs_leading_slash =
+        redir.path_redirect.len > 0u && redir.path_redirect.ptr[0] != '/';
     return w.put_cstr("    return response(") && w.put_u16(code) &&
            w.put_cstr(", headers: { \"Location\": \"") &&
            w.put_cstr(redir.https_redirect ? "https://" : "http://") &&
-           w.put_escaped(redir.host_redirect) && w.put_escaped(redir.path_redirect) &&
-           w.put_cstr("\" }, body: \"\")\n");
+           w.put_escaped(redir.host_redirect) && (!needs_leading_slash || w.put_cstr("/")) &&
+           w.put_escaped(redir.path_redirect) && w.put_cstr("\" }, body: \"\")\n");
 }
 
 bool put_route_action(Writer& w,
@@ -1921,6 +1923,12 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                         lit_str("BLOCKED_BY_RUT: Rut @host ignores authority ports; set "
                                 "route_config.ignore_port_in_host_matching: true to opt into "
                                 "port-insensitive host matching"));
+                if (!hcm.strip_trailing_host_dot)
+                    return unsupported(
+                        vhosts[vi.index()].domains_span,
+                        lit_str("BLOCKED_BY_RUT: Rut @host strips trailing dots from Host "
+                                "headers; set http_connection_manager.strip_trailing_host_dot: "
+                                "true to opt into trailing-dot-insensitive host matching"));
                 if (dom.len >= 2u && dom.ptr[0] == '*' && dom.ptr[1] == '.')
                     has_suffix_wildcard = true;
                 if (dom.len >= 2u &&
@@ -2207,7 +2215,7 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                     if (!writer.put_cstr(": ") || !writer.put_u16(w)) return fail_overflow();
                 }
             }
-            if (!writer.put_cstr("]\n}\n")) return fail_overflow();
+            if (!writer.put_cstr("]\n    connect_attempts: 1\n}\n")) return fail_overflow();
         }
     }
 
@@ -2224,21 +2232,13 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                 !writer.put_cstr("\": ") || !writer.put_u16(we.endpoints[ei.index()].weight))
                 return fail_overflow();
         }
-        if (!writer.put_cstr("]\n}\n")) return fail_overflow();
+        if (!writer.put_cstr("]\n    connect_attempts: 1\n}\n")) return fail_overflow();
     }
 
     const bool has_any_upstream = model.clusters.len > 0u || weighted_table.entries.len > 0u;
     if (has_any_upstream && !put_unmatched(writer)) return fail_overflow();
 
-    bool has_wildcard_vhost = false;
-    for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
-        const Str* doms = nullptr;
-        i64 dlen = 0;
-        vhost_domains(vhosts[vi.index()], &doms, &dlen);
-        for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen; ++di) {
-            if (doms[di.index()].eq(lit_str("*"))) has_wildcard_vhost = true;
-        }
-    }
+    const bool has_multiple_vhosts = vhosts.len > 1u;
 
     constexpr i64 kMaxRutRoutes = 128;  // HirModule::kMaxRoutes
     i64 emitted_route_count = 0;
@@ -2289,8 +2289,9 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                     return fail_overflow();
             }
             // Prevent path misses on a non-wildcard virtual host from falling
-            // through to a wildcard "*" virtual host in RouteConfig::match_canonical.
-            if (!is_wildcard && has_wildcard_vhost && !emitted_root) {
+            // through to another overlapping virtual host (e.g. `*.example.com`
+            // or `*`) in RouteConfig::match_canonical.
+            if (!is_wildcard && has_multiple_vhosts && !emitted_root) {
                 if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
                     return core::make_unexpected(rc_ok.error());
                 if (!writer.put_cstr("@host(\"") || !writer.put_escaped(domain) ||
