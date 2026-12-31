@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,6 +34,7 @@ type LiveControllerConfig struct {
 	Reconciler       *Reconciler
 	Namespace        string // Empty watches all namespaces.
 	GatewayClassName string // Defaults to DefaultGatewayClassName ("rut").
+	IngressClassName string // Defaults to GatewayClassName when empty.
 	ControllerName   string // Optional override; otherwise derived from GatewayClass or DefaultControllerName.
 	PatchStatus      bool
 	Debounce         time.Duration
@@ -67,8 +69,10 @@ type storedGateway struct {
 }
 
 type storedHTTPRoute struct {
-	obj        model.HTTPRoute
-	generation int64
+	obj             model.HTTPRoute
+	generation      int64
+	resourceVersion string
+	existingParents []json.RawMessage
 }
 
 // LiveController watches Kubernetes networking resources concurrently, waits
@@ -117,6 +121,9 @@ func NewLiveController(cfg LiveControllerConfig) (*LiveController, error) {
 	}
 	if cfg.GatewayClassName == "" {
 		cfg.GatewayClassName = DefaultGatewayClassName
+	}
+	if cfg.IngressClassName == "" {
+		cfg.IngressClassName = cfg.GatewayClassName
 	}
 	if cfg.Debounce < 0 {
 		cfg.Debounce = 0
@@ -561,8 +568,10 @@ func (c *LiveController) httpRouteHandler() k8sclient.ReflectorHandler {
 				}
 				hdr, _ := k8sclient.ExtractObjectHeader(raw)
 				next[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedHTTPRoute{
-					obj:        obj,
-					generation: hdr.Generation,
+					obj:             obj,
+					generation:      hdr.Generation,
+					resourceVersion: hdr.ResourceVersion,
+					existingParents: extractHTTPRouteStatusParents(raw),
 				}
 			}
 			c.storeMu.Lock()
@@ -600,8 +609,10 @@ func (c *LiveController) httpRouteHandler() k8sclient.ReflectorHandler {
 				hdr, _ := k8sclient.ExtractObjectHeader(ev.Object)
 				c.storeMu.Lock()
 				c.httpRoutes[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedHTTPRoute{
-					obj:        obj,
-					generation: hdr.Generation,
+					obj:             obj,
+					generation:      hdr.Generation,
+					resourceVersion: hdr.ResourceVersion,
+					existingParents: extractHTTPRouteStatusParents(ev.Object),
 				}
 				synced := c.isSyncedLocked()
 				c.storeMu.Unlock()
@@ -896,6 +907,8 @@ type snapshotView struct {
 	gatewayTLSResolved  map[string]bool
 	listenerTLSResolved map[string]map[string]bool
 	routeGenerations    map[string]int64
+	routeResourceVers   map[string]string
+	routeExistingParent map[string][]json.RawMessage
 	routeParentRefs     map[string][]model.ParentReference
 	resolvedTLS         map[string]k8sclient.TLSSecret
 	tlsHash             [sha256.Size]byte
@@ -911,6 +924,8 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 		gatewayTLSResolved:  make(map[string]bool),
 		listenerTLSResolved: make(map[string]map[string]bool),
 		routeGenerations:    make(map[string]int64),
+		routeResourceVers:   make(map[string]string),
+		routeExistingParent: make(map[string][]json.RawMessage),
 		routeParentRefs:     make(map[string][]model.ParentReference),
 		resolvedTLS:         make(map[string]k8sclient.TLSSecret),
 	}
@@ -1016,13 +1031,24 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 		}
 		view.snapshot.HTTPRoutes = append(view.snapshot.HTTPRoutes, shr.obj)
 		view.routeGenerations[k] = shr.generation
+		view.routeResourceVers[k] = shr.resourceVersion
+		if len(shr.existingParents) > 0 {
+			parentsCopy := make([]json.RawMessage, len(shr.existingParents))
+			for i, p := range shr.existingParents {
+				parentsCopy[i] = append(json.RawMessage(nil), p...)
+			}
+			view.routeExistingParent[k] = parentsCopy
+		}
 		view.routeParentRefs[k] = matchedRefs
 	}
 
-	// 5. Ingresses (and resolve their TLS Secret references).
+	// 5. Ingresses (filtered by IngressClassName, resolving only owned TLS Secret references).
 	ingKeys := sortedKeys(c.ingresses)
 	for _, k := range ingKeys {
 		ing := c.ingresses[k]
+		if c.cfg.IngressClassName != "" && ing.Spec.IngressClassName != c.cfg.IngressClassName {
+			continue
+		}
 		view.snapshot.Ingresses = append(view.snapshot.Ingresses, ing)
 		ingNS := defaultNS(ing.Metadata.Namespace)
 		for _, tlsCfg := range ing.Spec.TLS {
@@ -1110,20 +1136,24 @@ func (c *LiveController) reconcileNow(ctx context.Context) error {
 			res.Generation, res.RouteCount, res.BackendCount, res.EndpointCount, res.UdsPushed)
 	}
 
+	var patchErr error
 	if c.cfg.PatchStatus && ctx.Err() == nil {
-		c.patchStatuses(ctx, view, res, recErr)
+		patchErr = c.patchStatuses(ctx, view, res, recErr)
 	}
 
-	if recErr != nil {
-		return recErr
-	}
-	return tlsErr
+	return errors.Join(recErr, tlsErr, patchErr)
 }
 
-func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, res Result, recErr error) {
+func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, res Result, recErr error) error {
 	now := c.cfg.Now().UTC()
+	hasDataPlane := c.reconciler.HasDataPlaneTarget()
+	var patchErrs []error
 
-	// Patch Gateway statuses.
+	// Index managed Gateways and their translated statuses for per-parentRef evaluation.
+	gwByKey := make(map[string]model.Gateway, len(view.snapshot.Gateways))
+	for _, gw := range view.snapshot.Gateways {
+		gwByKey[namespacedKey(gw.Metadata.Namespace, gw.Metadata.Name)] = gw
+	}
 	gwStatusByKey := make(map[string]translator.GatewayStatus, len(res.GatewayStatuses))
 	for _, st := range res.GatewayStatuses {
 		gwStatusByKey[namespacedKey(st.Namespace, st.Name)] = st
@@ -1147,7 +1177,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			}
 		}
 
-		programmed := accepted && recErr == nil
+		programmed := accepted && recErr == nil && hasDataPlane
 		programmedReason := "Programmed"
 		programmedMsg := "Gateway programmed on Rut data plane"
 		if !accepted {
@@ -1156,6 +1186,9 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 		} else if recErr != nil {
 			programmedReason = "ProgrammedFailed"
 			programmedMsg = recErr.Error()
+		} else if !hasDataPlane {
+			programmedReason = "Pending"
+			programmedMsg = "No data-plane target (UDS socket or output path) configured"
 		}
 
 		refsResolved := view.gatewayTLSResolved[gwKey]
@@ -1197,13 +1230,15 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 						lRefsOK = v
 					}
 				}
-				lProg := ls.Accepted && recErr == nil
+				lProg := ls.Accepted && recErr == nil && hasDataPlane
 				lProgReason := "Programmed"
 				if !lProg {
 					if !ls.Accepted {
 						lProgReason = ls.Reason
-					} else {
+					} else if recErr != nil {
 						lProgReason = "ProgrammedFailed"
+					} else {
+						lProgReason = "Pending"
 					}
 				}
 				lRefsReason := translator.ReasonResolvedRefs
@@ -1253,6 +1288,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			c.statusPatchErrorsTotal++
 			c.statusMu.Unlock()
 			c.logf("patch Gateway %s status failed: %v", gwKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("patch Gateway %s status: %w", gwKey, err))
 			continue
 		}
 		c.recordStatusPatched(cacheKey, fingerprint)
@@ -1273,17 +1309,8 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 		}
 
 		st, hasTranslated := hrStatusByKey[hrKey]
-		accepted := hasTranslated && st.Accepted
 		resolvedRefs := hasTranslated && st.ResolvedRefs
 
-		acceptedReason := st.Reason
-		if acceptedReason == "" {
-			if accepted {
-				acceptedReason = translator.ReasonAccepted
-			} else {
-				acceptedReason = "Invalid"
-			}
-		}
 		resolvedRefsReason := translator.ReasonResolvedRefs
 		resolvedRefsMsg := "All backend references resolved"
 		for _, cond := range st.Conditions {
@@ -1301,30 +1328,43 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			resolvedRefsMsg = "HTTPRoute translation failed"
 		}
 
-		programmed := accepted && resolvedRefs && recErr == nil
-		programmedReason := "Programmed"
-		programmedMsg := "HTTPRoute programmed on Rut data plane"
-		if !accepted {
-			programmedReason = acceptedReason
-			programmedMsg = "HTTPRoute not accepted"
-		} else if !resolvedRefs {
-			programmedReason = resolvedRefsReason
-			programmedMsg = resolvedRefsMsg
-		} else if recErr != nil {
-			programmedReason = "ProgrammedFailed"
-			programmedMsg = recErr.Error()
-		}
-
 		parentPatches := make([]k8sclient.HTTPRouteParentStatusPatch, 0, len(parentRefs))
 		for _, pref := range parentRefs {
+			parentAccepted, parentReason, parentMsg := evaluateParentRefAcceptance(
+				hr,
+				hrNS,
+				pref,
+				gwByKey,
+				gwStatusByKey,
+				hasTranslated,
+			)
+
+			programmed := parentAccepted && resolvedRefs && recErr == nil && hasDataPlane
+			programmedReason := "Programmed"
+			programmedMsg := "HTTPRoute programmed on Rut data plane"
+			if !parentAccepted {
+				programmedReason = parentReason
+				programmedMsg = parentMsg
+			} else if !resolvedRefs {
+				programmedReason = resolvedRefsReason
+				programmedMsg = resolvedRefsMsg
+			} else if recErr != nil {
+				programmedReason = "ProgrammedFailed"
+				programmedMsg = recErr.Error()
+			} else if !hasDataPlane {
+				programmedReason = "Pending"
+				programmedMsg = "No data-plane target (UDS socket or output path) configured"
+			}
+
 			parentPatches = append(parentPatches, k8sclient.HTTPRouteParentStatusPatch{
 				ParentRef:      pref,
 				ControllerName: view.controllerName,
 				Conditions: []k8sclient.StatusCondition{
 					{
-						Type:   k8sclient.ConditionTypeAccepted,
-						Status: boolCondStatus(accepted),
-						Reason: acceptedReason,
+						Type:    k8sclient.ConditionTypeAccepted,
+						Status:  boolCondStatus(parentAccepted),
+						Reason:  parentReason,
+						Message: parentMsg,
 					},
 					{
 						Type:    k8sclient.ConditionTypeProgrammed,
@@ -1342,10 +1382,22 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			})
 		}
 
-		patch := k8sclient.BuildHTTPRouteStatusPatch(obsGen, now, parentPatches)
-		fingerprint := httpRouteStatusFingerprint(patch)
+		ourPatch := k8sclient.BuildHTTPRouteStatusPatch(obsGen, now, parentPatches)
+		fingerprint := httpRouteStatusFingerprint(ourPatch)
 		cacheKey := "HTTPRoute/" + hrKey
 		if c.isStatusAlreadyPatched(cacheKey, fingerprint) {
+			continue
+		}
+
+		mergedPatch, err := buildMergedHTTPRouteStatusPatch(
+			view.routeResourceVers[hrKey],
+			view.controllerName,
+			view.routeExistingParent[hrKey],
+			ourPatch.Status.Parents,
+		)
+		if err != nil {
+			c.logf("build HTTPRoute %s status patch failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("build HTTPRoute %s status patch: %w", hrKey, err))
 			continue
 		}
 
@@ -1353,15 +1405,18 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 		c.statusPatchesTotal++
 		c.statusMu.Unlock()
 
-		if _, err := c.client.PatchStatus(ctx, k8sclient.ResourceHTTPRoute, hrNS, hr.Metadata.Name, patch); err != nil {
+		if _, err := c.client.PatchStatus(ctx, k8sclient.ResourceHTTPRoute, hrNS, hr.Metadata.Name, mergedPatch); err != nil {
 			c.statusMu.Lock()
 			c.statusPatchErrorsTotal++
 			c.statusMu.Unlock()
 			c.logf("patch HTTPRoute %s status failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("patch HTTPRoute %s status: %w", hrKey, err))
 			continue
 		}
 		c.recordStatusPatched(cacheKey, fingerprint)
 	}
+
+	return errors.Join(patchErrs...)
 }
 
 func (c *LiveController) isStatusAlreadyPatched(cacheKey string, fp [sha256.Size]byte) bool {
@@ -1521,4 +1576,233 @@ func httpRouteStatusFingerprint(p k8sclient.HTTPRouteStatusPatch) [sha256.Size]b
 	}
 	raw, _ := json.Marshal(norm)
 	return sha256.Sum256(raw)
+}
+
+type rawHTTPRouteStatusExtract struct {
+	Status struct {
+		Parents []json.RawMessage `json:"parents"`
+	} `json:"status"`
+}
+
+type rawParentControllerName struct {
+	ControllerName string `json:"controllerName"`
+}
+
+func extractHTTPRouteStatusParents(raw json.RawMessage) []json.RawMessage {
+	var ext rawHTTPRouteStatusExtract
+	if err := json.Unmarshal(raw, &ext); err != nil || len(ext.Status.Parents) == 0 {
+		return nil
+	}
+	out := make([]json.RawMessage, len(ext.Status.Parents))
+	for i, p := range ext.Status.Parents {
+		out[i] = append(json.RawMessage(nil), p...)
+	}
+	return out
+}
+
+type patchObjectMeta struct {
+	ResourceVersion string `json:"resourceVersion,omitempty"`
+}
+
+type mergedHTTPRouteStatusBody struct {
+	Parents []json.RawMessage `json:"parents"`
+}
+
+type mergedHTTPRouteStatusPatch struct {
+	Metadata *patchObjectMeta          `json:"metadata,omitempty"`
+	Status   mergedHTTPRouteStatusBody `json:"status"`
+}
+
+// buildMergedHTTPRouteStatusPatch preserves status.parents entries owned by
+// other controllers verbatim while replacing entries owned by controllerName,
+// and attaches metadata.resourceVersion for optimistic concurrency control.
+func buildMergedHTTPRouteStatusPatch(
+	resourceVersion string,
+	controllerName string,
+	existingParents []json.RawMessage,
+	ourParents []k8sclient.HTTPRouteParentStatusPatch,
+) (json.RawMessage, error) {
+	merged := make([]json.RawMessage, 0, len(existingParents)+len(ourParents))
+	for _, rawParent := range existingParents {
+		var pc rawParentControllerName
+		if err := json.Unmarshal(rawParent, &pc); err == nil && pc.ControllerName == controllerName {
+			continue
+		}
+		merged = append(merged, rawParent)
+	}
+	for _, op := range ourParents {
+		b, err := json.Marshal(op)
+		if err != nil {
+			return nil, err
+		}
+		merged = append(merged, json.RawMessage(b))
+	}
+
+	payload := mergedHTTPRouteStatusPatch{
+		Status: mergedHTTPRouteStatusBody{
+			Parents: merged,
+		},
+	}
+	if resourceVersion != "" {
+		payload.Metadata = &patchObjectMeta{ResourceVersion: resourceVersion}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(raw), nil
+}
+
+func evaluateParentRefAcceptance(
+	hr model.HTTPRoute,
+	routeNS string,
+	pref model.ParentReference,
+	gwByKey map[string]model.Gateway,
+	gwStatusByKey map[string]translator.GatewayStatus,
+	hasTranslated bool,
+) (accepted bool, reason string, msg string) {
+	if !hasTranslated {
+		return false, "Invalid", "HTTPRoute translation failed"
+	}
+	parentNS := routeNS
+	if pref.Namespace != "" {
+		parentNS = pref.Namespace
+	}
+	gwKey := namespacedKey(parentNS, pref.Name)
+	gw, ok := gwByKey[gwKey]
+	if !ok {
+		return false, translator.ReasonNoMatchingParent, "referenced Gateway not found"
+	}
+	gwStatus, ok := gwStatusByKey[gwKey]
+	if !ok {
+		return false, translator.ReasonNoMatchingParent, "referenced Gateway status unavailable"
+	}
+
+	routeHosts := canonicalHostnames(hr.Spec.Hostnames)
+	matchedListener := false
+	allowedByListener := false
+	matchedHostname := false
+
+	for li, l := range gw.Spec.Listeners {
+		if li >= len(gwStatus.Listeners) || !gwStatus.Listeners[li].Accepted {
+			continue
+		}
+		if pref.SectionName != "" && l.Name != pref.SectionName {
+			continue
+		}
+		if pref.Port != 0 && l.Port != pref.Port {
+			continue
+		}
+		matchedListener = true
+		if !listenerAllowsNamespace(l, parentNS, routeNS) {
+			continue
+		}
+		allowedByListener = true
+		if _, hostOK := intersectHostnames(l.Hostname, routeHosts); !hostOK {
+			continue
+		}
+		matchedHostname = true
+	}
+
+	if !matchedListener {
+		return false, translator.ReasonNoMatchingParent, "no matching accepted listener on parent Gateway"
+	}
+	if !allowedByListener {
+		return false, translator.ReasonNotAllowedByListeners, "route namespace not allowed by parent Gateway listener"
+	}
+	if !matchedHostname {
+		return false, translator.ReasonNoMatchingListenerHostname, "no matching hostname on parent Gateway listener"
+	}
+	return true, translator.ReasonAccepted, "HTTPRoute accepted by parent Gateway"
+}
+
+func listenerAllowsNamespace(l model.Listener, gwNS, routeNS string) bool {
+	from := "Same"
+	if l.AllowedRoutes != nil && l.AllowedRoutes.Namespaces != nil && l.AllowedRoutes.Namespaces.From != "" {
+		from = l.AllowedRoutes.Namespaces.From
+	}
+	switch from {
+	case "Same":
+		return routeNS == gwNS
+	case "All":
+		return true
+	default:
+		return false
+	}
+}
+
+func canonicalHostnames(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, h := range in {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func intersectHostnames(listenerHost string, routeHosts []string) ([]string, bool) {
+	lh := strings.ToLower(strings.TrimSpace(listenerHost))
+	if lh == "" {
+		return routeHosts, true
+	}
+	if len(routeHosts) == 0 {
+		return []string{lh}, true
+	}
+	set := make(map[string]struct{})
+	for _, rh := range routeHosts {
+		if inter, ok := intersectSingleHostname(lh, rh); ok {
+			set[inter] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, len(set))
+	for h := range set {
+		out = append(out, h)
+	}
+	sort.Strings(out)
+	return out, true
+}
+
+func intersectSingleHostname(a, b string) (string, bool) {
+	aWild := strings.HasPrefix(a, "*.")
+	bWild := strings.HasPrefix(b, "*.")
+	switch {
+	case !aWild && !bWild:
+		if a == b {
+			return a, true
+		}
+		return "", false
+	case aWild && !bWild:
+		suffix := a[1:]
+		if strings.HasSuffix(b, suffix) && len(b) > len(suffix) {
+			return b, true
+		}
+		return "", false
+	case !aWild && bWild:
+		suffix := b[1:]
+		if strings.HasSuffix(a, suffix) && len(a) > len(suffix) {
+			return a, true
+		}
+		return "", false
+	default:
+		if a == b {
+			return a, true
+		}
+		aSuffix := a[1:]
+		bSuffix := b[1:]
+		if strings.HasSuffix(aSuffix, bSuffix) {
+			return a, true
+		}
+		if strings.HasSuffix(bSuffix, aSuffix) {
+			return b, true
+		}
+		return "", false
+	}
 }

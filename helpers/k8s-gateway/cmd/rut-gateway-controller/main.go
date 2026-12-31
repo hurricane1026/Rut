@@ -42,6 +42,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	// Live Kubernetes API watch mode flags (--mode=watch).
 	namespace := fs.String("namespace", "", "Kubernetes namespace to watch in --mode=watch (empty = all namespaces)")
 	gatewayClass := fs.String("gateway-class", controller.DefaultGatewayClassName, "GatewayClass name to manage in --mode=watch")
+	ingressClass := fs.String("ingress-class", "", "IngressClass name to manage in --mode=watch (empty inherits --gateway-class)")
 	kubeAPIServer := fs.String("kube-apiserver", "", "Kubernetes API server URL in --mode=watch (empty = in-cluster auto-discovery)")
 	kubeTokenFile := fs.String("kube-token-file", "", "Path to bearer token file for Kubernetes API authentication")
 	kubeCAFile := fs.String("kube-ca-file", "", "Path to PEM CA bundle file for Kubernetes API TLS verification")
@@ -166,6 +167,7 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 			Reconciler:       rec,
 			Namespace:        *namespace,
 			GatewayClassName: *gatewayClass,
+			IngressClassName: *ingressClass,
 			PatchStatus:      *patchStatus,
 			Debounce:         *debounce,
 			Logf:             logf,

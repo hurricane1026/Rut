@@ -332,7 +332,8 @@ func TestLiveControllerEndToEndWatchUDSStatusAndTLS(t *testing.T) {
 		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"foreign-route","namespace":"default","generation":1,"resourceVersion":"6"},"spec":{"parentRefs":[{"name":"foreign"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/other"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
 	)
 	k8sSrv.setList("/apis/networking.k8s.io/v1/ingresses",
-		`{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web-tls","namespace":"default","resourceVersion":"7"},"spec":{"tls":[{"hosts":["example.com"],"secretName":"edge-tls"}]}}`,
+		`{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"web-tls","namespace":"default","resourceVersion":"7"},"spec":{"ingressClassName":"rut","tls":[{"hosts":["example.com"],"secretName":"edge-tls"}]}}`,
+		`{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"nginx-ignored","namespace":"default","resourceVersion":"8"},"spec":{"ingressClassName":"nginx","tls":[{"hosts":["nginx.example.com"],"secretName":"foreign-tls"}],"rules":[{"host":"nginx.example.com","http":{"paths":[{"path":"/nginx-only","pathType":"Prefix","backend":{"service":{"name":"api-svc","port":{"number":80}}}}]}}]}}`,
 	)
 	k8sSrv.setList("/api/v1/services",
 		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api-svc","namespace":"default","resourceVersion":"8"},"spec":{"ports":[{"port":80,"targetPort":8080,"protocol":"TCP"}]}}`,
@@ -343,6 +344,7 @@ func TestLiveControllerEndToEndWatchUDSStatusAndTLS(t *testing.T) {
 	k8sSrv.setList("/api/v1/secrets",
 		`{"apiVersion":"v1","kind":"Secret","metadata":{"name":"opaque-ignored","namespace":"default","resourceVersion":"9"},"type":"Opaque","data":{"foo":"YmFy"}}`,
 		makeTLSSecretJSON("default", "edge-tls", "10", "CERT-V1", "KEY-V1"),
+		makeTLSSecretJSON("default", "foreign-tls", "11", "FOREIGN-CERT", "FOREIGN-KEY"),
 	)
 
 	// Gate endpointslices initial list to verify the controller waits for full
@@ -470,10 +472,16 @@ func TestLiveControllerEndToEndWatchUDSStatusAndTLS(t *testing.T) {
 		t.Fatalf("missing expected status patches: sawGW=%v sawHR=%v", sawGW, sawHR)
 	}
 
-	// Verify initial .rut output exists on disk.
+	// Verify initial .rut output exists on disk and excludes foreign nginx Ingress.
 	rutBytesBefore, err := os.ReadFile(outRut)
 	if err != nil || !strings.Contains(string(rutBytesBefore), "10.0.0.1:8080") {
 		t.Fatalf("unexpected initial .rut file (err=%v): %s", err, string(rutBytesBefore))
+	}
+	if strings.Contains(string(rutBytesBefore), "/nginx-only") {
+		t.Fatalf("foreign nginx Ingress route should not be present in .rut: %s", string(rutBytesBefore))
+	}
+	if _, leaked := liveCtrl.ResolvedTLSSecrets()["default/foreign-tls"]; leaked {
+		t.Fatal("foreign nginx Ingress TLS secret should not be resolved by rut controller")
 	}
 
 	// 2. Live EndpointSlice MODIFIED watch event -> pushes updated RUTE gen=2 over UDS
@@ -600,6 +608,8 @@ func TestLiveControllerStatusPatchErrorIsNonFatal(t *testing.T) {
 		GatewayClassName:        "rut",
 		PatchStatus:             true,
 		Debounce:                10 * time.Millisecond,
+		RetryInitial:            30 * time.Millisecond,
+		RetryMax:                100 * time.Millisecond,
 		ReflectorBackoffInitial: 20 * time.Millisecond,
 	})
 	if err != nil {
@@ -613,28 +623,18 @@ func TestLiveControllerStatusPatchErrorIsNonFatal(t *testing.T) {
 		runErrCh <- liveCtrl.Run(ctx)
 	}()
 
-	// Initial reconcile should still succeed over UDS, record 1 status patch error,
-	// and still patch HTTPRoute status without crashing.
-	waitUntil(t, 5*time.Second, "initial reconcile with non-fatal status patch error", func() bool {
+	// Initial reconcile succeeds over UDS (gen 1), Gateway status patch fails once
+	// with 500, and the controller's bounded retry timer automatically retries and
+	// succeeds WITHOUT any additional watch events or duplicate UDS pushes.
+	waitUntil(t, 5*time.Second, "automatic retry of failed Gateway status patch without watch event", func() bool {
 		gen, _, _ := udsSrv.snapshotStats()
 		st := liveCtrl.Status()
-		return gen == 1 && st.StatusPatchErrorsTotal == 1 && len(k8sSrv.recordedPatches()) == 1
+		return gen == 1 && st.StatusPatchErrorsTotal == 1 && len(k8sSrv.recordedPatches()) == 2
 	})
 
-	// Trigger a new EndpointSlice event -> Gateway status patch is retried and succeeds.
-	if !k8sSrv.waitForWatcher("/apis/discovery.k8s.io/v1/endpointslices", 3*time.Second) {
-		t.Fatal("endpointslices watcher did not start")
+	if _, pushedGens, _ := udsSrv.snapshotStats(); len(pushedGens) != 1 {
+		t.Fatalf("expected 1 UDS push (no duplicate push during status retry), got %v", pushedGens)
 	}
-	k8sSrv.sendWatchEvent(
-		"/apis/discovery.k8s.io/v1/endpointslices",
-		"MODIFIED",
-		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.1.2"),
-	)
-
-	waitUntil(t, 5*time.Second, "subsequent reconcile and Gateway status patch retry", func() bool {
-		gen, _, _ := udsSrv.snapshotStats()
-		return gen == 2 && len(k8sSrv.recordedPatches()) == 2
-	})
 
 	cancel()
 	select {
@@ -644,6 +644,285 @@ func TestLiveControllerStatusPatchErrorIsNonFatal(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not exit on cancel")
+	}
+}
+
+func TestLiveControllerPreservesForeignHTTPRouteParentsAndOptimisticRV(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": { "name": "shared-route", "namespace": "default", "generation": 4, "resourceVersion": "42" },
+  "spec": {
+    "parentRefs": [
+      { "name": "edge" },
+      { "name": "foreign-gw" }
+    ],
+    "rules": [{
+      "matches": [{ "path": { "type": "PathPrefix", "value": "/shared" } }],
+      "backendRefs": [{ "name": "api-svc", "port": 80 }]
+    }]
+  },
+  "status": {
+    "parents": [
+      {
+        "parentRef": { "name": "foreign-gw" },
+        "controllerName": "other.dev/controller",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "message": "owned by other controller", "lastTransitionTime": "2026-01-01T00:00:00Z" }
+        ]
+      }
+    ]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.2.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "Gateway and HTTPRoute status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	var foundHR bool
+	for _, p := range k8sSrv.recordedPatches() {
+		if p.Path != "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/shared-route/status" {
+			continue
+		}
+		foundHR = true
+		var decoded struct {
+			Metadata struct {
+				ResourceVersion string `json:"resourceVersion"`
+			} `json:"metadata"`
+			Status struct {
+				Parents []k8sclient.HTTPRouteParentStatusPatch `json:"parents"`
+			} `json:"status"`
+		}
+		if err := json.Unmarshal(p.Body, &decoded); err != nil {
+			t.Fatalf("decode HTTPRoute status patch: %v", err)
+		}
+		if decoded.Metadata.ResourceVersion != "42" {
+			t.Fatalf("expected metadata.resourceVersion=42, got %q", decoded.Metadata.ResourceVersion)
+		}
+		if len(decoded.Status.Parents) != 2 {
+			t.Fatalf("expected 2 parents (foreign preserved + rut), got %d: %+v", len(decoded.Status.Parents), decoded.Status.Parents)
+		}
+		var sawForeign, sawRut bool
+		for _, par := range decoded.Status.Parents {
+			switch par.ControllerName {
+			case "other.dev/controller":
+				sawForeign = true
+				if par.ParentRef.Name != "foreign-gw" {
+					t.Fatalf("foreign parentRef corrupted: %+v", par.ParentRef)
+				}
+			case "rut.dev/gateway-controller":
+				sawRut = true
+				if par.ParentRef.Name != "edge" {
+					t.Fatalf("rut parentRef unexpected: %+v", par.ParentRef)
+				}
+				assertCondition(t, par.Conditions, "Accepted", "True", 4)
+				assertCondition(t, par.Conditions, "Programmed", "True", 4)
+			}
+		}
+		if !sawForeign || !sawRut {
+			t.Fatalf("missing expected parent statuses: sawForeign=%v sawRut=%v", sawForeign, sawRut)
+		}
+	}
+	if !foundHR {
+		t.Fatal("HTTPRoute status patch not recorded")
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerPerParentRefAcceptance(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": { "name": "multi-parent", "namespace": "default", "generation": 2, "resourceVersion": "3" },
+  "spec": {
+    "parentRefs": [
+      { "name": "edge", "sectionName": "http" },
+      { "name": "edge", "sectionName": "nonexistent" }
+    ],
+    "rules": [{
+      "matches": [{ "path": { "type": "PathPrefix", "value": "/multi" } }],
+      "backendRefs": [{ "name": "api-svc", "port": 80 }]
+    }]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.3.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "multi-parent HTTPRoute status patch", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	var foundHR bool
+	for _, p := range k8sSrv.recordedPatches() {
+		if p.Path != "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/multi-parent/status" {
+			continue
+		}
+		foundHR = true
+		var body k8sclient.HTTPRouteStatusPatch
+		if err := json.Unmarshal(p.Body, &body); err != nil {
+			t.Fatalf("decode HTTPRoute status patch: %v", err)
+		}
+		if len(body.Status.Parents) != 2 {
+			t.Fatalf("expected 2 parent statuses, got %d", len(body.Status.Parents))
+		}
+		for _, par := range body.Status.Parents {
+			switch par.ParentRef.SectionName {
+			case "http":
+				assertCondition(t, par.Conditions, "Accepted", "True", 2)
+				assertCondition(t, par.Conditions, "Programmed", "True", 2)
+			case "nonexistent":
+				assertCondition(t, par.Conditions, "Accepted", "False", 2)
+				assertCondition(t, par.Conditions, "Programmed", "False", 2)
+			default:
+				t.Fatalf("unexpected sectionName %q", par.ParentRef.SectionName)
+			}
+		}
+	}
+	if !foundHR {
+		t.Fatal("multi-parent HTTPRoute status patch not recorded")
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerDryRunReportsProgrammedFalsePending(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.4.1"),
+	)
+
+	// Translation-only / dry-run reconciler: no UDS socket, no OutRutPath, no OutEndpointsPath.
+	rec := NewReconciler(Config{})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "dry-run Gateway and HTTPRoute status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	for _, p := range k8sSrv.recordedPatches() {
+		switch p.Path {
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/gateways/edge/status":
+			var body k8sclient.GatewayStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode Gateway status patch: %v", err)
+			}
+			assertCondition(t, body.Status.Conditions, "Accepted", "True", 1)
+			assertConditionWithReason(t, body.Status.Conditions, "Programmed", "False", "Pending", 1)
+			if len(body.Status.Listeners) != 1 {
+				t.Fatalf("expected 1 listener status, got %d", len(body.Status.Listeners))
+			}
+			assertConditionWithReason(t, body.Status.Listeners[0].Conditions, "Programmed", "False", "Pending", 1)
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/api/status":
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode HTTPRoute status patch: %v", err)
+			}
+			assertCondition(t, body.Status.Parents[0].Conditions, "Accepted", "True", 1)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Programmed", "False", "Pending", 1)
+		}
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func assertConditionWithReason(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus, wantReason string, wantGen int64) {
+	t.Helper()
+	assertCondition(t, conds, condType, wantStatus, wantGen)
+	for _, c := range conds {
+		if c.Type == condType {
+			if c.Reason != wantReason {
+				t.Fatalf("condition %s reason = %q, want %q", condType, c.Reason, wantReason)
+			}
+			return
+		}
 	}
 }
 

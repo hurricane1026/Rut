@@ -146,6 +146,13 @@ func NewReconciler(cfg Config) *Reconciler {
 	return r
 }
 
+// HasDataPlaneTarget reports whether the Reconciler is configured to apply
+// translated artifacts to at least one data-plane target (live UDS socket,
+// atomic .rut output, or atomic RUTE endpoint snapshot output).
+func (r *Reconciler) HasDataPlaneTarget() bool {
+	return r.udsClient != nil || r.cfg.OutRutPath != "" || r.cfg.OutEndpointsPath != ""
+}
+
 // Status returns a consistent snapshot of the reconciler's readiness and counters.
 func (r *Reconciler) Status() Status {
 	r.mu.RLock()
