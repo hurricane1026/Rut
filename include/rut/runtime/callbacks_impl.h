@@ -2004,6 +2004,23 @@ bool format_response_with_body_and_headers(Connection& conn,
 }
 
 inline bool apply_request_policy(Connection& conn, const sockaddr_in& endpoint, u16 policy_id);
+[[nodiscard]] inline bool apply_request_policy_for_target(Connection& conn,
+                                                          const sockaddr_in& static_endpoint,
+                                                          bool dynamic_endpoint_target,
+                                                          u16 policy_id) {
+    if (policy_id == 0) return true;
+    if (!dynamic_endpoint_target || request_policy_preserves_host(policy_id)) {
+        return apply_request_policy(conn, static_endpoint, policy_id);
+    }
+    if (conn.dynamic_endpoint_addr.ss_family != AF_INET ||
+        conn.dynamic_endpoint_addr_len != range_constant<sizeof(sockaddr_in)>().value()) {
+        return false;
+    }
+    sockaddr_in endpoint{};
+    __builtin_memcpy(&endpoint, &conn.dynamic_endpoint_addr, sizeof(endpoint));
+    if (endpoint.sin_family != AF_INET || endpoint.sin_port == 0) return false;
+    return apply_request_policy(conn, endpoint, policy_id);
+}
 [[nodiscard]] inline bool materialize_request_target_transform(Connection& conn,
                                                                const RouteConfig& config);
 [[nodiscard]] inline bool build_redirect_response(const Connection& conn,
@@ -3287,6 +3304,7 @@ bool try_http_cache_response(Loop* loop, Connection& conn, u16 upstream) {
     if (result != HttpCache::Result::Hit && result != HttpCache::Result::NotModified &&
         result != HttpCache::Result::OnlyCachedMiss)
         return false;
+    conn.clear_dynamic_endpoint();
     conn.keep_alive = keep_alive;
     if (result == HttpCache::Result::OnlyCachedMiss) {
         conn.resp_status = 504;
@@ -3376,7 +3394,7 @@ template <typename Loop>
         cur_config = pinned_config_ptr(loop->config_ptr);
         check_config = true;
     }
-    bool draining = conn.dynamic_endpoint_addr_len != 0;
+    bool draining = conn.dynamic_endpoint_addr_len != 0 || conn.dynamic_endpoint_pinned();
     if constexpr (requires { loop->is_draining(); }) {
         draining = draining || loop->is_draining();
     }
@@ -4175,6 +4193,7 @@ void on_header_received(void* lp, Connection& conn, IoEvent ev) {
         conn.http1_pipeline_request_generation = conn.handler_gen;
     }
     conn.forward_load_balance = {};
+    conn.clear_dynamic_endpoint();
     conn.upstream_attempted_backends = BackendMask::none();
     conn.req_start_us = monotonic_us();
     conn.release_gauge_leases();
@@ -4718,6 +4737,7 @@ void dispatch_matched_h1_request(Loop* loop,
     }
 
     conn.set_live_dns_pinned(false);
+    conn.clear_dynamic_endpoint();
 
     // @throttle: arm per-connection downstream pacing for this request's response
     // (0 = unthrottled). The token bucket starts empty (tat = 0 ⇒ the first chunk
@@ -4836,8 +4856,11 @@ void dispatch_matched_h1_request(Loop* loop,
         }
         if (dynamic_endpoint_target) {
             bool pinned = false;
-            if constexpr (requires { loop->pin_dynamic_endpoint(conn, i64{0}); }) {
-                pinned = loop->pin_dynamic_endpoint(conn, route->upstream_id);
+            if constexpr (requires {
+                              loop->pin_dynamic_endpoint(conn, i64{0}, conn.forward_load_balance);
+                          }) {
+                pinned =
+                    loop->pin_dynamic_endpoint(conn, route->upstream_id, conn.forward_load_balance);
             }
             if (!pinned) {
                 release_upstream_slot(loop, conn);
@@ -6517,8 +6540,7 @@ void handle_jit_outcome(Loop* loop,
                 return;
             }
             conn.set_live_dns_pinned(false);
-            conn.set_dynamic_endpoint_pinned(false);
-            conn.dynamic_endpoint_addr_len = 0;
+            conn.clear_dynamic_endpoint();
             bool live_dns_target = false;
             if constexpr (requires { loop->live_dns_target(config, outcome.upstream_id); })
                 live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
@@ -6529,8 +6551,12 @@ void handle_jit_outcome(Loop* loop,
             }
             if (dynamic_endpoint_target) {
                 bool pinned = false;
-                if constexpr (requires { loop->pin_dynamic_endpoint(conn, i64{0}); })
-                    pinned = loop->pin_dynamic_endpoint(conn, outcome.upstream_id);
+                if constexpr (requires {
+                                  loop->pin_dynamic_endpoint(
+                                      conn, i64{0}, conn.forward_load_balance);
+                              })
+                    pinned = loop->pin_dynamic_endpoint(
+                        conn, outcome.upstream_id, conn.forward_load_balance);
                 if (!pinned) {
                     conn.resp_status = 503;
                     format_static_response(conn,
@@ -7257,6 +7283,7 @@ void handle_jit_outcome(Loop* loop,
                     // The handler has already run and request_config remains pinned
                     // for the epoch. Retain only the compact Forward outcome; no
                     // slot, upstream fd, or policy rewrite is created yet.
+                    conn.clear_dynamic_endpoint();
                     conn.request_policy_body_pending = true;
                     conn.pending_forward_upstream_id = outcome.upstream_id;
                     conn.pending_forward_request_policy_id = outcome.request_policy_id;
@@ -7310,8 +7337,10 @@ void handle_jit_outcome(Loop* loop,
             conn.upstream_attempted_backends =
                 conn.upstream_attempted_backends | detail::backend_bit(selected_backend);
             if (outcome.request_policy_id != 0) {
-                if (!apply_request_policy(
-                        conn, target.addrs[kBackend], outcome.request_policy_id)) {
+                if (!apply_request_policy_for_target(conn,
+                                                     target.addrs[kBackend],
+                                                     dynamic_endpoint_target,
+                                                     outcome.request_policy_id)) {
                     if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated)
                         loop->close_conn(conn);
                     else
@@ -7581,7 +7610,10 @@ void handle_jit_outcome(Loop* loop,
                 // silently loses precedence against an in-place mutation.
                 if (conn.req_path_overridden || conn.req_header_override_count != 0 ||
                     conn.req_header_override_overflow ||
-                    !apply_request_policy(conn, target.addrs[kBackend], conn.request_policy_id)) {
+                    !apply_request_policy_for_target(conn,
+                                                     target.addrs[kBackend],
+                                                     dynamic_endpoint_target,
+                                                     conn.request_policy_id)) {
                     reject_request_policy(loop, conn);
                     return;
                 }
@@ -7824,6 +7856,7 @@ bool try_connect_next_backend_impl(Loop* loop,
                                    ForwardLoadBalance load_balance,
                                    Connection::Callback on_connected) {
     if (!config || conn.upstream_idx >= config->upstream_count) return false;
+    if (conn.dynamic_endpoint_addr_len != 0 || conn.dynamic_endpoint_pinned()) return false;
     if constexpr (requires { loop->live_dns_target(config, conn.upstream_idx); })
         if (loop->live_dns_target(config, conn.upstream_idx)) return false;
     const UpstreamTarget& target = config->upstreams[conn.upstream_idx];
@@ -7921,6 +7954,7 @@ bool connect_retry_identity_valid(Loop* loop, const Connection& c) {
         c.on_upstream_send || c.upstream_connect_armed || c.upstream_send_armed ||
         c.upstream_recv_armed || c.upstream_episode_quarantined ||
         c.upstream_idx >= c.request_config.config_ptr()->upstream_count ||
+        c.dynamic_endpoint_addr_len != 0 || c.dynamic_endpoint_pinned() ||
         !request_resendable_from_recv_buf(c))
         return false;
     const auto& target = c.request_config.config_ptr()->upstreams[c.upstream_idx];
@@ -8021,6 +8055,10 @@ void expire_connect_attempt(Loop* loop, Connection& c) {
         c.on_upstream_send != &on_upstream_connected<Loop> || c.on_recv || c.on_send ||
         c.on_upstream_recv || c.upstream_idx >= c.request_config.config_ptr()->upstream_count ||
         !request_resendable_from_recv_buf(c) || loop->is_draining()) {
+        loop->close_conn(c);
+        return;
+    }
+    if (c.dynamic_endpoint_addr_len != 0 || c.dynamic_endpoint_pinned()) {
         loop->close_conn(c);
         return;
     }
@@ -11817,6 +11855,7 @@ void h2_proxy_teardown_upstream(Loop* loop, Connection& conn) {
     conn.upstream_recv_armed = false;
     conn.upstream_send_armed = false;
     release_upstream_slot(loop, conn);
+    conn.clear_dynamic_endpoint();
     conn.upstream_recv_buf.reset();
 }
 
@@ -12434,6 +12473,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     }
     h2->async_proxy_response_seen = false;
     h2->async_synth_sent = 0;
+    conn.clear_dynamic_endpoint();
     const RouteConfig* cfg = h2->async_cfg.config_ptr();
     const u16 upstream_id = h2->async_upstream_id;
     if (cfg == nullptr || upstream_id >= cfg->upstream_count ||
@@ -12536,34 +12576,56 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
         conn.upstream_slot_held = true;
         conn.upstream_slot_uid = upstream_id;
     }
-    const i32 kFd = UpstreamPool::create_socket();
+    conn.upstream_idx = upstream_id;
+    conn.upstream_attempts = 1;
+    conn.upstream_start_us = monotonic_us();
+    bool dynamic_endpoint_target = false;
+    if constexpr (requires { loop->has_dynamic_endpoint_group(i64{0}); }) {
+        dynamic_endpoint_target = loop->has_dynamic_endpoint_group(upstream_id);
+    }
+    detail::BackendSlot selected_backend;
+    u32 kBackend = 0;
+    if (dynamic_endpoint_target) {
+        bool pinned = false;
+        if constexpr (requires {
+                          loop->pin_dynamic_endpoint(conn, i64{0}, h2->async_load_balance);
+                      }) {
+            pinned = loop->pin_dynamic_endpoint(conn, upstream_id, h2->async_load_balance);
+        }
+        if (!pinned || !selected_backend.try_set(0)) {
+            h2_proxy_fail(loop, conn, 503);
+            return;
+        }
+    } else {
+        kBackend = (target.hc_require_initial_success || !target.failover_mask.empty()) &&
+                           !current_health_generation(loop, cfg)
+                       ? target.addr_count
+                       : select_forward_backend(cfg,
+                                                conn.shard_id,
+                                                h2->async_load_balance,
+                                                upstream_id,
+                                                target.addr_count,
+                                                conn.upstream_start_us);
+        if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
+            h2_proxy_fail(loop, conn, 503);
+            return;
+        }
+    }
+    const int kSocketFamily =
+        dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
+    const i32 kFd = UpstreamPool::create_socket(kSocketFamily);
     if (kFd < 0) {
         h2_proxy_fail(loop, conn, 502);
         return;
     }
     conn.upstream_fd = kFd;
-    conn.upstream_idx = upstream_id;
-    conn.upstream_attempts = 1;
-    conn.upstream_start_us = monotonic_us();
     conn.set_slots(nullptr, nullptr, nullptr, &h2_on_upstream_connected<Loop>);
-    const auto kBackend = (target.hc_require_initial_success || !target.failover_mask.empty()) &&
-                                  !current_health_generation(loop, cfg)
-                              ? target.addr_count
-                              : select_forward_backend(cfg,
-                                                       conn.shard_id,
-                                                       h2->async_load_balance,
-                                                       upstream_id,
-                                                       target.addr_count,
-                                                       conn.upstream_start_us);
-    detail::BackendSlot selected_backend;
-    if (kBackend >= target.addr_count || !selected_backend.try_set(kBackend)) {
-        h2_proxy_fail(loop, conn, 503);
-        return;
-    }
     conn.upstream_backend_idx = selected_backend.to<u8>();
     conn.upstream_attempted_backends = detail::backend_bit(selected_backend);
-    hold_backend_active(conn, cfg);
-    if (!loop->submit_connect(conn, &target.addrs[kBackend], sizeof(target.addrs[kBackend]))) {
+    if (!dynamic_endpoint_target) hold_backend_active(conn, cfg);
+    const u32 kConnectIdx = dynamic_endpoint_target ? 0u : kBackend;
+    if (!loop->submit_connect(
+            conn, &target.addrs[kConnectIdx], sizeof(target.addrs[kConnectIdx]))) {
         h2_proxy_fail(loop, conn, 502);
     }
 }

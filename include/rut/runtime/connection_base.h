@@ -440,6 +440,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
                                                  Callback recv) {
         const i64 proven_id = permit.consume();
         if (proven_id != range_int{id}.value()) RUT_TRAP("KeepAlivePermit connection id mismatch");
+        clear_dynamic_endpoint();
         state = ConnState::ReadingHeader;
         set_slots(recv, nullptr, nullptr, nullptr);
     }
@@ -493,6 +494,11 @@ struct RUT_POOLED_OBJECT ConnectionBase {
             flags |= kDynamicEndpointPinnedFlag;
         else
             flags &= range_constant<0xffffu ^ kDynamicEndpointPinnedFlag>().to<u16>();
+    }
+    void clear_dynamic_endpoint() noexcept {
+        dynamic_endpoint_addr = {};
+        dynamic_endpoint_addr_len = 0;
+        set_dynamic_endpoint_pinned(false);
     }
     u16 timer_slot;
     // Idle-buffer trim mark (io_uring sweep only; see IoUringEventLoop::
@@ -2565,9 +2571,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         upstream_idx = 0;
         live_dns_address = {};
         set_live_dns_pinned(false);
-        dynamic_endpoint_addr = {};
-        dynamic_endpoint_addr_len = 0;
-        set_dynamic_endpoint_pinned(false);
+        clear_dynamic_endpoint();
         upstream_attempts = 0;
         connect_timeout_episode = 0;
         connect_retry_pending = false;

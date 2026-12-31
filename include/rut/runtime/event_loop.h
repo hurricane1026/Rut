@@ -197,10 +197,30 @@ public:
         return snap->find_group(upstream_id, &eps, &count);
     }
 
-    [[nodiscard]] bool pin_dynamic_endpoint(Connection& c, i64 upstream_id) noexcept {
-        c.dynamic_endpoint_addr = {};
-        c.dynamic_endpoint_addr_len = 0;
-        c.set_dynamic_endpoint_pinned(false);
+    [[nodiscard]] static bool dynamic_endpoint_less(const EndpointAddr& a,
+                                                    const EndpointAddr& b) noexcept {
+        if (a.family != b.family)
+            return std::to_underlying(a.family) < std::to_underlying(b.family);
+        const size_t kBytes = a.family == EndpointFamily::IPv4 ? 4u : 16u;
+        const int kCmp = __builtin_memcmp(a.addr, b.addr, kBytes);
+        if (kCmp != 0) return kCmp < 0;
+        return a.port < b.port;
+    }
+
+    [[nodiscard]] bool pin_dynamic_endpoint(Connection& c,
+                                            i64 upstream_id,
+                                            ForwardLoadBalance spec) noexcept {
+        c.clear_dynamic_endpoint();
+
+        if (!forward_load_balance_valid(spec)) return false;
+        if (spec.policy != LoadBalancePolicy::None &&
+            spec.policy != LoadBalancePolicy::RoundRobin &&
+            spec.policy != LoadBalancePolicy::ConsistentHash) {
+            return false;
+        }
+        if (spec.policy == LoadBalancePolicy::ConsistentHash && spec.hash_status != 1) {
+            return false;
+        }
 
         range_int<0, RouteConfig::kMaxUpstreams> uid{};
         if (endpoint_table_store == nullptr || !uid.try_set(upstream_id)) return false;
@@ -221,10 +241,51 @@ public:
             preferred_zone_id != 0 &&
             EndpointTableSnapshot::count_zone_eligible(eps, count.value(), preferred_zone_id) > 0;
 
+        if (spec.policy == LoadBalancePolicy::ConsistentHash) {
+            bool found = false;
+            EndpointAddr best{};
+            ConsistentHashCost best_cost{};
+            for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
+                const EndpointAddr& ep = eps[i.index()];
+                if (!ep.is_eligible() || ep.weight == 0) continue;
+                if (use_zone && ep.zone_id != preferred_zone_id) continue;
+                const u8 kFamilyByte = ep.family == EndpointFamily::IPv4   ? 4u
+                                       : ep.family == EndpointFamily::IPv6 ? 6u
+                                                                           : 0u;
+                const i64 kAddrLen = ep.family == EndpointFamily::IPv4 ? 4 : 16;
+                ConsistentHashCost cost{};
+                if (!consistent_hash_score_addr(
+                        spec.hash_digest, kFamilyByte, ep.addr, kAddrLen, htons(ep.port), cost)) {
+                    return false;
+                }
+                if (!found) {
+                    found = true;
+                    best = ep;
+                    best_cost = cost;
+                    continue;
+                }
+                const auto candidate = cost * range_int<0, 65536>{best.weight};
+                const auto incumbent = best_cost * range_int<0, 65536>{ep.weight};
+                if (candidate.value() < incumbent.value() ||
+                    (candidate.value() == incumbent.value() && dynamic_endpoint_less(ep, best))) {
+                    best = ep;
+                    best_cost = cost;
+                }
+            }
+            if (!found) return false;
+            sockaddr_storage storage{};
+            i64 len = 0;
+            if (!best.to_sockaddr(&storage, &len) || len <= 0) return false;
+            c.dynamic_endpoint_addr = storage;
+            c.dynamic_endpoint_addr_len = len;
+            c.set_dynamic_endpoint_pinned(true);
+            return true;
+        }
+
         i64 eligible_count = 0;
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
-            if (!ep.is_eligible()) continue;
+            if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
             i64 next_eligible = 0;
             if (!try_sum(eligible_count, i64{1}, &next_eligible)) return false;
@@ -244,7 +305,7 @@ public:
         i64 seen = 0;
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
-            if (!ep.is_eligible()) continue;
+            if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
             if (seen == pick.value()) {
                 sockaddr_storage storage{};
@@ -664,6 +725,8 @@ public:
             c.set_dynamic_endpoint_pinned(false);
             addr = &c.dynamic_endpoint_addr;
             addr_len = dyn_len.to<u32>();
+        } else if (c.dynamic_endpoint_addr_len != 0) {
+            return false;
         } else if (live_dns_target(c.request_config.config_ptr(), c.upstream_idx)) {
             if (!c.live_dns_pinned() || c.is_health_probe || c.protocol != ConnProtocol::Http11 ||
                 c.upstream_backend_idx != 0)

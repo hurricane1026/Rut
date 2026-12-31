@@ -1,4 +1,8 @@
+#include "receive_slice_fixture.h"
 #include "rut/common/range_int.h"
+#include "rut/common/request_policy.h"
+#include "rut/jit/handler_abi.h"
+#include "rut/runtime/callbacks_h1_tls.h"
 #include "rut/runtime/dynamic_endpoint_updater.h"
 #include "rut/runtime/endpoint_table.h"
 #include "test_helpers.h"
@@ -13,6 +17,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 using namespace rut;
@@ -24,9 +29,21 @@ struct MiniOriginServer {
     u16 port = 0;
     const char* body = "";
     std::atomic<bool> stop_flag{false};
+    std::atomic<i64> hits{0};
+    pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    char last_host[128]{};
     pthread_t thread{};
     bool started = false;
     bool ipv6 = false;
+    bool keep_alive_resp = false;
+
+    void copy_last_host(char* out, size_t out_cap) {
+        if (out == nullptr || out_cap == 0) return;
+        out[0] = '\0';
+        pthread_mutex_lock(&mu);
+        snprintf(out, out_cap, "%s", last_host);
+        pthread_mutex_unlock(&mu);
+    }
 
     static void* run(void* arg) {
         auto* self = reinterpret_cast<MiniOriginServer*>(arg);
@@ -41,19 +58,44 @@ struct MiniOriginServer {
 
             i32 client = accept(self->listen_fd, nullptr, nullptr);
             if (client < 0) continue;
+            if (self->keep_alive_resp) {
+                timeval rtv{};
+                rtv.tv_sec = 0;
+                rtv.tv_usec = 50000;
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+            }
 
-            char req_buf[1024]{};
-            const ssize_t n = recv(client, req_buf, sizeof(req_buf) - 1, 0);
-            if (n > 0) {
+            while (!self->stop_flag.load(std::memory_order_acquire)) {
+                char req_buf[1024]{};
+                const ssize_t n = recv(client, req_buf, sizeof(req_buf) - 1, 0);
+                if (n <= 0) break;
+                self->hits.fetch_add(1, std::memory_order_relaxed);
+                const char* host_hdr = strstr(req_buf, "\r\nHost: ");
+                if (host_hdr != nullptr) {
+                    host_hdr += 8;
+                    const char* end = strstr(host_hdr, "\r\n");
+                    if (end != nullptr) {
+                        const i64 raw_len = end - host_hdr;
+                        range_int<0, sizeof(self->last_host)> host_len{};
+                        if (host_len.try_set(raw_len)) {
+                            pthread_mutex_lock(&self->mu);
+                            __builtin_memcpy(self->last_host, host_hdr, host_len.to_u64());
+                            self->last_host[host_len.index()] = '\0';
+                            pthread_mutex_unlock(&self->mu);
+                        }
+                    }
+                }
                 char resp[256]{};
                 const size_t body_len = strlen(self->body);
+                const char* conn_hdr = self->keep_alive_resp ? "keep-alive" : "close";
                 const int len = snprintf(resp,
                                          sizeof(resp),
                                          "HTTP/1.1 200 OK\r\n"
                                          "Content-Length: %zu\r\n"
-                                         "Connection: close\r\n"
+                                         "Connection: %s\r\n"
                                          "\r\n%s",
                                          body_len,
+                                         conn_hdr,
                                          self->body);
                 if (len > 0) {
                     range_int<1, sizeof(resp) + 1> send_len{};
@@ -62,6 +104,7 @@ struct MiniOriginServer {
                             send(client, resp, send_len.to_u64(), 0);
                     }
                 }
+                if (!self->keep_alive_resp) break;
             }
             close(client);
         }
@@ -149,7 +192,7 @@ struct MiniOriginServer {
     }
 };
 
-[[nodiscard]] bool http_get_local(u16 port, char* out, size_t out_cap) {
+[[nodiscard]] bool http_get_local_path(u16 port, const char* path, char* out, size_t out_cap) {
     out[0] = '\0';
     i32 fd = connect_to(port);
     if (fd < 0) return false;
@@ -159,8 +202,22 @@ struct MiniOriginServer {
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-    const char req[] = "GET /api HTTP/1.1\r\nHost: dynamic.test\r\nConnection: close\r\n\r\n";
-    const ssize_t sent = send(fd, req, sizeof(req) - 1, 0);
+    char req[256]{};
+    const int req_len =
+        snprintf(req,
+                 sizeof(req),
+                 "GET %s HTTP/1.1\r\nHost: dynamic.test\r\nConnection: close\r\n\r\n",
+                 path);
+    if (req_len <= 0) {
+        close(fd);
+        return false;
+    }
+    range_int<1, sizeof(req) + 1> send_len{};
+    if (!send_len.try_set(req_len)) {
+        close(fd);
+        return false;
+    }
+    const ssize_t sent = send(fd, req, send_len.to_u64(), 0);
     if (sent <= 0) {
         close(fd);
         return false;
@@ -186,6 +243,156 @@ struct MiniOriginServer {
     out[total] = '\0';
     close(fd);
     return total > 0;
+}
+
+[[nodiscard]] bool http_get_local(u16 port, char* out, size_t out_cap) {
+    return http_get_local_path(port, "/api", out, out_cap);
+}
+
+[[nodiscard]] bool send_all(i32 fd, const void* buf, size_t len) {
+    const auto* p = reinterpret_cast<const u8*>(buf);
+    size_t sent_total = 0;
+    while (sent_total < len) {
+        const ssize_t n = send(fd, p + sent_total, len - sent_total, 0);
+        if (n <= 0) return false;
+        sent_total += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+[[nodiscard]] bool recv_exact(i32 fd, u8* buf, size_t len) {
+    size_t got = 0;
+    while (got < len) {
+        const ssize_t n = recv(fd, buf + got, len - got, 0);
+        if (n <= 0) return false;
+        got += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+[[nodiscard]] bool http2_get_api(u16 port, u16* out_status, char* out_body, size_t out_body_cap) {
+    if (out_status != nullptr) *out_status = 0;
+    if (out_body != nullptr && out_body_cap > 0) out_body[0] = '\0';
+    const i32 fd = connect_to(port);
+    if (fd < 0) return false;
+    timeval tv{};
+    tv.tv_sec = 5;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    static constexpr char kPreface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    // Empty client SETTINGS frame (stream 0).
+    static constexpr u8 kSettings[9] = {0, 0, 0, 4, 0, 0, 0, 0, 0};
+    // HPACK: :method GET (0x82), :scheme http (0x86), :authority dynamic.test, :path /api.
+    static constexpr u8 kHeadersPayload[] = {
+        0x82, 0x86, 0x01, 0x0c, 'd', 'y',  'n',  'a', 'm', 'i', 'c',
+        '.',  't',  'e',  's',  't', 0x04, 0x04, '/', 'a', 'p', 'i',
+    };
+    const u8 kHeadersFrame[9] = {0, 0, sizeof(kHeadersPayload), 1, 0x05, 0, 0, 0, 1};
+
+    if (!send_all(fd, kPreface, sizeof(kPreface) - 1) ||
+        !send_all(fd, kSettings, sizeof(kSettings)) ||
+        !send_all(fd, kHeadersFrame, sizeof(kHeadersFrame)) ||
+        !send_all(fd, kHeadersPayload, sizeof(kHeadersPayload))) {
+        close(fd);
+        return false;
+    }
+
+    size_t body_len = 0;
+    bool got_headers = false;
+    bool stream_done = false;
+    u8 hdr[9]{};
+    u8 payload[4096]{};
+    for (i64 iter = 0; iter < 16 && !stream_done; ++iter) {
+        if (!recv_exact(fd, hdr, sizeof(hdr))) break;
+        const u32 flen = (static_cast<u32>(hdr[0]) << 16u) | (static_cast<u32>(hdr[1]) << 8u) |
+                         static_cast<u32>(hdr[2]);
+        const u8 ftype = hdr[3];
+        const u8 fflags = hdr[4];
+        const u32 fstream = ((static_cast<u32>(hdr[5]) & 0x7fu) << 24u) |
+                            (static_cast<u32>(hdr[6]) << 16u) | (static_cast<u32>(hdr[7]) << 8u) |
+                            static_cast<u32>(hdr[8]);
+        if (flen > sizeof(payload)) break;
+        if (flen > 0 && !recv_exact(fd, payload, flen)) break;
+        if (fstream == 1 && ftype == 1) {  // HEADERS
+            got_headers = true;
+            if (out_status != nullptr) {
+                hpack::DynamicTable dyn{};
+                u8 decode_buf[4096]{};
+                hpack::Header decoded[16]{};
+                i64 decoded_count = 0;
+                if (hpack::decode_header_block(dyn,
+                                               payload,
+                                               flen,
+                                               decode_buf,
+                                               sizeof(decode_buf),
+                                               decoded,
+                                               16,
+                                               &decoded_count)) {
+                    for (i64 i = 0; i < decoded_count; ++i) {
+                        if (decoded[i].name.len == 7 &&
+                            __builtin_memcmp(decoded[i].name.ptr, ":status", 7) == 0 &&
+                            decoded[i].value.len == 3) {
+                            u16 parsed = 0;
+                            bool digits = true;
+                            for (i64 k = 0; k < 3; ++k) {
+                                const char ch = decoded[i].value.ptr[k];
+                                if (ch < '0' || ch > '9') {
+                                    digits = false;
+                                    break;
+                                }
+                                parsed =
+                                    static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
+                            }
+                            if (digits) *out_status = parsed;
+                        }
+                    }
+                }
+            }
+            if ((fflags & 0x01u) != 0) stream_done = true;
+        } else if (fstream == 1 && ftype == 0) {  // DATA
+            if (out_body != nullptr && out_body_cap > 0 && body_len + 1 < out_body_cap) {
+                const size_t avail = out_body_cap - 1 - body_len;
+                const size_t copy_n = flen < avail ? flen : avail;
+                __builtin_memcpy(out_body + body_len, payload, copy_n);
+                body_len += copy_n;
+                out_body[body_len] = '\0';
+            }
+            if ((fflags & 0x01u) != 0) stream_done = true;
+        }
+    }
+    close(fd);
+    return got_headers && stream_done;
+}
+
+[[nodiscard]] u16 closed_loopback_port() {
+    const i32 fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return 1;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        close(fd);
+        return 1;
+    }
+    socklen_t len = sizeof(addr);
+    u16 port = 1;
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) == 0) {
+        port = ntohs(addr.sin_port);
+    }
+    close(fd);
+    return port;
+}
+
+u64 forward_fixed_strip_handler(void*, jit::HandlerCtx*, const u8*, u32, void*) {
+    return jit::HandlerResult{jit::HandlerAction::Forward,
+                              std::to_underlying(RequestPolicyId::Http11FixedStrip),
+                              0,
+                              0,
+                              jit::YieldKind::Forward}
+        .pack();
 }
 
 template <typename LoopType>
@@ -252,9 +459,114 @@ struct DynamicLoopFixture {
 
 [[nodiscard]] bool build_placeholder_proxy_config(RouteConfig* cfg) {
     // Unreachable placeholder port 1: proves traffic uses EndpointTableStore, not static addrs.
-    auto uid = cfg->add_upstream("api", htonl(INADDR_LOOPBACK), 1);
+    auto uid = cfg->add_upstream("api", INADDR_LOOPBACK, 1);
     if (!uid.has_value() || uid.value() != 0) return false;
     return cfg->add_proxy("/api", /*method=*/0, /*upstream_id=*/0);
+}
+
+template <typename LoopType, typename Tc>
+void run_retry_no_static_fallback_suite(Tc* _tc) {
+    MiniOriginServer static_origin;
+    REQUIRE(static_origin.start_v4("static-WRONG"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("api", INADDR_LOOPBACK, static_origin.port);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    REQUIRE(cfg->add_upstream_backend(0, INADDR_LOOPBACK, static_origin.port));
+    cfg->upstreams[0].connect_attempts = 2;
+    REQUIRE(cfg->add_proxy("/api", /*method=*/0, /*upstream_id=*/0));
+
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const u16 dead_port = closed_loopback_port();
+    const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, dead_port, 1, 0, 0)};
+    auto pub = updater.apply_group_endpoints(0, eps, 1);
+    REQUIRE(pub.has_value());
+
+    DynamicLoopFixture<LoopType> server;
+    if (!server.start(cfg.get(), &updater.store())) {
+        static_origin.stop();
+        return;
+    }
+
+    char resp[512]{};
+    REQUIRE(http_get_local(server.port, resp, sizeof(resp)));
+    CHECK(strstr(resp, "502") != nullptr);
+    CHECK(strstr(resp, "static-WRONG") == nullptr);
+    CHECK_EQ(static_origin.hits.load(std::memory_order_relaxed), 0);
+
+    server.stop();
+    static_origin.stop();
+}
+
+template <typename LoopType, typename Tc>
+void run_h2_dynamic_suite(Tc* _tc) {
+    MiniOriginServer origin_a;
+    MiniOriginServer origin_b;
+    REQUIRE(origin_a.start_v4("h2-origin-A"));
+    REQUIRE(origin_b.start_v4("h2-origin-B"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    REQUIRE(build_placeholder_proxy_config(cfg.get()));
+
+    DynamicEndpointUpdater updater;
+    DynamicLoopFixture<LoopType> server;
+    if (!server.start(cfg.get(), &updater.store())) {
+        origin_a.stop();
+        origin_b.stop();
+        return;
+    }
+
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    {
+        const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, origin_a.port, 1, 0, 0)};
+        REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+        u16 status = 0;
+        char body[256]{};
+        REQUIRE(http2_get_api(server.port, &status, body, sizeof(body)));
+        CHECK_EQ(status, 200u);
+        CHECK(strstr(body, "h2-origin-A") != nullptr);
+    }
+    {
+        updater.reclaim_retired();
+        const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, origin_b.port, 1, 0, 0)};
+        REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+        u16 status = 0;
+        char body[256]{};
+        REQUIRE(http2_get_api(server.port, &status, body, sizeof(body)));
+        CHECK_EQ(status, 200u);
+        CHECK(strstr(body, "h2-origin-B") != nullptr);
+    }
+    {
+        updater.reclaim_retired();
+        const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(
+            kLoopback4, origin_b.port, 1, 0, std::to_underlying(EndpointFlags::Draining))};
+        REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+        u16 status = 0;
+        char body[256]{};
+        REQUIRE(http2_get_api(server.port, &status, body, sizeof(body)));
+        CHECK_EQ(status, 503u);
+    }
+
+    MiniOriginServer origin_v6;
+    if (origin_v6.start_v6("h2-origin-V6")) {
+        updater.reclaim_retired();
+        const u8 kLoopback6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+        const EndpointAddr eps[1] = {EndpointAddr::make_ipv6(kLoopback6, origin_v6.port, 1, 0, 0)};
+        REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+        u16 status = 0;
+        char body[256]{};
+        REQUIRE(http2_get_api(server.port, &status, body, sizeof(body)));
+        CHECK_EQ(status, 200u);
+        CHECK(strstr(body, "h2-origin-V6") != nullptr);
+        origin_v6.stop();
+    }
+
+    server.stop();
+    origin_a.stop();
+    origin_b.stop();
 }
 
 template <typename LoopType, typename Tc>
@@ -443,6 +755,367 @@ TEST(dynamic_endpoint_loop, iouring_zero_recompile_switch_and_drain) {
     run_end_to_end_dynamic_loop_suite<IoUringEventLoop>(_tc);
 }
 #endif
+
+TEST(dynamic_endpoint_loop, connect_retry_never_falls_back_to_static_backend_epoll) {
+    run_retry_no_static_fallback_suite<RealLoop>(_tc);
+}
+
+#ifndef __APPLE__
+TEST(dynamic_endpoint_loop, connect_retry_never_falls_back_to_static_backend_iouring) {
+    run_retry_no_static_fallback_suite<IoUringEventLoop>(_tc);
+}
+#endif
+
+TEST(dynamic_endpoint_loop, tls_idle_pool_and_retry_guards_exclude_dynamic_endpoints) {
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("tls_api", INADDR_LOOPBACK, 443);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    cfg->upstreams[0].tls.enabled = true;
+    cfg->upstreams[0].connect_attempts = 2;
+
+    auto retry_cfg = make_mapped<RouteConfig>();
+    REQUIRE(retry_cfg != nullptr);
+    auto retry_uid = retry_cfg->add_upstream("retry_api", INADDR_LOOPBACK, 8080);
+    REQUIRE(retry_uid.has_value() && retry_uid.value() == 0);
+    retry_cfg->upstreams[0].connect_attempts = 2;
+    REQUIRE(retry_cfg->add_upstream_backend(0, INADDR_LOOPBACK, 8081));
+
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+    PinnedConfigSlot slot = PinnedConfigSlot::borrowed(cfg.get());
+    UpstreamPool pool{};
+    pool.endpoint_capacity = 4;
+    loop->config_ptr = &slot;
+    loop->upstream = &pool;
+    loop->h1_tls_reuse_enabled = true;
+
+    Connection conn{};
+    conn.reset();
+    conn.request_config = slot;
+    conn.upstream_idx = 0;
+    conn.upstream_backend_idx = 0;
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_http_version = std::to_underlying(HttpVersion::Http11);
+    conn.req_method = std::to_underlying(LogHttpMethod::Get);
+    conn.req_body_mode = BodyMode::None;
+    conn.upstream_attempts = 1;
+
+    CHECK(h1_tls_reuse_request_allowed(loop.get(), conn));
+
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
+    CHECK(!h1_tls_reuse_request_allowed(loop.get(), conn));
+    CHECK(!h1_tls_park(loop.get(), conn, true));
+    CHECK(!h1_tls_take(loop.get(), conn));
+    CHECK(!loop->submit_connect(conn, &cfg->upstreams[0].addrs[0], sizeof(sockaddr_in)));
+
+    conn.request_config = PinnedConfigSlot::borrowed(retry_cfg.get());
+    CHECK(!try_connect_next_backend(loop.get(), conn));
+    CHECK(!connect_retry_identity_valid(loop.get(), conn));
+
+    conn.request_config = slot;
+    conn.clear_dynamic_endpoint();
+    conn.set_dynamic_endpoint_pinned(true);
+    CHECK(!h1_tls_reuse_request_allowed(loop.get(), conn));
+    CHECK(!h1_tls_park(loop.get(), conn, true));
+    CHECK(!h1_tls_take(loop.get(), conn));
+    conn.request_config = PinnedConfigSlot::borrowed(retry_cfg.get());
+    CHECK(!try_connect_next_backend(loop.get(), conn));
+}
+
+TEST(dynamic_endpoint_loop, cache_hit_and_request_boundary_clear_dynamic_pin) {
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("api", INADDR_LOOPBACK, 1);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    REQUIRE(cfg->add_proxy("/api", /*method=*/0, /*upstream_id=*/0));
+    cfg->routes[0].http_cache_ttl = 60;
+    cfg->http_cache_route_count = 1;
+    cfg->http_cache_identity = 42;
+
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+
+    static u8 recv_storage[4096];
+    static u8 send_storage[4096];
+    static constexpr char kReq[] = "GET /api HTTP/1.1\r\nHost: cache.test\r\n\r\n";
+    time_t now = time(nullptr);
+    tm utc{};
+    REQUIRE(gmtime_r(&now, &utc) != nullptr);
+    char date_hdr[64]{};
+    REQUIRE(strftime(date_hdr, sizeof(date_hdr), "%a, %d %b %Y %H:%M:%S GMT", &utc) > 0);
+    char resp_buf[256]{};
+    const int resp_len = snprintf(resp_buf,
+                                  sizeof(resp_buf),
+                                  "HTTP/1.1 200 OK\r\nDate: %s\r\nContent-Length: 2\r\n"
+                                  "Cache-Control: max-age=60\r\n\r\nok",
+                                  date_hdr);
+    REQUIRE(resp_len > 0);
+
+    Connection conn{};
+    conn.reset();
+    conn.recv_buf.bind(recv_storage, sizeof(recv_storage));
+    conn.send_buf.bind(send_storage, sizeof(send_storage));
+    REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kReq), sizeof(kReq) - 1),
+               sizeof(kReq) - 1);
+    conn.req_header_end = sizeof(kReq) - 1;
+    conn.keep_alive = true;
+    conn.req_keep_alive = true;
+    conn.protocol = ConnProtocol::Http11;
+
+    // Seed cache entry for GET /api.
+    http_cache_prepare(conn, cfg.get(), 0, 60, conn.recv_buf.data(), conn.req_header_end);
+    i64 written = 0;
+    const auto miss = http_cache_lookup(conn,
+                                        conn.recv_buf.data(),
+                                        conn.req_header_end,
+                                        true,
+                                        conn.send_buf.write_ptr(),
+                                        conn.send_buf.write_avail(),
+                                        &written);
+    REQUIRE_EQ(miss, HttpCache::Result::Miss);
+    http_cache_complete(conn, reinterpret_cast<const u8*>(resp_buf), resp_len);
+
+    // Simulate a pin created before try_http_cache_response(): hit must clear it.
+    http_cache_prepare(conn, cfg.get(), 0, 60, conn.recv_buf.data(), conn.req_header_end);
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
+    conn.set_dynamic_endpoint_pinned(true);
+    CHECK(try_http_cache_response(loop.get(), conn, 0));
+    CHECK(!conn.dynamic_endpoint_pinned());
+    CHECK_EQ(conn.dynamic_endpoint_addr_len, 0);
+
+    // Keep-alive transition also clears dynamic endpoint state.
+    conn.id = 0;
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
+    conn.set_dynamic_endpoint_pinned(true);
+    auto permit = KeepAliveLedger::try_prove_http1_keep_alive(conn, false);
+    REQUIRE(permit);
+    conn.transition_to_reading_next_http1_header(permit.transfer(), &on_header_received<RealLoop>);
+    CHECK(!conn.dynamic_endpoint_pinned());
+    CHECK_EQ(conn.dynamic_endpoint_addr_len, 0);
+
+    // End-to-end keep-alive: dynamic GET /api followed on same socket by static GET /static.
+    MiniOriginServer dyn_origin;
+    dyn_origin.keep_alive_resp = true;
+    MiniOriginServer static_origin;
+    REQUIRE(dyn_origin.start_v4("dyn-OK"));
+    REQUIRE(static_origin.start_v4("static-OK"));
+
+    auto e2e_cfg = make_mapped<RouteConfig>();
+    REQUIRE(e2e_cfg != nullptr);
+    auto u0 = e2e_cfg->add_upstream("dyn", INADDR_LOOPBACK, 1);
+    auto u1 = e2e_cfg->add_upstream("static", INADDR_LOOPBACK, static_origin.port);
+    REQUIRE(u0.has_value() && u0.value() == 0);
+    REQUIRE(u1.has_value() && u1.value() == 1);
+    REQUIRE(e2e_cfg->add_proxy("/dyn", 0, 0));
+    REQUIRE(e2e_cfg->add_proxy("/static", 0, 1));
+
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, dyn_origin.port, 1, 0, 0)};
+    REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+
+    DynamicLoopFixture<RealLoop> server;
+    if (server.start(e2e_cfg.get(), &updater.store())) {
+        const i32 fd = connect_to(server.port);
+        REQUIRE(fd >= 0);
+        timeval tv{};
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        static constexpr char kReq1[] =
+            "GET /dyn HTTP/1.1\r\nHost: t\r\nConnection: keep-alive\r\n\r\n";
+        static constexpr char kReq2[] =
+            "GET /static HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n";
+        REQUIRE(send_all(fd, kReq1, sizeof(kReq1) - 1));
+        char buf1[512]{};
+        const ssize_t n1 = recv(fd, buf1, sizeof(buf1) - 1, 0);
+        REQUIRE(n1 > 0);
+        buf1[n1] = '\0';
+        CHECK(strstr(buf1, "dyn-OK") != nullptr);
+
+        REQUIRE(send_all(fd, kReq2, sizeof(kReq2) - 1));
+        char buf2[512]{};
+        i64 total2 = 0;
+        while (total2 + 1 < static_cast<i64>(sizeof(buf2))) {
+            const ssize_t n2 =
+                recv(fd, buf2 + total2, sizeof(buf2) - 1 - static_cast<size_t>(total2), 0);
+            if (n2 <= 0) break;
+            total2 += n2;
+        }
+        buf2[total2] = '\0';
+        CHECK(strstr(buf2, "static-OK") != nullptr);
+        close(fd);
+        server.stop();
+    }
+    dyn_origin.stop();
+    static_origin.stop();
+}
+
+TEST(dynamic_endpoint_loop, h2_downstream_dynamic_switch_drain_and_v6_epoll) {
+    run_h2_dynamic_suite<RealLoop>(_tc);
+}
+
+#ifndef __APPLE__
+TEST(dynamic_endpoint_loop, h2_downstream_dynamic_switch_drain_and_v6_iouring) {
+    run_h2_dynamic_suite<IoUringEventLoop>(_tc);
+}
+#endif
+
+TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_closed) {
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const u8 kLoopback6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    const EndpointAddr eps[3] = {
+        EndpointAddr::make_ipv4(kLoopback4, 9001, 1, 0, 0),
+        EndpointAddr::make_ipv4(kLoopback4, 9002, 1, 0, 0),
+        EndpointAddr::make_ipv6(kLoopback6, 9003, 1, 0, 0),
+    };
+    REQUIRE(updater.apply_group_endpoints(0, eps, 3).has_value());
+
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+    loop->endpoint_table_store = &updater.store();
+    Connection conn{};
+
+    auto pinned_port = [&]() -> u16 {
+        if (conn.dynamic_endpoint_addr.ss_family == AF_INET) {
+            sockaddr_in v4{};
+            __builtin_memcpy(&v4, &conn.dynamic_endpoint_addr, sizeof(v4));
+            return ntohs(v4.sin_port);
+        }
+        if (conn.dynamic_endpoint_addr.ss_family == AF_INET6) {
+            sockaddr_in6 v6{};
+            __builtin_memcpy(&v6, &conn.dynamic_endpoint_addr, sizeof(v6));
+            return ntohs(v6.sin6_port);
+        }
+        return 0;
+    };
+
+    // RoundRobin rotates 9001 -> 9002 -> 9003.
+    ForwardLoadBalance rr{};
+    rr.site = 1;
+    rr.policy = LoadBalancePolicy::RoundRobin;
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    CHECK_EQ(pinned_port(), 9001u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    CHECK_EQ(pinned_port(), 9002u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    CHECK_EQ(pinned_port(), 9003u);
+
+    // ConsistentHash with valid digest is deterministic across repeated calls.
+    ForwardLoadBalance ch{};
+    ch.site = 1;
+    ch.policy = LoadBalancePolicy::ConsistentHash;
+    ch.hash_status = 1;
+    for (u8 i = 0; i < 32; ++i) ch.hash_digest[i] = static_cast<u8>(i + 1u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, ch));
+    const u16 first_port = pinned_port();
+    CHECK(first_port == 9001u || first_port == 9002u || first_port == 9003u);
+    for (i64 i = 0; i < 8; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, ch));
+        CHECK_EQ(pinned_port(), first_port);
+    }
+
+    // ConsistentHash without valid hash_status fails closed.
+    ForwardLoadBalance ch_bad = ch;
+    ch_bad.hash_status = 0;
+    CHECK(!loop->pin_dynamic_endpoint(conn, 0, ch_bad));
+    CHECK(!conn.dynamic_endpoint_pinned());
+    CHECK_EQ(conn.dynamic_endpoint_addr_len, 0);
+
+    // LeastRequests fails closed (multi-endpoint and single-endpoint).
+    ForwardLoadBalance lr{};
+    lr.site = 1;
+    lr.policy = LoadBalancePolicy::LeastRequests;
+    CHECK(!loop->pin_dynamic_endpoint(conn, 0, lr));
+    CHECK(!conn.dynamic_endpoint_pinned());
+
+    updater.reclaim_retired();
+    const EndpointAddr one[1] = {EndpointAddr::make_ipv4(kLoopback4, 9010, 1, 0, 0)};
+    REQUIRE(updater.apply_group_endpoints(0, one, 1).has_value());
+    CHECK(!loop->pin_dynamic_endpoint(conn, 0, lr));
+}
+
+TEST(dynamic_endpoint_loop, request_policy_materializes_dynamic_host_and_rejects_v6) {
+    MiniOriginServer origin_a;
+    REQUIRE(origin_a.start_v4("pol-A"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("api", INADDR_LOOPBACK, 1);  // placeholder port 1
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    REQUIRE(cfg->add_jit_handler("/pol", 0, &forward_fixed_strip_handler));
+
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, origin_a.port, 1, 0, 0)};
+    REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+
+    DynamicLoopFixture<RealLoop> server;
+    if (server.start(cfg.get(), &updater.store())) {
+        char resp[512]{};
+        REQUIRE(http_get_local_path(server.port, "/pol", resp, sizeof(resp)));
+        CHECK(strstr(resp, "200 OK") != nullptr);
+        CHECK(strstr(resp, "pol-A") != nullptr);
+
+        char expected_host[64]{};
+        snprintf(expected_host, sizeof(expected_host), "127.0.0.1:%u", origin_a.port);
+        char got_host[128]{};
+        origin_a.copy_last_host(got_host, sizeof(got_host));
+        CHECK_EQ(strcmp(got_host, expected_host), 0);
+
+        // IPv6 dynamic endpoint with endpoint-rewriting policy fails closed (no placeholder Host).
+        MiniOriginServer origin_v6;
+        if (origin_v6.start_v6("pol-V6")) {
+            updater.reclaim_retired();
+            const u8 kLoopback6[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+            const EndpointAddr v6_eps[1] = {
+                EndpointAddr::make_ipv6(kLoopback6, origin_v6.port, 1, 0, 0)};
+            REQUIRE(updater.apply_group_endpoints(0, v6_eps, 1).has_value());
+
+            char resp_v6[512]{};
+            REQUIRE(http_get_local_path(server.port, "/pol", resp_v6, sizeof(resp_v6)));
+            CHECK(strstr(resp_v6, "400") != nullptr);
+            CHECK_EQ(origin_v6.hits.load(std::memory_order_relaxed), 0);
+            origin_v6.stop();
+        }
+        server.stop();
+    }
+    origin_a.stop();
+
+    // Preserve-host policy remains usable with IPv6 dynamic endpoints.
+    static u8 recv_buf[2048];
+    static u8 send_buf[2048];
+    static constexpr char kReq[] = "GET /pol HTTP/1.1\r\nHost: client.test\r\n\r\n";
+    Connection conn{};
+    conn.reset();
+    ReceiveSliceFixture::slot(conn.recv_slice) =
+        SliceSlot::from_raw(recv_buf, SlicePool::kSliceSize);
+    conn.send_slice = SliceSlot::from_raw(send_buf, SlicePool::kSliceSize);
+    conn.recv_buf.bind(recv_buf, sizeof(recv_buf));
+    conn.send_buf.bind(send_buf, sizeof(send_buf));
+    REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(kReq), sizeof(kReq) - 1),
+               sizeof(kReq) - 1);
+    conn.req_header_end = sizeof(kReq) - 1;
+    conn.protocol = ConnProtocol::Http11;
+    conn.req_http_version = std::to_underlying(HttpVersion::Http11);
+    sockaddr_in6 v6{};
+    v6.sin6_family = AF_INET6;
+    v6.sin6_addr = in6addr_loopback;
+    v6.sin6_port = htons(8443);
+    __builtin_memcpy(&conn.dynamic_endpoint_addr, &v6, sizeof(v6));
+    conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in6)>().value();
+    CHECK(!apply_request_policy_for_target(
+        conn, sockaddr_in{}, true, std::to_underlying(RequestPolicyId::Http11FixedStrip)));
+    CHECK(apply_request_policy_for_target(
+        conn,
+        sockaddr_in{},
+        true,
+        std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase)));
+}
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
