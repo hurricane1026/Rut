@@ -792,6 +792,10 @@ public:
             cleanup(&self(), c);
             if (handle.valid() && resolve_conn(handle) != &c) return;
         }
+        if (c.ws_session_epoch_held) {
+            c.ws_session_epoch_held = false;
+            self().epoch_leave();
+        }
         self().close_conn_impl(c);
     }
     // Complete the server-role TCP write half once its WebSocket Close is

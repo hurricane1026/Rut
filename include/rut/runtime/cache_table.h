@@ -235,7 +235,8 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
                                           const i64* capacities,
                                           const u64* identities,
                                           i64 count,
-                                          const void* owner) {
+                                          const void* owner,
+                                          const u64* preserved_births = nullptr) {
     if (count < 0 || (count != 0 && (!capacities || !identities))) return;
     if (count > range_constant<CacheRegistry::kMaxInstances>().value())
         count = range_constant<CacheRegistry::kMaxInstances>().value();
@@ -286,9 +287,17 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
             i.value() < old_count &&
             reg.identities[i.index()].load(std::memory_order_relaxed) == identities[i.index()] &&
             reg.capacities[i.index()].load(std::memory_order_relaxed) == capacities[i.index()];
-        if (!same)
+        if (preserved_births != nullptr) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> preserved_gen{};
+            if (preserved_gen.try_set(preserved_births[i.index()])) {
+                reg.birth_generations[i.index()].store(
+                    preserved_gen.to<decltype(reg.birth_generations[0].load())>(),
+                    std::memory_order_relaxed);
+            }
+        } else if (!same) {
             reg.birth_generations[i.index()].store(
                 wrap_seq<GenerationSeqTag>(prev_gen).next(2).raw(), std::memory_order_relaxed);
+        }
         reg.capacities[i.index()].store(capacities[i.index()], std::memory_order_relaxed);
         reg.identities[i.index()].store(identities[i.index()], std::memory_order_relaxed);
     }
@@ -302,10 +311,11 @@ inline void cache_registry_publish_locked(CacheRegistry& reg,
 inline void cache_registry_publish(const i64* capacities,
                                    const u64* identities,
                                    i64 count,
-                                   const void* owner = nullptr) {
+                                   const void* owner = nullptr,
+                                   const u64* preserved_births = nullptr) {
     auto& reg = cache_registry();
     cache_registry_lock_writer(reg);
-    cache_registry_publish_locked(reg, capacities, identities, count, owner);
+    cache_registry_publish_locked(reg, capacities, identities, count, owner, preserved_births);
     cache_registry_unlock_writer(reg);
 }
 

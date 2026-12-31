@@ -154,7 +154,8 @@ inline void gauge_registry_publish_locked(GaugeRegistry& reg,
                                           const i64* capacities,
                                           const u64* identities,
                                           i64 count,
-                                          const void* owner) {
+                                          const void* owner,
+                                          const u64* preserved_births = nullptr) {
     if (count < 0 || (count != 0 && (!capacities || !identities))) return;
     if (count > GaugeRegistry::kMaxInstances) count = GaugeRegistry::kMaxInstances;
     const u64 prev_gen = reg.generation.fetch_add(1, std::memory_order_acq_rel);
@@ -174,13 +175,18 @@ inline void gauge_registry_publish_locked(GaugeRegistry& reg,
         range_int<0, GaugeRegistry::kMaxInstances> slot;
         if (!slot.try_set(i.value())) break;
         u64 birth = next_gen;
-        for (range_int<0, GaugeRegistry::kMaxInstances + 1> old; old.value() < old_count; ++old) {
-            range_int<0, GaugeRegistry::kMaxInstances> old_slot;
-            if (!old_slot.try_set(old.value())) break;
-            if (old_slot.at(old_identities) == identities[slot.index()] &&
-                old_slot.at(old_capacities) == capacities[slot.index()]) {
-                birth = old_slot.at(old_births);
-                break;
+        if (preserved_births != nullptr) {
+            birth = preserved_births[slot.index()];
+        } else {
+            for (range_int<0, GaugeRegistry::kMaxInstances + 1> old; old.value() < old_count;
+                 ++old) {
+                range_int<0, GaugeRegistry::kMaxInstances> old_slot;
+                if (!old_slot.try_set(old.value())) break;
+                if (old_slot.at(old_identities) == identities[slot.index()] &&
+                    old_slot.at(old_capacities) == capacities[slot.index()]) {
+                    birth = old_slot.at(old_births);
+                    break;
+                }
             }
         }
         slot.at(reg.birth_generations).store(birth, std::memory_order_relaxed);
@@ -195,10 +201,11 @@ inline void gauge_registry_publish_locked(GaugeRegistry& reg,
 inline void gauge_registry_publish(const i64* capacities,
                                    const u64* identities,
                                    i64 count,
-                                   const void* owner = nullptr) {
+                                   const void* owner = nullptr,
+                                   const u64* preserved_births = nullptr) {
     auto& reg = gauge_registry();
     gauge_registry_lock_writer(reg);
-    gauge_registry_publish_locked(reg, capacities, identities, count, owner);
+    gauge_registry_publish_locked(reg, capacities, identities, count, owner, preserved_births);
     gauge_registry_unlock_writer(reg);
 }
 

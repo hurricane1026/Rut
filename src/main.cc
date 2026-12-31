@@ -918,7 +918,10 @@ struct LiveProgramHotload {
     u16 upstream_dns_port = 53;
     range_int<-1, kMaxProgramSlots> active_slot = range_constant<-1>();
     range_int<-1, kMaxProgramSlots> staged_slot = range_constant<-1>();
+    NativeProgramRegistrySnapshot active_registry_snapshot{};
+    bool has_active_registry_snapshot = false;
     bool reclaim_barrier_pending = false;
+    bool reclaim_pins_pending = false;
 
     LiveProgramHotload(Shard<EventLoopType> (&shards_in)[N],
                        checked_index_range<N> shard_slots_in,
@@ -953,27 +956,42 @@ struct LiveProgramHotload {
         }
         active_slot = range_constant<-1>();
         staged_slot = range_constant<-1>();
+        has_active_registry_snapshot = false;
         reclaim_barrier_pending = false;
+        reclaim_pins_pending = false;
     }
 
-    void restore_active_registries() const noexcept {
+    void restore_active_registries() noexcept {
         range_int<0, kMaxProgramSlots> idx{};
         if (idx.try_set(active_slot.value()) && slots[idx.index()].program) {
-            activate_native_program(*slots[idx.index()].program);
+            if (has_active_registry_snapshot) {
+                restore_native_program_registries(*slots[idx.index()].program,
+                                                  active_registry_snapshot);
+            } else {
+                activate_native_program(*slots[idx.index()].program);
+            }
         } else if (startup_program != nullptr) {
-            activate_native_program(*startup_program);
+            if (has_active_registry_snapshot) {
+                restore_native_program_registries(*startup_program, active_registry_snapshot);
+            } else {
+                activate_native_program(*startup_program);
+            }
         }
+        has_active_registry_snapshot = false;
     }
 
     void finalize_commit_outcome(HotloadCommitState state) noexcept {
         if (state == HotloadCommitState::Ack) {
             active_slot = staged_slot;
             staged_slot = range_constant<-1>();
+            has_active_registry_snapshot = false;
+            reclaim_pins_pending = false;
             return;
         }
         if (state == HotloadCommitState::Nack || state == HotloadCommitState::NackRolledBack ||
             state == HotloadCommitState::Degraded) {
             staged_slot = range_constant<-1>();
+            if (state == HotloadCommitState::NackRolledBack) reclaim_pins_pending = false;
             restore_active_registries();
         }
     }
@@ -1043,6 +1061,8 @@ struct LiveProgramHotload {
         if (generation != 0u && generation != coordinator.candidate_generation())
             return HotloadUdsStatus::GenerationMismatch;
 
+        active_registry_snapshot = snapshot_native_program_registries();
+        has_active_registry_snapshot = true;
         range_int<0, kMaxProgramSlots> slot_idx{};
         if (slot_idx.try_set(staged_slot.value()) && slots[slot_idx.index()].program) {
             activate_native_program(*slots[slot_idx.index()].program);
@@ -1096,6 +1116,9 @@ struct LiveProgramHotload {
         if (state == HotloadCommitState::Ack) return HotloadUdsStatus::Ok;
         if (state == HotloadCommitState::NackRolledBack) return HotloadUdsStatus::RolledBack;
         if (state == HotloadCommitState::Degraded) return HotloadUdsStatus::Degraded;
+        if (state == HotloadCommitState::Pending ||
+            state == HotloadCommitState::ReconcilingRollback)
+            return HotloadUdsStatus::TransactionInFlight;
         return HotloadUdsStatus::PublishRejected;
     }
 
@@ -1130,7 +1153,7 @@ struct LiveProgramHotload {
         }
 
         if (coordinator.retired_count() == 0 || coordinator.phase() != HotloadPhase::Idle) return;
-        if (!reclaim_barrier_pending) {
+        if (!reclaim_barrier_pending && !reclaim_pins_pending) {
             if (barrier_busy) return;
             for (const auto i : shard_slots) {
                 i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
@@ -1138,22 +1161,29 @@ struct LiveProgramHotload {
             reclaim_barrier_pending = true;
             return;
         }
+        if (reclaim_barrier_pending) {
+            for (const auto i : shard_slots) {
+                if (i.at(shards).control.tls_barrier_pending.load(std::memory_order_acquire))
+                    return;
+            }
+            // All shards acknowledged the barrier: release shared barrier ownership
+            // immediately so SNI/TLS rotations are not blocked while long-lived pins drain.
+            reclaim_barrier_pending = false;
+            reclaim_pins_pending = true;
+        }
         bool still_referencing_old[N]{};
         for (const auto i : shard_slots) {
             const auto& shard = i.at(shards);
-            const bool kBarrierPending =
-                shard.control.tls_barrier_pending.load(std::memory_order_acquire);
             const i64 kPins = shard.epoch.active_pins.load(std::memory_order_acquire);
             const u64 kHttpActive =
                 __atomic_load_n(&shard.shard_metrics.requests_active, __ATOMIC_ACQUIRE);
             const u64 kGrpcActive =
                 __atomic_load_n(&shard.shard_metrics.grpc_active, __ATOMIC_ACQUIRE);
-            i.at(still_referencing_old) =
-                kBarrierPending || kPins > 0 || kHttpActive > 0u || kGrpcActive > 0u;
+            i.at(still_referencing_old) = kPins > 0 || kHttpActive > 0u || kGrpcActive > 0u;
         }
         [[maybe_unused]] const i64 kReclaimed = coordinator.reclaim_retired(still_referencing_old);
         if (coordinator.retired_count() == 0) {
-            reclaim_barrier_pending = false;
+            reclaim_pins_pending = false;
         }
     }
 

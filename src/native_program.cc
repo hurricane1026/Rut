@@ -1105,7 +1105,9 @@ namespace {
                                     routes_only);
 }
 
-void activate_native_program(const NativeProgram& p) {
+namespace {
+void publish_native_program_registries(const NativeProgram& p,
+                                       const NativeProgramRegistrySnapshot* snapshot) {
     i64 caps[RouteConfig::kMaxCacheInstances]{};
     u64 ids[RouteConfig::kMaxCacheInstances]{};
     for (::safecpp::range_int<0> i; i < range_int{p.config.cache_instance_count}.value(); ++i) {
@@ -1113,7 +1115,11 @@ void activate_native_program(const NativeProgram& p) {
         caps[i.index()] = e.capacity;
         ids[i.index()] = cache_instance_identity(e.name, e.name_len);
     }
-    cache_registry_publish(caps, ids, p.config.cache_instance_count, &p);
+    cache_registry_publish(caps,
+                           ids,
+                           p.config.cache_instance_count,
+                           &p,
+                           snapshot != nullptr ? snapshot->cache_births : nullptr);
     using HashCount = range_int<0, RouteConfig::kMaxHashInstances + 1>;
     using HashSlot = range_int<0, RouteConfig::kMaxHashInstances>;
     i64 hcaps[RouteConfig::kMaxHashInstances]{};
@@ -1134,7 +1140,13 @@ void activate_native_program(const NativeProgram& p) {
         slot.at(hids) = hash_instance_identity(e.name, e.name_len, kind);
         slot.at(hmax_kbs) = e.max_key_bytes;
     }
-    hash_registry_publish(hcaps, hids, hkinds, hmax_kbs, hash_count.value(), &p);
+    hash_registry_publish(hcaps,
+                          hids,
+                          hkinds,
+                          hmax_kbs,
+                          hash_count.value(),
+                          &p,
+                          snapshot != nullptr ? snapshot->hash_births : nullptr);
     range_int<0, RouteConfig::kMaxGaugeInstances + 1> gauge_count;
     if (!gauge_count.try_set(p.config.gauge_instance_count)) return;
     i64 gcaps[RouteConfig::kMaxGaugeInstances]{};
@@ -1147,7 +1159,11 @@ void activate_native_program(const NativeProgram& p) {
         slot.at(gcaps) = e.capacity;
         slot.at(gids) = gauge_instance_identity(e.name, e.name_len);
     }
-    gauge_registry_publish(gcaps, gids, gauge_count.value(), &p);
+    gauge_registry_publish(gcaps,
+                           gids,
+                           gauge_count.value(),
+                           &p,
+                           snapshot != nullptr ? snapshot->gauge_births : nullptr);
     i64 scaps[RouteConfig::kMaxSetInstances]{};
     u64 sids[RouteConfig::kMaxSetInstances]{};
     CidrSetKind skinds[RouteConfig::kMaxSetInstances]{};
@@ -1161,6 +1177,65 @@ void activate_native_program(const NativeProgram& p) {
         slot.at(sids) = cidr_set_instance_identity(e.name, e.name_len);
         slot.at(skinds) = cidr_set_kind_from_u8(e.kind);
     }
-    cidr_set_registry_publish(scaps, sids, skinds, set_count.value(), &p);
+    cidr_set_registry_publish(scaps,
+                              sids,
+                              skinds,
+                              set_count.value(),
+                              &p,
+                              snapshot != nullptr ? snapshot->set_births : nullptr);
+}
+}  // namespace
+
+void activate_native_program(const NativeProgram& p) {
+    publish_native_program_registries(p, nullptr);
+}
+
+[[nodiscard]] NativeProgramRegistrySnapshot snapshot_native_program_registries() {
+    NativeProgramRegistrySnapshot snap{};
+    {
+        auto& reg = cache_registry();
+        cache_registry_lock_writer(reg);
+        for (const auto idx : checked_index_range<RouteConfig::kMaxCacheInstances>::constant<
+                 RouteConfig::kMaxCacheInstances>()) {
+            idx.at(snap.cache_births) =
+                range_int{idx.at(reg.birth_generations).load(std::memory_order_relaxed)}.to_u64();
+        }
+        cache_registry_unlock_writer(reg);
+    }
+    {
+        auto& reg = hash_registry();
+        hash_registry_lock_writer(reg);
+        for (const auto idx : checked_index_range<RouteConfig::kMaxHashInstances>::constant<
+                 RouteConfig::kMaxHashInstances>()) {
+            idx.at(snap.hash_births) =
+                idx.at(reg.birth_generations).load(std::memory_order_relaxed);
+        }
+        hash_registry_unlock_writer(reg);
+    }
+    {
+        auto& reg = gauge_registry();
+        gauge_registry_lock_writer(reg);
+        for (const auto idx : checked_index_range<RouteConfig::kMaxGaugeInstances>::constant<
+                 RouteConfig::kMaxGaugeInstances>()) {
+            idx.at(snap.gauge_births) =
+                idx.at(reg.birth_generations).load(std::memory_order_relaxed);
+        }
+        gauge_registry_unlock_writer(reg);
+    }
+    {
+        auto& reg = cidr_set_registry();
+        cidr_set_registry_lock_writer(reg);
+        for (const auto idx : checked_index_range<RouteConfig::kMaxSetInstances>::constant<
+                 RouteConfig::kMaxSetInstances>()) {
+            idx.at(snap.set_births) = idx.at(reg.birth_generations).load(std::memory_order_relaxed);
+        }
+        cidr_set_registry_unlock_writer(reg);
+    }
+    return snap;
+}
+
+void restore_native_program_registries(const NativeProgram& p,
+                                       const NativeProgramRegistrySnapshot& snapshot) {
+    publish_native_program_registries(p, &snapshot);
 }
 }  // namespace rut

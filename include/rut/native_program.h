@@ -48,5 +48,14 @@ bool export_ebpf_bytecode(const NativeProgram& program,
                           const char* prefix,
                           char* error,
                           u32 error_size);
+struct NativeProgramRegistrySnapshot {
+    u64 cache_births[RouteConfig::kMaxCacheInstances]{};
+    u64 hash_births[RouteConfig::kMaxHashInstances]{};
+    u64 gauge_births[RouteConfig::kMaxGaugeInstances]{};
+    u64 set_births[RouteConfig::kMaxSetInstances]{};
+};
 void activate_native_program(const NativeProgram& program);
+[[nodiscard]] NativeProgramRegistrySnapshot snapshot_native_program_registries();
+void restore_native_program_registries(const NativeProgram& program,
+                                       const NativeProgramRegistrySnapshot& snapshot);
 }  // namespace rut

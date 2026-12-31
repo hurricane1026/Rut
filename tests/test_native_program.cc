@@ -43,6 +43,7 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/jwe_binding.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
@@ -4991,4 +4992,46 @@ TEST(native_program, load_native_program_from_bytes_rejects_unframed_and_build_m
         CHECK(owner.p->library == nullptr);
         CHECK_EQ(owner.p->artifact_fd, -1);
     }
+}
+
+TEST(native_program, restore_registries_preserves_hash_birth_generation_on_failed_commit) {
+    Program active;
+    Program candidate;
+    REQUIRE(active.p && candidate.p);
+
+    active.p->config.hash_instance_count = 1;
+    memcpy(active.p->config.hash_instances[0].name, "sessions", 8);
+    active.p->config.hash_instances[0].name_len = 8;
+    active.p->config.hash_instances[0].capacity = 64;
+    active.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    active.p->config.hash_instances[0].max_key_bytes = 64;
+
+    candidate.p->config.hash_instance_count = 1;
+    memcpy(candidate.p->config.hash_instances[0].name, "other_hash", 10);
+    candidate.p->config.hash_instances[0].name_len = 10;
+    candidate.p->config.hash_instances[0].capacity = 128;
+    candidate.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    candidate.p->config.hash_instances[0].max_key_bytes = 64;
+
+    // 1. Activate initial program and record its Hash birth generation.
+    activate_native_program(*active.p);
+    auto& reg = hash_registry();
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 1);
+    const u64 kInitialBirth = reg.birth_generations[0].load(std::memory_order_acquire);
+    CHECK(kInitialBirth != 0u);
+
+    // 2. Snapshot registries, publish candidate, then simulate failed commit destroying candidate
+    //    (which unpublishes the registry to empty).
+    const NativeProgramRegistrySnapshot kSnap = snapshot_native_program_registries();
+    activate_native_program(*candidate.p);
+    CHECK_NE(reg.birth_generations[0].load(std::memory_order_acquire), kInitialBirth);
+    candidate.p->destroy();
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 0);
+
+    // 3. Restoring active program must preserve the exact original birth generation so existing
+    //    shard Hash tables are never wiped.
+    restore_native_program_registries(*active.p, kSnap);
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 1);
+    CHECK_EQ(reg.owner.load(std::memory_order_acquire), reinterpret_cast<uintptr_t>(active.p));
+    CHECK_EQ(reg.birth_generations[0].load(std::memory_order_acquire), kInitialBirth);
 }

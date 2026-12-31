@@ -553,7 +553,8 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
                                          const HashKeyKind* key_kinds,
                                          const i64* max_key_bytes,
                                          i64 count,
-                                         const void* owner) {
+                                         const void* owner,
+                                         const u64* preserved_births = nullptr) {
     using InstanceCount = range_int<0, HashRegistry::kMaxInstances + 1>;
     using InstanceSlot = range_int<0, HashRegistry::kMaxInstances>;
     if (count < 0 || (count != 0 && (!capacities || !identities || !key_kinds || !max_key_bytes)))
@@ -600,7 +601,12 @@ inline void hash_registry_publish_locked(HashRegistry& reg,
             slot.at(reg.key_kinds).load(std::memory_order_relaxed) == kind_raw &&
             slot.at(reg.max_key_bytes).load(std::memory_order_relaxed) ==
                 max_key_bytes[slot.index()];
-        if (!same) slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        if (preserved_births != nullptr) {
+            slot.at(reg.birth_generations)
+                .store(preserved_births[slot.index()], std::memory_order_relaxed);
+        } else if (!same) {
+            slot.at(reg.birth_generations).store(next_gen, std::memory_order_relaxed);
+        }
         slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
         slot.at(reg.identities).store(identities[slot.index()], std::memory_order_relaxed);
         slot.at(reg.key_kinds).store(kind_raw, std::memory_order_relaxed);
@@ -616,11 +622,12 @@ inline void hash_registry_publish(const i64* capacities,
                                   const HashKeyKind* key_kinds,
                                   const i64* max_key_bytes,
                                   i64 count,
-                                  const void* owner = nullptr) {
+                                  const void* owner = nullptr,
+                                  const u64* preserved_births = nullptr) {
     auto& reg = hash_registry();
     hash_registry_lock_writer(reg);
     hash_registry_publish_locked(
-        reg, capacities, identities, key_kinds, max_key_bytes, count, owner);
+        reg, capacities, identities, key_kinds, max_key_bytes, count, owner, preserved_births);
     hash_registry_unlock_writer(reg);
 }
 

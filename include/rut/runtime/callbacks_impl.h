@@ -14824,6 +14824,13 @@ void on_ws_101_sent(void* lp, Connection& conn, IoEvent ev) {
     // its whole lifetime and shed later requests with 503.
     release_upstream_slot(loop, conn);
     loop->epoch_leave();
+    // Retain a session-scoped epoch pin for the upgraded WebSocket lifetime so
+    // live program hotload never unloads ws_handler / ws_close_handler or
+    // borrowed config views before close_conn() tears down the session.
+    if (!conn.ws_session_epoch_held) {
+        conn.ws_session_epoch_held = true;
+        loop->epoch_enter();
+    }
     u32 kRemaining = conn.upstream_recv_buf.len();
     if (kRemaining >= conn.ws_upgrade_response_len) {
         conn.upstream_send_len = conn.ws_upgrade_response_len;
