@@ -36791,10 +36791,8 @@ TEST(route, forward_response_policy_upstream_order_wire) {
              nullptr,
              0);
 
-    // A chunked upstream response is never admitted by this framing-strict
-    // serializer (exactly one Content-Length, not chunked): the request
-    // fails closed with the shared 502 fallback, never exposing chunked
-    // framing downstream.
+    // E1: a valid single `Transfer-Encoding: chunked` upstream response is
+    // admitted under `header_order: .upstream` and streamed downstream.
     {
         static constexpr char kChunkedUpstream[] =
             "HTTP/1.1 200 OK\r\n"
@@ -36805,15 +36803,51 @@ TEST(route, forward_response_policy_upstream_order_wire) {
         chunked_backend.response_len = sizeof(kChunkedUpstream) - 1;
         static constexpr char kChunkedClient[] =
             "GET /chunked HTTP/1.1\r\nHost: client.example\r\n\r\n";
-        i32 client = connect_to(proxy.port);
+        const auto client = connect_to(proxy.port);
         REQUIRE_GE(client, 0);
         REQUIRE(send_all(client, kChunkedClient, sizeof(kChunkedClient) - 1));
         char response[512];
-        const i32 response_read = recv_timeout(client, response, sizeof(response), 2000);
+        size_t response_len = 0;
+        while (response_len < sizeof(response) &&
+               !buf_contains(response, response_len, "0\r\n\r\n", 5)) {
+            const auto n = recv_timeout(
+                client,
+                response + response_len,
+                rut::test::checked_test_difference<size_t>(sizeof(response), response_len),
+                2000);
+            if (n <= 0) break;
+            rut::test::add_test_count(response_len, static_cast<size_t>(n));
+        }
+        close(client);
+        CHECK_GT(response_len, 0u);
+        CHECK(buf_contains(response, response_len, "HTTP/1.1 200 OK\r\n", 17));
+        CHECK(buf_contains(response, response_len, "transfer-encoding: chunked\r\n", 28));
+        CHECK(buf_contains(response, response_len, "5\r\nhello\r\n0\r\n\r\n", 15));
+    }
+
+    // Ambiguous framing (both Transfer-Encoding and Content-Length) still
+    // fails closed with the shared 502 fallback, never exposing the body.
+    {
+        static constexpr char kAmbiguousTeUpstream[] =
+            "HTTP/1.1 200 OK\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "Content-Length: 5\r\n"
+            "\r\n"
+            "5\r\nhello\r\n0\r\n\r\n";
+        chunked_backend.response = kAmbiguousTeUpstream;
+        chunked_backend.response_len = sizeof(kAmbiguousTeUpstream) - 1;
+        static constexpr char kChunkedClient[] =
+            "GET /chunked HTTP/1.1\r\nHost: client.example\r\n\r\n";
+        const auto client = connect_to(proxy.port);
+        REQUIRE_GE(client, 0);
+        REQUIRE(send_all(client, kChunkedClient, sizeof(kChunkedClient) - 1));
+        char response[512];
+        const auto response_read = recv_timeout(client, response, sizeof(response), 2000);
         close(client);
         CHECK_GT(response_read, 0);
-        CHECK(buf_contains(response, static_cast<u32>(response_read), "502", 3));
-        CHECK_FALSE(buf_contains(response, static_cast<u32>(response_read), "hello", 5));
+        const auto response_len = static_cast<size_t>(response_read);
+        CHECK(buf_contains(response, response_len, "502", 3));
+        CHECK_FALSE(buf_contains(response, response_len, "hello", 5));
     }
 }
 
