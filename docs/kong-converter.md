@@ -16,6 +16,12 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   all-zero target weights, ACL without authentication, colliding route keys,
   overlapping header-constrained routes shadowing a broader fallback (including
   wildcard host overlap such as `api.example.test` vs `*.example.test`),
+  cross-scope host-precedence conflicts where Rut's `exact > wildcard > none`
+  ordering disagrees with Kong (`OVERLAPPING_HOST_PRECEDENCE_CONFLICT`),
+  route `headers` predicates without `--allow-first-header-match` /
+  `Options{AllowFirstHeaderMatch: true}`
+  (`UNSUPPORTED_MULTI_VALUE_HEADER_PREDICATE`; Rut `req.header` only checks the
+  first occurrence while Kong checks all repeated fields),
   `rate-limiting` omitted or `"consumer"` `limit_by` (`UNSUPPORTED_LIMIT_BY`;
   Kong defaults to `"consumer"`), `rate-limiting` without
   `--allow-gcra-rate-limiting` / `Options{AllowGcraRateLimiting: true}`
@@ -64,7 +70,7 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 |---|---|---|
 | Weighted `upstreams` + weight `0` disablement | `upstream { backends: ["ip:port": w, ...] }` + `.roundRobin` | Verified (`3:1:0` -> `6:2:0` across 8 requests) |
 | `consistent-hashing` (`hash_on: header` / `ip`) | `forward(..., load_balance: .consistentHash, hash_key: hash_key \| req.remoteAddr, hash_seed:)` (`hash_fallback` and mutated `hash_on_header` fail closed) | Verified (6/6 sticky to same backend for `header`; unit-verified for `ip`) |
-| Host / Method / Header / Path / Protocol routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (rejects overlapping broader fallback routes), non-root paths gated by `--allow-segment-prefix-paths`, `target_transform: { ..., mode: .rawPrefix }` (branches on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items` -> `/`, `/v1/items?a=1` -> `/?a=1`, `/v1/items/sku-9` -> `/sku-9`, `X-Variant: BLUE`, `/api/orders/../other` & `/api/orders//item` -> `400`, `protocols: ["https"]` -> `426` on plaintext HTTP, `Host` preserved or rewritten) |
+| Host / Method / Header / Path / Protocol routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (requires `--allow-first-header-match`; rejects overlapping broader fallback routes and cross-scope host-precedence conflicts), non-root paths gated by `--allow-segment-prefix-paths`, `target_transform: { ..., mode: .rawPrefix }` (branches on `req.pathOnly` for non-trailing-slash `strip_path` and for root `/` with non-trailing-slash `service.path`) | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items` -> `/`, `/v1/items?a=1` -> `/?a=1`, `/v1/items/sku-9` -> `/sku-9`, `/` -> `/base`, `/?x=1` -> `/base?x=1`, `/items` -> `/base/items`, `X-Variant: BLUE`, `/api/orders/../other` & `/api/orders//item` -> `400`, `protocols: ["https"]` -> `426` on plaintext HTTP, `Host` preserved or rewritten) |
 | `request-transformer` (global / service / route override, `append`) | Pre-guard `req.remove(...)` / `req.set(...)` / `req.add(...)` (`$(...)` templates, `replace`, or `add` without matching `remove` fail closed) | Verified (`global` < `service` < `route`, spoofed headers stripped) |
 | `response-transformer` (`remove`, `add`+`remove`, `append`) | `chain ... { after ... }` (`resp.remove`, `resp.set`, `resp.add`; `replace` or `add` without matching `remove` fails closed) | Verified (`X-Internal` stripped, `X-Powered-By` added, multiple `Set-Cookie` appends preserved) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `Content-Type` when `content_type` is set | Verified (`403 {"message":"denied"}` with `Content-Type: application/json`, zero upstream hits) |
@@ -119,6 +125,7 @@ go build -o /tmp/rut-kong-translate ./cmd/rut-kong-translate
   --allow-gcra-rate-limiting \
   --allow-header-only-hide-credentials \
   --allow-broad-proxy-cache \
+  --allow-first-header-match \
   --input examples/classic-gateway.json \
   --out-rut /tmp/classic-gateway.rut \
   --listen 127.0.0.1:8080

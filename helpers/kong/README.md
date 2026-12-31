@@ -18,7 +18,7 @@ idiomatic `.rut` source code.
 |---|---|
 | `services` (single host / Kong `upstreams`) | `upstream <name> { host: ..., port: ... }` / `backends: ["ip:port": weight, ...]` (explicit `connect_timeout`, `read_timeout`, `write_timeout`, `retries` fail closed) |
 | `upstreams` (`round-robin`, `consistent-hashing`) | `forward(up, load_balance: .roundRobin \| .consistentHash, hash_key: req.header(...) \| req.remoteAddr, hash_seed: ...)` (`hash_fallback` and mutated `hash_on_header` fail closed) |
-| `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (regex `~*` predicates and overlapping broader fallback routes, including wildcard hosts, fail closed), non-root paths fail closed unless `--allow-segment-prefix-paths` is passed, `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
+| `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (requires `--allow-first-header-match`; regex `~*` predicates, overlapping broader fallback routes including wildcard hosts, and cross-scope host-precedence conflicts fail closed), non-root paths fail closed unless `--allow-segment-prefix-paths` is passed, `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path` and root `/` with non-trailing-slash `service.path`), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
 | `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; `$(...)` templates and `replace.headers` fail closed), `req.add(...)` (for `append.headers`); runs after `correlation-id` when paired |
 | `response-transformer` | `chain ... { after ... }` with `resp.remove(...)`, `resp.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `resp.add(...)` (for `append.headers`) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `resp.set("Content-Type", ...)` when `content_type` is set |
@@ -44,6 +44,7 @@ go build ./cmd/rut-kong-translate
 # Pass --allow-gcra-rate-limiting to lower Kong rate-limiting to Rut continuous GCRA @rateLimit
 # Pass --allow-header-only-hide-credentials to accept header-only key-auth hide_credentials scrubbing
 # Pass --allow-broad-proxy-cache to accept @cache without Kong's default content_type/response_code filters
+# Pass --allow-first-header-match to accept first-occurrence-only route header matching
 ```
 
 ## Verification

@@ -142,6 +142,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		AllowGcraRateLimiting:          true,
 		AllowHeaderOnlyHideCredentials: true,
 		AllowBroadProxyCache:           true,
+		AllowFirstHeaderMatch:          true,
 	})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
@@ -501,9 +502,14 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `target_transform: { strip_prefix: "/", replace_prefix: "/base/", mode: .rawPrefix }`
-		if !strings.Contains(res.RutSource, want) {
-			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		for _, want := range []string{
+			`if req.pathOnly == "/"`,
+			`target_transform: { strip_prefix: "/", replace_prefix: "/base", mode: .rawPrefix }`,
+			`target_transform: { strip_prefix: "/", replace_prefix: "/base/", mode: .rawPrefix }`,
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
 		}
 	})
 
@@ -599,9 +605,14 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `target_transform: { strip_prefix: "/", replace_prefix: "/base%2Ftenant/", mode: .rawPrefix }`
-		if !strings.Contains(res.RutSource, want) {
-			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		for _, want := range []string{
+			`if req.pathOnly == "/"`,
+			`target_transform: { strip_prefix: "/", replace_prefix: "/base%2Ftenant", mode: .rawPrefix }`,
+			`target_transform: { strip_prefix: "/", replace_prefix: "/base%2Ftenant/", mode: .rawPrefix }`,
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
 		}
 	})
 
@@ -645,7 +656,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowFirstHeaderMatch: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -874,6 +885,7 @@ func TestFailClosedDiagnostics(t *testing.T) {
 		wantCode              string
 		allowSegmentPrefix    bool
 		allowGcraRateLimiting bool
+		allowFirstHeaderMatch bool
 	}{
 		{
 			name:     "unknown json field",
@@ -1025,8 +1037,9 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode:           "OVERLAPPING_HEADER_ROUTE",
-			allowSegmentPrefix: true,
+			wantCode:              "OVERLAPPING_HEADER_ROUTE",
+			allowSegmentPrefix:    true,
+			allowFirstHeaderMatch: true,
 		},
 		{
 			name: "overlapping header route shadows trailing-slash canonical duplicate",
@@ -1041,8 +1054,9 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode:           "OVERLAPPING_HEADER_ROUTE",
-			allowSegmentPrefix: true,
+			wantCode:              "OVERLAPPING_HEADER_ROUTE",
+			allowSegmentPrefix:    true,
+			allowFirstHeaderMatch: true,
 		},
 		{
 			name: "duplicate route key across trailing slash canonicalization",
@@ -1416,7 +1430,55 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode: "OVERLAPPING_HEADER_ROUTE",
+			wantCode:              "OVERLAPPING_HEADER_ROUTE",
+			allowFirstHeaderMatch: true,
+		},
+		{
+			name: "exact-host all-method conflicts with wildcard-host GET route",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "wildcard_auth", "hosts": ["*.example.test"], "paths": ["/"], "methods": ["GET"]},
+						{"name": "exact_open", "hosts": ["api.example.test"], "paths": ["/"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+		},
+		{
+			name: "exact-host root conflicts with hostless longer path route",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "exact_root", "hosts": ["api.example.test"], "paths": ["/"], "methods": ["GET"]},
+						{"name": "hostless_deep", "paths": ["/api/v1"], "methods": ["GET"]}
+					]
+				}]
+			}`,
+			wantCode:           "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "route header predicate first-match rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "hdr",
+						"paths": ["/"],
+						"headers": {"X-Tenant": ["blue"]}
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_MULTI_VALUE_HEADER_PREDICATE",
 		},
 		{
 			name: "global rate-limiting still counts route with disabled override",
@@ -1484,6 +1546,7 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			res, err := Translate(cfg, Options{
 				AllowSegmentPrefixPaths: tc.allowSegmentPrefix,
 				AllowGcraRateLimiting:   tc.allowGcraRateLimiting,
+				AllowFirstHeaderMatch:   tc.allowFirstHeaderMatch,
 			})
 			if err == nil {
 				t.Fatalf("expected diagnostic %s, got success:\n%s", tc.wantCode, res.RutSource)

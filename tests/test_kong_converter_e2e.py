@@ -370,6 +370,18 @@ def build_classic_kong_config(ports):
                     }
                 ],
             },
+            {
+                "name": "root-base",
+                "url": f"http://127.0.0.1:{ports['fallback']}/base",
+                "routes": [
+                    {
+                        "name": "root-base-route",
+                        "hosts": ["base.example.test"],
+                        "paths": ["/"],
+                        "preserve_host": True,
+                    }
+                ],
+            },
         ],
     }
 
@@ -396,6 +408,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                     "--allow-gcra-rate-limiting",
                     "--allow-header-only-hide-credentials",
                     "--allow-broad-proxy-cache",
+                    "--allow-first-header-match",
                     "--input",
                     str(kong_json),
                     "--out-rut",
@@ -642,6 +655,14 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 sticky.add(tdata["origin"])
             assert len(sticky) == 1, f"consistent-hashing was not sticky: {sticky}"
             results.append(f"@host + header routing + preserve_host + strip_path (exact/query/descendant) + consistent-hashing (sticky to {next(iter(sticky))}): OK")
+
+            # 11. service.path without trailing slash on root route preserves exact vs descendant slash semantics
+            for req_path, want_path in (("/", "/base"), ("/?x=1", "/base?x=1"), ("/items", "/base/items")):
+                st, _, body = http_req(listen_port, "GET", req_path, headers={"Host": "base.example.test"})
+                assert st == 200, f"expected 200 for root-base {req_path}, got {st}: {body}"
+                bdata = json.loads(body)
+                assert bdata["path"] == want_path, f"root-base path mismatch for {req_path}: got {bdata['path']}, want {want_path}"
+            results.append("service.path root slash semantics (/ -> /base, /?x=1 -> /base?x=1, /items -> /base/items): OK")
 
             print(f"[{backend}] ALL {len(results)} CLASSIC KONG SCENARIOS PASSED:")
             for r in results:

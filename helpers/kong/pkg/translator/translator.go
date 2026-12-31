@@ -51,6 +51,10 @@ type Options struct {
 	// Rut @cache does not enforce Kong's default content_type restriction
 	// (["text/plain", "application/json"]).
 	AllowBroadProxyCache bool
+	// AllowFirstHeaderMatch allows lowering route header predicates using Rut
+	// req.header (which only inspects the first occurrence, whereas Kong checks
+	// every repeated header field).
+	AllowFirstHeaderMatch bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -443,6 +447,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".path_handling", "UNSUPPORTED_PATH_HANDLING",
 					fmt.Sprintf("route %q path_handling %q unsupported (only v0 supported)", rt.Name, rt.PathHandling))
 			}
+			if hasHeaderPredicate(rt.Headers) && !opts.AllowFirstHeaderMatch {
+				addDiag(rloc+".headers", "UNSUPPORTED_MULTI_VALUE_HEADER_PREDICATE",
+					fmt.Sprintf("route %q uses header predicates, but Rut req.header only inspects the first occurrence while Kong checks all repeated header fields; pass --allow-first-header-match / Options{AllowFirstHeaderMatch: true} to opt in", rt.Name))
+			}
 			if !opts.AllowSegmentPrefixPaths {
 				for _, p := range rt.Paths {
 					if strings.HasPrefix(p, "/") && p != "/" {
@@ -604,6 +612,68 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		if rs.plugins.rateLimiting != nil && rateLimitCounts[rs.rateLimitScope] > 1 {
 			addDiag(rs.routeLoc+".plugins.rate-limiting", "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
 				fmt.Sprintf("route %q shares rate-limiting scope %q across %d emitted Rut routes; shared rate-limit budgets across multiple routes, hosts, methods, or paths are unsupported", rs.route.Name, rs.rateLimitScope, rateLimitCounts[rs.rateLimitScope]))
+		}
+	}
+	// Reject pairs where Rut's host-rank-first selection (exact > wildcard > none)
+	// would pick a route that Kong's traditional router ranks below an overlapping
+	// broader-host route (e.g. exact-host all-method "/" vs wildcard-host "GET /").
+	for i, rs := range routeSpecs {
+		hasHdrA := hasHeaderPredicate(rs.route.Headers)
+		for j, other := range routeSpecs {
+			if i == j {
+				continue
+			}
+			hasHdrB := hasHeaderPredicate(other.route.Headers)
+			reported := false
+			for _, hA := range expandRouteHosts(rs.route) {
+				if reported {
+					break
+				}
+				rankA := kongHostRank(hA)
+				for _, mA := range expandRouteMethods(rs) {
+					if reported {
+						break
+					}
+					for _, pA := range expandRoutePaths(rs.route) {
+						if reported {
+							break
+						}
+						for _, hB := range expandRouteHosts(other.route) {
+							rankB := kongHostRank(hB)
+							if rankA <= rankB || !hostsOverlap(hA, hB) {
+								continue
+							}
+							for _, mB := range expandRouteMethods(other) {
+								if mA != "" && mB != "" && mA != mB {
+									continue
+								}
+								for _, pB := range expandRoutePaths(other.route) {
+									if !pathsOverlap(pA, pB) {
+										continue
+									}
+									moreSpecificMethod := mB != "" && mA == ""
+									longerPath := len(canonicalRoutePath(pB)) > len(canonicalRoutePath(pA))
+									moreCriteria := kongCriteriaCount(hB, mB, pB, hasHdrB) > kongCriteriaCount(hA, mA, pA, hasHdrA)
+									extraHeaders := hasHdrB && !hasHdrA
+									if moreSpecificMethod || longerPath || moreCriteria || extraHeaders {
+										addDiag(rs.routeLoc, "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+											fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut host-scope selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
+												rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
+										reported = true
+										break
+									}
+								}
+								if reported {
+									break
+								}
+							}
+							if reported {
+								break
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	for i, rs := range routeSpecs {
@@ -1761,6 +1831,20 @@ func emitForwardIndented(
 		if !strings.HasPrefix(sp, "/") {
 			sp = "/" + sp
 		}
+		if routePath == "/" && !strings.HasSuffix(sp, "/") {
+			b.WriteString(fmt.Sprintf("%sif req.pathOnly == \"/\" {\n", indent))
+			exactArgs := append(append([]string{}, args...), fmt.Sprintf(
+				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
+				sp))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(exactArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
+			descArgs := append(append([]string{}, args...), fmt.Sprintf(
+				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
+				sp+"/"))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(descArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s}\n", indent))
+			return
+		}
 		args = append(args, fmt.Sprintf(
 			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
 			strings.TrimRight(sp, "/")+"/"))
@@ -2013,6 +2097,38 @@ func routeProtocolGuard(protocols []string) string {
 		return "guard !req.isTls else { return 404 }"
 	}
 	return ""
+}
+
+func kongHostRank(h string) int {
+	h = normalizeKongHost(h)
+	if h == "" {
+		return 0
+	}
+	if strings.HasPrefix(h, "*.") || strings.HasSuffix(h, ".*") {
+		return 1
+	}
+	return 2
+}
+
+func kongCriteriaCount(h, m, p string, hasHeaders bool) int {
+	n := 0
+	if normalizeKongHost(h) != "" {
+		n++
+	}
+	if m != "" {
+		n++
+	}
+	if p != "" {
+		n++
+	}
+	if hasHeaders {
+		n++
+	}
+	return n
+}
+
+func pathsOverlap(a, b string) bool {
+	return routePathCovers(a, b) || routePathCovers(b, a)
 }
 
 func normalizeKongHost(h string) string {
