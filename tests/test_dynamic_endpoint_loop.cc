@@ -235,8 +235,10 @@ struct MiniOriginServer {
             break;
         const ssize_t n = recv(fd, out + total.index(), rem_range.to_u64(), 0);
         if (n <= 0) break;
-        i64 next_total = 0;
-        if (!try_sum(total.value(), i64{n}, &next_total) || !total.try_set(next_total)) break;
+        range_int<1, 4096> chunk{};
+        if (!chunk.try_set(n) || chunk > rem_range ||
+            !total.try_set_at_most(total + chunk, cap_limit))
+            break;
     }
     out[total.index()] = '\0';
     close(fd);
@@ -260,8 +262,9 @@ struct MiniOriginServer {
             return false;
         const ssize_t n = send(fd, p + sent_total.index(), rem_range.to_u64(), 0);
         if (n <= 0) return false;
-        i64 next_sent = 0;
-        if (!try_sum(sent_total.value(), i64{n}, &next_sent) || !sent_total.try_set(next_sent))
+        range_int<1, 65536> chunk{};
+        if (!chunk.try_set(n) || chunk > rem_range ||
+            !sent_total.try_set_at_most(sent_total + chunk, bounded_len))
             return false;
     }
     return true;
@@ -279,8 +282,10 @@ struct MiniOriginServer {
             return false;
         const ssize_t n = recv(fd, buf + got.index(), rem_range.to_u64(), 0);
         if (n <= 0) return false;
-        i64 next_got = 0;
-        if (!try_sum(got.value(), i64{n}, &next_got) || !got.try_set(next_got)) return false;
+        range_int<1, 65536> chunk{};
+        if (!chunk.try_set(n) || chunk > rem_range ||
+            !got.try_set_at_most(got + chunk, bounded_len))
+            return false;
     }
     return true;
 }
@@ -998,8 +1003,9 @@ TEST(dynamic_endpoint_loop, cache_hit_and_request_boundary_clear_dynamic_pin) {
                 break;
             const ssize_t n2 = recv(fd, buf2 + total2.index(), rem_range.to_u64(), 0);
             if (n2 <= 0) break;
-            i64 next_total = 0;
-            if (!try_sum(total2.value(), i64{n2}, &next_total) || !total2.try_set(next_total))
+            range_int<1, sizeof(buf2)> chunk{};
+            if (!chunk.try_set(n2) || chunk > rem_range ||
+                !total2.try_set_at_most(total2 + chunk, range_constant<sizeof(buf2) - 1>()))
                 break;
         }
         buf2[total2.index()] = '\0';
@@ -1362,8 +1368,10 @@ TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
                 break;
             const ssize_t n = recv(fd, resp + total.index(), rem_range.to_u64(), 0);
             if (n <= 0) break;
-            i64 next_total = 0;
-            if (!try_sum(total.value(), i64{n}, &next_total) || !total.try_set(next_total)) break;
+            range_int<1, sizeof(resp)> chunk{};
+            if (!chunk.try_set(n) || chunk > rem_range ||
+                !total.try_set_at_most(total + chunk, range_constant<sizeof(resp) - 1>()))
+                break;
         }
         resp[total.index()] = '\0';
         CHECK(strstr(resp, "503") != nullptr);
