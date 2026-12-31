@@ -34,6 +34,14 @@ struct NativeProgram {
                                        DnsServerIpv4 upstream_dns_server = 0,
                                        u16 upstream_dns_port = 53,
                                        bool routes_only = false);
+[[nodiscard]] bool load_native_program_from_bytes(const u8* artifact_bytes,
+                                                  i64 artifact_len,
+                                                  NativeProgram& out,
+                                                  char* error,
+                                                  i64 error_size,
+                                                  DnsServerIpv4 upstream_dns_server = 0,
+                                                  u16 upstream_dns_port = 53,
+                                                  bool routes_only = false);
 // Diagnostic/export only; these APIs do not attach programs to business sockets.
 bool write_ebpf_plan_json(const NativeProgram& program, int fd);
 bool export_ebpf_bytecode(const NativeProgram& program,

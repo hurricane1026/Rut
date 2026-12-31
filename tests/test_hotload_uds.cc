@@ -1,9 +1,19 @@
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/checked_index_range.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
+#ifdef __APPLE__
+#include "rut/runtime/kqueue_event_loop.h"
+#else
+#include "rut/runtime/epoll_event_loop.h"
+#endif
 #include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/hotload_controller.h"
 #include "rut/runtime/hotload_uds.h"
+#include "rut/runtime/mapped_array.h"
+#include "rut/runtime/route_table.h"
+#include "rut/runtime/shard.h"
+#include "rut/runtime/socket.h"
 #include "rut/runtime/tls.h"
 #include "safecpp/cstring_view.h"
 #include "test.h"
@@ -916,6 +926,473 @@ TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
     [[maybe_unused]] const int kU2 = ::unlink(api_id);
     [[maybe_unused]] const int kU3 = ::unlink(wild_id);
     [[maybe_unused]] const int kU4 = ::unlink(rotated_id);
+    [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
+}
+
+namespace {
+
+#ifdef __APPLE__
+using ProgramTestLoop = KqueueEventLoop;
+#else
+using ProgramTestLoop = EpollEventLoop;
+#endif
+
+struct MockProgramSlot {
+    HotloadArtifactHandle tag{};
+    bool in_use = false;
+    u64 generation = 0;
+    std::atomic<i64>* live_handles = nullptr;
+    std::atomic<i64>* retire_count = nullptr;
+    PinnedConfigSlot config_slot{};
+};
+static_assert(__is_standard_layout(MockProgramSlot));
+static_assert(offsetof(MockProgramSlot, tag) == 0);
+
+struct MockProgramHotloadController {
+    static constexpr i64 kMaxSlots = HotloadEpochRing::kMaxRetiredArtifacts + 2;
+
+    HotloadProgramContext ctx_tag{};
+    HotloadCoordinator<ProgramTestLoop, 2> coordinator;
+    Shard<ProgramTestLoop> (&shards)[2];
+    MappedArray<RouteConfig> configs{};
+    MockProgramSlot slots[kMaxSlots]{};
+    std::atomic<i64> live_handles{0};
+    std::atomic<i64> retire_count{0};
+    std::atomic<bool> simulate_partial_failure{false};
+    bool auto_drive_shards = false;
+
+    MockProgramHotloadController(Shard<ProgramTestLoop> (&shards_in)[2],
+                                 RouteConfig* initial_cfg,
+                                 bool auto_drive)
+        : coordinator(shards_in, 2, 1u, initial_cfg, nullptr, nullptr),
+          shards(shards_in),
+          auto_drive_shards(auto_drive) {}
+
+    [[nodiscard]] bool init() { return configs.init(kMaxSlots).has_value(); }
+
+    static void retire_mock_slot(HotloadArtifactHandle* raw) noexcept {
+        if (raw == nullptr) return;
+        auto* slot = reinterpret_cast<MockProgramSlot*>(raw);
+        if (slot->in_use) {
+            slot->in_use = false;
+            slot->generation = 0u;
+            if (slot->live_handles != nullptr) {
+                slot->live_handles->fetch_sub(1, std::memory_order_acq_rel);
+            }
+            if (slot->retire_count != nullptr) {
+                slot->retire_count->fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
+    }
+
+    [[nodiscard]] HotloadUdsStatus prepare(u64 generation, const u8* bytes, i64 len) noexcept {
+        // Validate ELF magic header (\x7fELF) to test fail-closed rejection of corrupt .so
+        // payloads.
+        if (bytes == nullptr || len < 4 || bytes[0] != 0x7fu || bytes[1] != 'E' ||
+            bytes[2] != 'L' || bytes[3] != 'F')
+            return HotloadUdsStatus::InvalidSnapshot;
+        if (coordinator.phase() != HotloadPhase::Idle) return HotloadUdsStatus::TransactionInFlight;
+        if (generation == 0u || generation <= coordinator.active_generation())
+            return HotloadUdsStatus::NonMonotonicGeneration;
+        if (coordinator.retired_full()) return HotloadUdsStatus::BusyRetiredFull;
+
+        range_int<-1, kMaxSlots> free_idx = range_constant<-1>();
+        for (const auto idx : checked_index_range<kMaxSlots>::constant<kMaxSlots>()) {
+            if (!idx.at(slots).in_use) {
+                if (free_idx.try_set(idx.value())) break;
+            }
+        }
+        if (free_idx.value() < 0) return HotloadUdsStatus::BusyRetiredFull;
+
+        range_int<0, kMaxSlots> slot_idx{};
+        if (!slot_idx.try_set(free_idx.value())) return HotloadUdsStatus::StoreUnavailable;
+        MockProgramSlot& slot = slots[slot_idx.index()];
+        slot.in_use = true;
+        slot.generation = generation;
+        slot.live_handles = &live_handles;
+        slot.retire_count = &retire_count;
+        slot.config_slot.set_borrowed(&configs.data()[slot_idx.index()]);
+        live_handles.fetch_add(1, std::memory_order_acq_rel);
+
+        const HotloadStatus kSt = coordinator.prepare(
+            generation, slot.config_slot.config_ptr(), &slot.tag, &retire_mock_slot);
+        if (kSt != HotloadStatus::Ok) {
+            retire_mock_slot(&slot.tag);
+            return hotload_status_to_uds_status(kSt);
+        }
+        return HotloadUdsStatus::Ok;
+    }
+
+    [[nodiscard]] HotloadUdsStatus commit(u64 generation) noexcept {
+        if (coordinator.phase() != HotloadPhase::Prepared)
+            return HotloadUdsStatus::NoPreparedCandidate;
+        if (generation != 0u && generation != coordinator.candidate_generation())
+            return HotloadUdsStatus::GenerationMismatch;
+
+        const HotloadStatus kBegin = coordinator.begin_commit();
+        if (kBegin != HotloadStatus::Ok) return hotload_status_to_uds_status(kBegin);
+
+        if (auto_drive_shards) {
+            u64 t0 = 0;
+            u64 t1 = 0;
+            const RouteConfig* c0 = shards[0].control.claim_tracked(&t0);
+            const RouteConfig* c1 = shards[1].control.claim_tracked(&t1);
+            if (c0 != nullptr) shards[0].active_config.set_borrowed(c0);
+            shards[0].control.finish_tracked(t0, c0 != nullptr);
+            if (simulate_partial_failure.load(std::memory_order_acquire)) {
+                shards[1].control.finish_tracked(t1, false);
+            } else {
+                if (c1 != nullptr) shards[1].active_config.set_borrowed(c1);
+                shards[1].control.finish_tracked(t1, c1 != nullptr);
+            }
+        }
+
+        HotloadCommitState state = coordinator.poll_commit();
+        for ([[maybe_unused]] const auto attempt : checked_index_range<400>::constant<400>()) {
+            if (state == HotloadCommitState::Pending) {
+                struct timespec delay = {0, 2'000'000L};
+                nanosleep(&delay, nullptr);
+                state = coordinator.poll_commit();
+                continue;
+            }
+            if (state == HotloadCommitState::ReconcilingRollback) {
+                state = coordinator.reconcile_step();
+                if (auto_drive_shards &&
+                    coordinator.phase() == HotloadPhase::ReconcilingRollbackActive) {
+                    u64 rb0 = 0;
+                    u64 rb1 = 0;
+                    const RouteConfig* r0 = shards[0].control.claim_tracked(&rb0);
+                    const RouteConfig* r1 = shards[1].control.claim_tracked(&rb1);
+                    if (r0 != nullptr) shards[0].active_config.set_borrowed(r0);
+                    if (r1 != nullptr) shards[1].active_config.set_borrowed(r1);
+                    shards[0].control.finish_tracked(rb0, r0 != nullptr);
+                    shards[1].control.finish_tracked(rb1, r1 != nullptr);
+                    state = coordinator.reconcile_step();
+                } else {
+                    struct timespec delay = {0, 2'000'000L};
+                    nanosleep(&delay, nullptr);
+                }
+                continue;
+            }
+            break;
+        }
+
+        if (state == HotloadCommitState::Ack) return HotloadUdsStatus::Ok;
+        if (state == HotloadCommitState::NackRolledBack) return HotloadUdsStatus::RolledBack;
+        if (state == HotloadCommitState::Degraded) return HotloadUdsStatus::Degraded;
+        return HotloadUdsStatus::PublishRejected;
+    }
+
+    [[nodiscard]] HotloadUdsStatus rollback(u64 generation) noexcept {
+        if (coordinator.phase() != HotloadPhase::Prepared)
+            return HotloadUdsStatus::NoPreparedCandidate;
+        if (generation != 0u && generation != coordinator.candidate_generation())
+            return HotloadUdsStatus::GenerationMismatch;
+        coordinator.abort_prepared();
+        return HotloadUdsStatus::Ok;
+    }
+
+    [[nodiscard]] HotloadProgramHandler make_handler() noexcept {
+        return HotloadProgramHandler{&ctx_tag, &on_prepare, &on_commit, &on_rollback};
+    }
+
+    [[nodiscard]] static HotloadUdsStatus on_prepare(HotloadProgramContext* raw,
+                                                     u64 generation,
+                                                     const u8* bytes,
+                                                     i64 len) noexcept {
+        return reinterpret_cast<MockProgramHotloadController*>(raw)->prepare(
+            generation, bytes, len);
+    }
+    [[nodiscard]] static HotloadUdsStatus on_commit(HotloadProgramContext* raw,
+                                                    u64 generation) noexcept {
+        return reinterpret_cast<MockProgramHotloadController*>(raw)->commit(generation);
+    }
+    [[nodiscard]] static HotloadUdsStatus on_rollback(HotloadProgramContext* raw,
+                                                      u64 generation) noexcept {
+        return reinterpret_cast<MockProgramHotloadController*>(raw)->rollback(generation);
+    }
+};
+
+struct ProgramServerThreadContext {
+    HotloadUdsServer server{};
+    HotloadProgramHandler handler{};
+    MockProgramHotloadController* controller = nullptr;
+    std::atomic<bool> stop{false};
+    std::atomic<u64> reclaim_min_gen{0};
+    std::atomic<u64> reclaim_completed{0};
+};
+
+[[nodiscard]] void* program_server_thread_main(void* arg) {
+    auto* ctx = reinterpret_cast<ProgramServerThreadContext*>(arg);
+    while (!ctx->stop.load(std::memory_order_acquire)) {
+        const u64 kReclaimGen = ctx->reclaim_min_gen.exchange(0u, std::memory_order_acq_rel);
+        if (kReclaimGen > 0u && ctx->controller != nullptr) {
+            [[maybe_unused]] const i64 kReclaimed =
+                ctx->controller->coordinator.reclaim_quiescent(kReclaimGen);
+            ctx->reclaim_completed.fetch_add(1u, std::memory_order_release);
+        }
+        [[maybe_unused]] const i64 kServed =
+            ctx->server.poll_and_serve(nullptr, nullptr, &ctx->handler, 10);
+    }
+    return nullptr;
+}
+
+void trigger_program_reclaim(ProgramServerThreadContext* ctx, u64 min_gen) noexcept {
+    const u64 kBefore = ctx->reclaim_completed.load(std::memory_order_acquire);
+    ctx->reclaim_min_gen.store(min_gen, std::memory_order_release);
+    while (ctx->reclaim_completed.load(std::memory_order_acquire) == kBefore) {
+        sched_yield();
+    }
+}
+
+}  // namespace
+
+TEST(hotload_uds, program_hotload_prepare_commit_rollback_partial_and_epoch_drain) {
+    char dir_tmpl[] = "/tmp/rut_uds_prog_XXXXXX";
+    char* tmp_dir = mkdtemp(dir_tmpl);
+    REQUIRE(tmp_dir != nullptr);
+
+    char sock_path[256]{};
+    snprintf(sock_path, sizeof(sock_path), "%s/prog.sock", tmp_dir);
+
+    static Shard<ProgramTestLoop> shards[2];
+    MappedArray<RouteConfig> initial_configs{};
+    REQUIRE(initial_configs.init(1).has_value());
+    RouteConfig* const initial_cfg = &initial_configs[0];
+
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+    shards[0].thread_spawned = true;
+    shards[1].thread_spawned = true;
+    shards[0].active_config.set_borrowed(initial_cfg);
+    shards[1].active_config.set_borrowed(initial_cfg);
+
+    static constexpr u8 kValidElf[16] = {
+        0x7fu, 'E', 'L', 'F', 2u, 1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static constexpr u8 kCorruptElf[16] = {
+        0x00u, 'B', 'A', 'D', 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 0u, 0u, 0u};
+
+    {
+        MockProgramHotloadController controller(shards, initial_cfg, true);
+        REQUIRE(controller.init());
+
+        auto ctx = make_mapped<ProgramServerThreadContext>();
+        REQUIRE(ctx != nullptr);
+        ctx->controller = &controller;
+        ctx->handler = controller.make_handler();
+        REQUIRE(ctx->server.bind_and_listen(sock_path).has_value());
+
+        pthread_t server_thread{};
+        REQUIRE_EQ(pthread_create(&server_thread, nullptr, program_server_thread_main, ctx.get()),
+                   0);
+
+        // 1. Corrupt .so bytes fail closed (NACK InvalidSnapshot) without affecting active program.
+        {
+            auto nack = send_hotload_uds_frame(sock_path,
+                                               HotloadControlOp::PrepareProgram,
+                                               2u,
+                                               kCorruptElf,
+                                               sizeof(kCorruptElf),
+                                               2000);
+            REQUIRE(nack.has_value());
+            CHECK_EQ(std::to_underlying(nack.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 0);
+            CHECK_EQ(controller.coordinator.active_generation(), 1u);
+            CHECK(shards[0].active_config.config_ptr() == initial_cfg);
+        }
+
+        // 2. PrepareProgram -> Rollback cleans up staged handle without disrupting active program.
+        {
+            auto ack_prep = send_hotload_uds_frame(sock_path,
+                                                   HotloadControlOp::PrepareProgram,
+                                                   2u,
+                                                   kValidElf,
+                                                   sizeof(kValidElf),
+                                                   2000);
+            REQUIRE(ack_prep.has_value());
+            CHECK_EQ(std::to_underlying(ack_prep.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+
+            // Second prepare while staged fails closed with TransactionInFlight.
+            auto nack_inflight = send_hotload_uds_frame(sock_path,
+                                                        HotloadControlOp::PrepareProgram,
+                                                        3u,
+                                                        kValidElf,
+                                                        sizeof(kValidElf),
+                                                        2000);
+            REQUIRE(nack_inflight.has_value());
+            CHECK_EQ(std::to_underlying(nack_inflight.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_inflight.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::TransactionInFlight));
+
+            // Rollback with mismatched generation fails closed.
+            auto nack_gen = send_hotload_uds_frame(
+                sock_path, HotloadControlOp::Rollback, 99u, nullptr, 0, 2000);
+            REQUIRE(nack_gen.has_value());
+            CHECK_EQ(std::to_underlying(nack_gen.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_gen.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::GenerationMismatch));
+
+            // Rollback matching generation succeeds and destroys staged handle.
+            auto ack_rb =
+                send_hotload_uds_frame(sock_path, HotloadControlOp::Rollback, 2u, nullptr, 0, 2000);
+            REQUIRE(ack_rb.has_value());
+            CHECK_EQ(std::to_underlying(ack_rb.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 0);
+            CHECK_EQ(controller.retire_count.load(std::memory_order_acquire), 1);
+            CHECK_EQ(controller.coordinator.active_generation(), 1u);
+            CHECK(shards[0].active_config.config_ptr() == initial_cfg);
+        }
+
+        // 3. Valid PrepareProgram -> Commit lifecycle with deferred epoch-drained retirement.
+        {
+            auto ack_prep2 = send_hotload_uds_frame(sock_path,
+                                                    HotloadControlOp::PrepareProgram,
+                                                    2u,
+                                                    kValidElf,
+                                                    sizeof(kValidElf),
+                                                    2000);
+            REQUIRE(ack_prep2.has_value());
+            CHECK_EQ(std::to_underlying(ack_prep2.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+
+            auto ack_commit2 =
+                send_hotload_uds_frame(sock_path, HotloadControlOp::Commit, 2u, nullptr, 0, 2000);
+            REQUIRE(ack_commit2.has_value());
+            CHECK_EQ(std::to_underlying(ack_commit2.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+            CHECK_EQ(controller.coordinator.active_generation(), 2u);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+
+            // Prepare + Commit gen 3 -> gen 2 moves to HotloadEpochRing, NOT retired yet!
+            auto ack_prep3 = send_hotload_uds_frame(sock_path,
+                                                    HotloadControlOp::PrepareProgram,
+                                                    3u,
+                                                    kValidElf,
+                                                    sizeof(kValidElf),
+                                                    2000);
+            REQUIRE(ack_prep3.has_value());
+            CHECK_EQ(std::to_underlying(ack_prep3.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+
+            auto ack_commit3 =
+                send_hotload_uds_frame(sock_path, HotloadControlOp::Commit, 3u, nullptr, 0, 2000);
+            REQUIRE(ack_commit3.has_value());
+            CHECK_EQ(std::to_underlying(ack_commit3.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+            CHECK_EQ(controller.coordinator.active_generation(), 3u);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 2);
+            const i64 kRetiresBeforeDrain = controller.retire_count.load(std::memory_order_acquire);
+
+            // Epoch not yet past gen 2 -> gen 2 MUST NOT be retired (no UAF!).
+            trigger_program_reclaim(ctx.get(), 2u);
+            CHECK_EQ(controller.retire_count.load(std::memory_order_acquire), kRetiresBeforeDrain);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 2);
+
+            // All shards advance to gen 3 -> gen 2 is now retired cleanly!
+            trigger_program_reclaim(ctx.get(), 3u);
+            i64 expected_retires = kRetiresBeforeDrain;
+            REQUIRE(try_add_to(&expected_retires, 1LL));
+            CHECK_EQ(controller.retire_count.load(std::memory_order_acquire), expected_retires);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+        }
+
+        // 4. Commit with simulated Partial shard failure triggers rollback reconciliation + NACK.
+        {
+            controller.simulate_partial_failure.store(true, std::memory_order_release);
+            auto ack_prep4 = send_hotload_uds_frame(sock_path,
+                                                    HotloadControlOp::PrepareProgram,
+                                                    4u,
+                                                    kValidElf,
+                                                    sizeof(kValidElf),
+                                                    2000);
+            REQUIRE(ack_prep4.has_value());
+            CHECK_EQ(std::to_underlying(ack_prep4.value().op),
+                     std::to_underlying(HotloadControlOp::Ack));
+
+            auto nack_partial =
+                send_hotload_uds_frame(sock_path, HotloadControlOp::Commit, 4u, nullptr, 0, 2000);
+            REQUIRE(nack_partial.has_value());
+            CHECK_EQ(std::to_underlying(nack_partial.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_partial.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::RolledBack));
+            CHECK_EQ(controller.coordinator.active_generation(), 3u);
+            controller.simulate_partial_failure.store(false, std::memory_order_release);
+
+            // Drain gen-4 rolled-back candidate from HotloadEpochRing.
+            trigger_program_reclaim(ctx.get(), 5u);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+        }
+
+        // 5. Repeated hotload cycles exercising HotloadEpochRing backpressure and drain without
+        // leak.
+        {
+            for (const auto idx :
+                 checked_index_range<HotloadEpochRing::kMaxRetiredArtifacts>::constant<
+                     HotloadEpochRing::kMaxRetiredArtifacts>()) {
+                const u64 kGen = (idx + range_constant<10>()).to_u64();
+                auto p = send_hotload_uds_frame(sock_path,
+                                                HotloadControlOp::PrepareProgram,
+                                                kGen,
+                                                kValidElf,
+                                                sizeof(kValidElf),
+                                                2000);
+                REQUIRE(p.has_value());
+                CHECK_EQ(std::to_underlying(p.value().op),
+                         std::to_underlying(HotloadControlOp::Ack));
+                auto c = send_hotload_uds_frame(
+                    sock_path, HotloadControlOp::Commit, kGen, nullptr, 0, 2000);
+                REQUIRE(c.has_value());
+                CHECK_EQ(std::to_underlying(c.value().op),
+                         std::to_underlying(HotloadControlOp::Ack));
+            }
+            CHECK(controller.coordinator.retired_full());
+
+            // Next prepare fails closed with BusyRetiredFull.
+            auto nack_full = send_hotload_uds_frame(sock_path,
+                                                    HotloadControlOp::PrepareProgram,
+                                                    100u,
+                                                    kValidElf,
+                                                    sizeof(kValidElf),
+                                                    2000);
+            REQUIRE(nack_full.has_value());
+            CHECK_EQ(std::to_underlying(nack_full.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_full.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::BusyRetiredFull));
+
+            // Drain all retired epochs -> ring empties and only active handle remains live.
+            trigger_program_reclaim(ctx.get(), 100u);
+            CHECK_EQ(controller.coordinator.retired_count(), 0);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+        }
+
+        ctx->stop.store(true, std::memory_order_release);
+        CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+        ctx->server.close();
+    }
+
+    // After controller destruction (shutdown), all handles are cleanly retired.
+    shards[0].active_config.set_borrowed(nullptr);
+    shards[1].active_config.set_borrowed(nullptr);
+    shards[0].thread_spawned = false;
+    shards[1].thread_spawned = false;
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
     [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
 }
 

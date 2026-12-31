@@ -886,6 +886,224 @@ static void report_source_live_start_error(const SourceLiveAccessLogStartError& 
     write_str(")\n");
 }
 
+#ifdef RUT_ENABLE_JIT
+struct LiveProgramSlot {
+    HotloadArtifactHandle tag{};
+    MappedUnique<NativeProgram> program{};
+};
+
+template <typename EventLoopType, i64 N>
+struct LiveProgramHotload {
+    static constexpr i64 kMaxProgramSlots = HotloadEpochRing::kMaxRetiredArtifacts + 2;
+    static constexpr i64 kCommitPollLimit = 2000;
+
+    HotloadProgramContext context_tag{};
+    Shard<EventLoopType> (&shards)[N];
+    checked_index_range<N> shard_slots;
+    HotloadCoordinator<EventLoopType, N> coordinator;
+    LiveProgramSlot slots[kMaxProgramSlots]{};
+    range_int<-1, kMaxProgramSlots> staged_slot = range_constant<-1>();
+    bool reclaim_barrier_pending = false;
+
+    LiveProgramHotload(Shard<EventLoopType> (&shards_in)[N],
+                       checked_index_range<N> shard_slots_in,
+                       i64 shard_count_in,
+                       const RouteConfig* initial_cfg)
+        : shards(shards_in),
+          shard_slots(shard_slots_in),
+          coordinator(shards_in,
+                      shard_count_in,
+                      initial_cfg != nullptr ? 1ULL : 0ULL,
+                      initial_cfg,
+                      nullptr,
+                      nullptr) {}
+
+    LiveProgramHotload(const LiveProgramHotload&) = delete;
+    [[nodiscard]] LiveProgramHotload& operator=(const LiveProgramHotload&) = delete;
+
+    static void retire_slot(HotloadArtifactHandle* raw) noexcept {
+        if (raw == nullptr) return;
+        auto* slot = reinterpret_cast<LiveProgramSlot*>(raw);
+        if (slot->program) {
+            slot->program->destroy();
+            slot->program.reset();
+        }
+    }
+
+    [[nodiscard]] HotloadUdsStatus prepare(u64 generation,
+                                           const u8* artifact_bytes,
+                                           i64 artifact_len) noexcept {
+        if (coordinator.phase() != HotloadPhase::Idle) return HotloadUdsStatus::TransactionInFlight;
+        if (generation == 0u || generation <= coordinator.active_generation())
+            return HotloadUdsStatus::NonMonotonicGeneration;
+        if (coordinator.retired_full()) return HotloadUdsStatus::BusyRetiredFull;
+
+        range_int<-1, kMaxProgramSlots> free_slot = range_constant<-1>();
+        for (const auto idx : checked_index_range<kMaxProgramSlots>::constant<kMaxProgramSlots>()) {
+            if (!idx.at(slots).program) {
+                if (free_slot.try_set(idx.value())) break;
+            }
+        }
+        if (free_slot.value() < 0) return HotloadUdsStatus::BusyRetiredFull;
+
+        auto loaded = make_mapped<NativeProgram>();
+        if (!loaded) return HotloadUdsStatus::StoreUnavailable;
+
+        char err_buf[256]{};
+        if (!load_native_program_from_bytes(
+                artifact_bytes, artifact_len, *loaded, err_buf, sizeof(err_buf))) {
+            loaded->destroy();
+            return HotloadUdsStatus::InvalidSnapshot;
+        }
+
+        range_int<0, kMaxProgramSlots> slot_idx{};
+        if (!slot_idx.try_set(free_slot.value())) {
+            loaded->destroy();
+            return HotloadUdsStatus::StoreUnavailable;
+        }
+        LiveProgramSlot& dst = slots[slot_idx.index()];
+        dst.program = loaded.take();
+
+        const HotloadStatus kStatus =
+            coordinator.prepare(generation, &dst.program->config, &dst.tag, &retire_slot);
+        if (kStatus != HotloadStatus::Ok) {
+            dst.program->destroy();
+            dst.program.reset();
+            return hotload_status_to_uds_status(kStatus);
+        }
+        staged_slot = free_slot;
+        return HotloadUdsStatus::Ok;
+    }
+
+    [[nodiscard]] HotloadUdsStatus commit(u64 generation) noexcept {
+        if (coordinator.phase() != HotloadPhase::Prepared)
+            return HotloadUdsStatus::NoPreparedCandidate;
+        if (generation != 0u && generation != coordinator.candidate_generation())
+            return HotloadUdsStatus::GenerationMismatch;
+
+        range_int<0, kMaxProgramSlots> slot_idx{};
+        if (slot_idx.try_set(staged_slot.value()) && slots[slot_idx.index()].program) {
+            activate_native_program(*slots[slot_idx.index()].program);
+        }
+
+        const HotloadStatus kBegin = coordinator.begin_commit();
+        if (kBegin != HotloadStatus::Ok) return hotload_status_to_uds_status(kBegin);
+
+        HotloadCommitState state = coordinator.poll_commit();
+        for ([[maybe_unused]] const auto attempt :
+             checked_index_range<kCommitPollLimit>::constant<kCommitPollLimit>()) {
+            if (state == HotloadCommitState::Pending) {
+                struct timespec delay = {0, 1'000'000L};
+                nanosleep(&delay, nullptr);
+                state = coordinator.poll_commit();
+                continue;
+            }
+            if (state == HotloadCommitState::ReconcilingRollback) {
+                struct timespec delay = {0, 1'000'000L};
+                nanosleep(&delay, nullptr);
+                state = coordinator.reconcile_step();
+                continue;
+            }
+            break;
+        }
+
+        if (state == HotloadCommitState::Pending) {
+            state = coordinator.cancel_commit();
+            for ([[maybe_unused]] const auto attempt :
+                 checked_index_range<kCommitPollLimit>::constant<kCommitPollLimit>()) {
+                if (state == HotloadCommitState::Pending) {
+                    struct timespec delay = {0, 1'000'000L};
+                    nanosleep(&delay, nullptr);
+                    state = coordinator.poll_commit();
+                    continue;
+                }
+                if (state == HotloadCommitState::ReconcilingRollback) {
+                    struct timespec delay = {0, 1'000'000L};
+                    nanosleep(&delay, nullptr);
+                    state = coordinator.reconcile_step();
+                    continue;
+                }
+                break;
+            }
+        }
+
+        staged_slot = range_constant<-1>();
+        if (state == HotloadCommitState::Ack) return HotloadUdsStatus::Ok;
+        if (state == HotloadCommitState::NackRolledBack) return HotloadUdsStatus::RolledBack;
+        if (state == HotloadCommitState::Degraded) return HotloadUdsStatus::Degraded;
+        return HotloadUdsStatus::PublishRejected;
+    }
+
+    [[nodiscard]] HotloadUdsStatus rollback(u64 generation) noexcept {
+        if (coordinator.phase() != HotloadPhase::Prepared)
+            return HotloadUdsStatus::NoPreparedCandidate;
+        if (generation != 0u && generation != coordinator.candidate_generation())
+            return HotloadUdsStatus::GenerationMismatch;
+        coordinator.abort_prepared();
+        staged_slot = range_constant<-1>();
+        return HotloadUdsStatus::Ok;
+    }
+
+    [[nodiscard]] HotloadProgramHandler make_handler() noexcept {
+        return HotloadProgramHandler{
+            &context_tag,
+            &on_prepare,
+            &on_commit,
+            &on_rollback,
+        };
+    }
+
+    void tick_reclaim(bool barrier_busy) noexcept {
+        if (coordinator.retired_count() == 0 || coordinator.phase() != HotloadPhase::Idle) return;
+        if (!reclaim_barrier_pending) {
+            if (barrier_busy) return;
+            for (const auto i : shard_slots) {
+                i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
+            }
+            reclaim_barrier_pending = true;
+            return;
+        }
+        bool still_referencing_old[N]{};
+        for (const auto i : shard_slots) {
+            const auto& shard = i.at(shards);
+            const bool kBarrierPending =
+                shard.control.tls_barrier_pending.load(std::memory_order_acquire);
+            const i64 kPins = shard.epoch.active_pins.load(std::memory_order_acquire);
+            const u64 kHttpActive =
+                __atomic_load_n(&shard.shard_metrics.requests_active, __ATOMIC_ACQUIRE);
+            const u64 kGrpcActive =
+                __atomic_load_n(&shard.shard_metrics.grpc_active, __ATOMIC_ACQUIRE);
+            i.at(still_referencing_old) =
+                kBarrierPending || kPins > 0 || kHttpActive > 0u || kGrpcActive > 0u;
+        }
+        [[maybe_unused]] const i64 kReclaimed = coordinator.reclaim_retired(still_referencing_old);
+        if (coordinator.retired_count() == 0) {
+            reclaim_barrier_pending = false;
+        }
+    }
+
+    [[nodiscard]] static HotloadUdsStatus on_prepare(HotloadProgramContext* raw,
+                                                     u64 generation,
+                                                     const u8* bytes,
+                                                     i64 len) noexcept {
+        if (raw == nullptr) return HotloadUdsStatus::StoreUnavailable;
+        return reinterpret_cast<LiveProgramHotload*>(raw)->prepare(generation, bytes, len);
+    }
+
+    [[nodiscard]] static HotloadUdsStatus on_commit(HotloadProgramContext* raw,
+                                                    u64 generation) noexcept {
+        if (raw == nullptr) return HotloadUdsStatus::StoreUnavailable;
+        return reinterpret_cast<LiveProgramHotload*>(raw)->commit(generation);
+    }
+
+    [[nodiscard]] static HotloadUdsStatus on_rollback(HotloadProgramContext* raw,
+                                                      u64 generation) noexcept {
+        if (raw == nullptr) return HotloadUdsStatus::StoreUnavailable;
+        return reinterpret_cast<LiveProgramHotload*>(raw)->rollback(generation);
+    }
+};
+#endif
+
 template <typename EventLoopType>
 [[nodiscard]] static RunShardsOutcome run_shards(ListenerSpec listener,
                                                  u32 shard_count,
@@ -1542,6 +1760,13 @@ template <typename EventLoopType>
     }
 
     ConfigReloadBatch<EventLoopType, kMaxShards> config_batch(shards, shard_count);
+#ifdef RUT_ENABLE_JIT
+    LiveProgramHotload<EventLoopType, kMaxShards> live_program_hotload(
+        shards, shard_slots, range_int{shard_count}.value(), route_config);
+    const HotloadProgramHandler kProgramHandler = live_program_hotload.make_handler();
+    const HotloadProgramHandler* const kProgramHandlerPtr =
+        (hotload_uds.is_open() && alternate_config == nullptr) ? &kProgramHandler : nullptr;
+#endif
     u64 config_ticket = 0;
     bool config_pending = false;
     bool config_live_alternate = false;
@@ -1762,11 +1987,24 @@ template <typename EventLoopType>
             }
         }
         if (hotload_uds.is_open()) {
+#ifdef RUT_ENABLE_JIT
+            [[maybe_unused]] const i64 kHotloadServed =
+                hotload_uds.poll_and_serve(nullptr, tls_server, kProgramHandlerPtr, 0);
+#else
             [[maybe_unused]] const i64 kHotloadServed =
                 hotload_uds.poll_and_serve(nullptr, tls_server, 0);
+#endif
         }
-        if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting &&
-            !sni_adopting) {
+#ifdef RUT_ENABLE_JIT
+        if (kProgramHandlerPtr != nullptr) {
+            live_program_hotload.tick_reclaim(tls_adopting || sni_adopting);
+        }
+#endif
+        if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting && !sni_adopting
+#ifdef RUT_ENABLE_JIT
+            && !live_program_hotload.reclaim_barrier_pending
+#endif
+        ) {
             for (const auto i : shard_slots)
                 i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
             sni_adopting = true;

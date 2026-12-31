@@ -277,15 +277,18 @@ void NativeProgram::destroy() {
     ebpf_plan = ebpf::Plan{};
 }
 
-[[nodiscard]] bool load_native_program(const char* source,
-                                       NativeProgram& out,
-                                       char* error,
-                                       i64 error_size,
-                                       u8 opt,
-                                       bool request_ebpf_plan,
-                                       DnsServerIpv4 upstream_dns_server,
-                                       u16 upstream_dns_port,
-                                       bool routes_only) {
+namespace {
+[[nodiscard]] bool load_native_program_impl(const char* source,
+                                            const u8* raw_bytes,
+                                            i64 raw_len,
+                                            NativeProgram& out,
+                                            char* error,
+                                            i64 error_size,
+                                            u8 opt,
+                                            bool request_ebpf_plan,
+                                            DnsServerIpv4 upstream_dns_server,
+                                            u16 upstream_dns_port,
+                                            bool routes_only) {
     range_int<1> checked_error_size;
     if (!error || !checked_error_size.try_set(error_size)) return false;
     error[0] = '\0';
@@ -301,293 +304,340 @@ void NativeProgram::destroy() {
     }
     out.config.http_cache_identity = http_cache_config_identity();
     out.config.http_cache_route_count = 0;
-    StartupSignalScope startup_signals;
-    if (!startup_signals.ready()) return fail("cannot install startup signal handlers");
-#if !RUT_ENABLE_EBPF
-    if (request_ebpf_plan) return fail("eBPF plans require RUT_ENABLE_EBPF=ON");
-#endif
-    if (routes_only && request_ebpf_plan) return fail("routes-only conflicts with eBPF plans");
-    range_int<0, 4> checked_opt;
-    if (!checked_opt.try_set(opt)) return fail("invalid optimization level");
-    char compiler[4096];
-    if (!compiler_path(compiler, sizeof(compiler)))
-        return fail("cannot locate sibling rut-compile");
-    int channel[2];
-    if (pipe(channel) != 0) return fail("cannot create compiler output pipe");
-    // Startup precedes shard threads. CLOEXEC prevents the linker and compiler
-    // from accidentally keeping the consumer end open.
-    fcntl(channel[0], F_SETFD, FD_CLOEXEC);
-    fcntl(channel[1], F_SETFD, FD_CLOEXEC);
-    char level[] = {(range_constant<'0'>() + checked_opt).to<char>(), '\0'};
-    const pid_t parent_pid = getpid();
-    pid_t child = fork();
-    if (child == 0) {
-        close(channel[0]);
-        if (setpgid(0, 0) != 0) {
-            const int kErrorNumber = errno;
-            child_setup_failure("setpgid", kErrorNumber);
-            _exit(127);
+    char artifact[4096]{};
+#ifndef __linux__
+    struct TempCleanup {
+        const char* path;
+        ~TempCleanup() {
+            if (path && path[0] != '\0') unlink(path);
         }
-        struct sigaction default_action{};
-        default_action.sa_handler = SIG_DFL;
-        sigemptyset(&default_action.sa_mask);
-        sigaction(SIGINT, &default_action, nullptr);
-        sigaction(SIGTERM, &default_action, nullptr);
+    } temp{artifact};
+#endif
+    if (raw_bytes != nullptr) {
+        range_int<4, (1ULL << 30u) + 1> checked_raw_len;
+        if (!checked_raw_len.try_set(raw_len)) return fail("invalid native program artifact size");
 #ifdef __linux__
-        // The compiler must never survive a killed or cancelled server
-        // startup. Check the parent PID after arming the signal to close the
-        // fork/parent-death race.
-        if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
-            const int kErrorNumber = errno;
-            child_setup_failure("prctl-pdeathsig", kErrorNumber);
-            _exit(127);
-        }
-        if (getppid() != parent_pid) {
-            child_setup_failure("parent-changed", 0);
-            _exit(127);
-        }
+        if (raw_bytes[0] != 0x7fu || raw_bytes[1] != 'E' || raw_bytes[2] != 'L' ||
+            raw_bytes[3] != 'F')
+            return fail("invalid ELF native program artifact");
+        out.artifact_fd = create_artifact_memfd();
+        if (out.artifact_fd < 0) return fail("cannot allocate anonymous compiler artifact");
+        snprintf(artifact, sizeof(artifact), "/proc/self/fd/%d", out.artifact_fd);
+#else
+        strcpy(artifact, "/tmp/rut-program-XXXXXX");
+        out.artifact_fd = mkstemp(artifact);
+        if (out.artifact_fd < 0) return fail("cannot allocate compiler artifact");
+        fcntl(out.artifact_fd, F_SETFD, FD_CLOEXEC);
 #endif
-        if (dup2(channel[1], STDOUT_FILENO) < 0) {
-            const int kErrorNumber = errno;
-            child_setup_failure("dup2-stdout", kErrorNumber);
-            _exit(127);
+        range_int<0, (1ULL << 30u) + 1> written_total{};
+        while (written_total.value() < checked_raw_len.value()) {
+            const auto room = (checked_raw_len - written_total).max(range_constant<0>());
+            const ssize_t n =
+                write(out.artifact_fd, raw_bytes + written_total.index(), room.to_u64());
+            if (n < 0 && errno == EINTR) continue;
+            range_int<1, (1ULL << 30u) + 1> chunk;
+            if (!chunk.try_set(n) || chunk.value() > room.value() ||
+                !written_total.try_set((written_total + chunk).value()))
+                return fail("cannot write native program artifact");
         }
-        const int kDescriptorFlags = fcntl(STDOUT_FILENO, F_GETFD);
-        if (kDescriptorFlags < 0) {
-            const int kErrorNumber = errno;
-            child_setup_failure("fcntl-getfd", kErrorNumber);
-            _exit(127);
-        }
-        range_int<0, INT_MAX + 1LL> descriptor_flags;
-        if (!descriptor_flags.try_set(kDescriptorFlags)) {
-            child_setup_failure("fcntl-getfd", EINVAL);
-            _exit(127);
-        }
-        range_int<0, INT_MAX + 1LL> next_flags;
-        if (!next_flags.try_set(descriptor_flags.to_u64() &
-                                ~range_constant<FD_CLOEXEC>().to_u64()) ||
-            fcntl(STDOUT_FILENO, F_SETFD, next_flags.to<int>()) != 0) {
-            const int kErrorNumber = errno;
-            child_setup_failure("fcntl-setfd", kErrorNumber);
-            _exit(127);
-        }
-        if (channel[1] != STDOUT_FILENO) close(channel[1]);
-        if (request_ebpf_plan)
-            execl(compiler, compiler, source, level, "--ebpf-plan", nullptr);
-        else if (routes_only)
-            execl(compiler, compiler, source, level, "--routes-only", nullptr);
-        else
-            execl(compiler, compiler, source, level, nullptr);
-        const int kErrorNumber = errno;
-        child_setup_failure("exec-rut-compile", kErrorNumber);
-        _exit(127);
-    }
-    close(channel[1]);
-    if (child < 0) {
-        close(channel[0]);
-        return fail("cannot start rut-compile");
-    }
-    if (setpgid(child, child) != 0) {
-        const int kErrorNumber = errno;
-        bool child_group_ready = kErrorNumber == ESRCH;
-        // The child establishes its group before exec, but this call races that
-        // setup and exit. A permission error alone cannot distinguish a group
-        // already established by the child from a real isolation failure.
-        if (kErrorNumber == EACCES || kErrorNumber == EPERM) {
-            const pid_t kGroup = getpgid(child);
-            child_group_ready = kGroup == child || (kGroup < 0 && errno == ESRCH);
-        }
-        if (!child_group_ready) {
-            char message[96];
-            snprintf(message,
-                     sizeof(message),
-                     "cannot isolate compiler process (errno=%d)",
-                     kErrorNumber);
-            kill(child, SIGKILL);
-            while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
-            }
+#ifdef __linux__
+        if (fcntl(out.artifact_fd,
+                  F_ADD_SEALS,
+                  F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0)
+            return fail("cannot seal compiler artifact");
+#endif
+    } else {
+        StartupSignalScope startup_signals;
+        if (!startup_signals.ready()) return fail("cannot install startup signal handlers");
+#if !RUT_ENABLE_EBPF
+        if (request_ebpf_plan) return fail("eBPF plans require RUT_ENABLE_EBPF=ON");
+#endif
+        if (routes_only && request_ebpf_plan) return fail("routes-only conflicts with eBPF plans");
+        range_int<0, 4> checked_opt;
+        if (!checked_opt.try_set(opt)) return fail("invalid optimization level");
+        char compiler[4096];
+        if (!compiler_path(compiler, sizeof(compiler)))
+            return fail("cannot locate sibling rut-compile");
+        int channel[2];
+        if (pipe(channel) != 0) return fail("cannot create compiler output pipe");
+        // Startup precedes shard threads. CLOEXEC prevents the linker and compiler
+        // from accidentally keeping the consumer end open.
+        fcntl(channel[0], F_SETFD, FD_CLOEXEC);
+        fcntl(channel[1], F_SETFD, FD_CLOEXEC);
+        char level[] = {(range_constant<'0'>() + checked_opt).to<char>(), '\0'};
+        const pid_t parent_pid = getpid();
+        pid_t child = fork();
+        if (child == 0) {
             close(channel[0]);
+            if (setpgid(0, 0) != 0) {
+                const int kErrorNumber = errno;
+                child_setup_failure("setpgid", kErrorNumber);
+                _exit(127);
+            }
+            struct sigaction default_action{};
+            default_action.sa_handler = SIG_DFL;
+            sigemptyset(&default_action.sa_mask);
+            sigaction(SIGINT, &default_action, nullptr);
+            sigaction(SIGTERM, &default_action, nullptr);
+#ifdef __linux__
+            // The compiler must never survive a killed or cancelled server
+            // startup. Check the parent PID after arming the signal to close the
+            // fork/parent-death race.
+            if (prctl(PR_SET_PDEATHSIG, SIGKILL) != 0) {
+                const int kErrorNumber = errno;
+                child_setup_failure("prctl-pdeathsig", kErrorNumber);
+                _exit(127);
+            }
+            if (getppid() != parent_pid) {
+                child_setup_failure("parent-changed", 0);
+                _exit(127);
+            }
+#endif
+            if (dup2(channel[1], STDOUT_FILENO) < 0) {
+                const int kErrorNumber = errno;
+                child_setup_failure("dup2-stdout", kErrorNumber);
+                _exit(127);
+            }
+            const int kDescriptorFlags = fcntl(STDOUT_FILENO, F_GETFD);
+            if (kDescriptorFlags < 0) {
+                const int kErrorNumber = errno;
+                child_setup_failure("fcntl-getfd", kErrorNumber);
+                _exit(127);
+            }
+            range_int<0, INT_MAX + 1LL> descriptor_flags;
+            if (!descriptor_flags.try_set(kDescriptorFlags)) {
+                child_setup_failure("fcntl-getfd", EINVAL);
+                _exit(127);
+            }
+            range_int<0, INT_MAX + 1LL> next_flags;
+            if (!next_flags.try_set(descriptor_flags.to_u64() &
+                                    ~range_constant<FD_CLOEXEC>().to_u64()) ||
+                fcntl(STDOUT_FILENO, F_SETFD, next_flags.to<int>()) != 0) {
+                const int kErrorNumber = errno;
+                child_setup_failure("fcntl-setfd", kErrorNumber);
+                _exit(127);
+            }
+            if (channel[1] != STDOUT_FILENO) close(channel[1]);
+            if (request_ebpf_plan)
+                execl(compiler, compiler, source, level, "--ebpf-plan", nullptr);
+            else if (routes_only)
+                execl(compiler, compiler, source, level, "--routes-only", nullptr);
+            else
+                execl(compiler, compiler, source, level, nullptr);
+            const int kErrorNumber = errno;
+            child_setup_failure("exec-rut-compile", kErrorNumber);
+            _exit(127);
+        }
+        close(channel[1]);
+        if (child < 0) {
+            close(channel[0]);
+            return fail("cannot start rut-compile");
+        }
+        if (setpgid(child, child) != 0) {
+            const int kErrorNumber = errno;
+            bool child_group_ready = kErrorNumber == ESRCH;
+            // The child establishes its group before exec, but this call races that
+            // setup and exit. A permission error alone cannot distinguish a group
+            // already established by the child from a real isolation failure.
+            if (kErrorNumber == EACCES || kErrorNumber == EPERM) {
+                const pid_t kGroup = getpgid(child);
+                child_group_ready = kGroup == child || (kGroup < 0 && errno == ESRCH);
+            }
+            if (!child_group_ready) {
+                char message[96];
+                snprintf(message,
+                         sizeof(message),
+                         "cannot isolate compiler process (errno=%d)",
+                         kErrorNumber);
+                kill(child, SIGKILL);
+                while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+                }
+                close(channel[0]);
+                return fail(message);
+            }
+        }
+        struct Child {
+            using ChildPid = pid_t;  // RUT_32BIT: ABI POSIX waitpid/kill process ID.
+            using ChannelFd = int;   // RUT_32BIT: ABI POSIX pipe file descriptor.
+            using WaitStatus = int;  // RUT_32BIT: ABI POSIX waitpid status word.
+            ChildPid pid;
+            ChannelFd fd;
+            WaitStatus status = 0;
+            bool reaped = false;
+            bool status_observed = false;
+            [[nodiscard]] bool wait() {
+                close(fd);
+                fd = -1;
+                for (;;) {
+                    if (g_startup_cancelled) {
+                        cancel();
+                        return false;
+                    }
+                    const pid_t kChildResult = waitpid(pid, &status, WNOHANG);
+                    if (kChildResult == pid) {
+                        reaped = true;
+                        status_observed = true;
+                        return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+                    }
+                    if (kChildResult < 0 && errno != EINTR) return false;
+                    poll(nullptr, 0, 10);
+                }
+            }
+            void cancel() {
+                if (!reaped) {
+                    range_int<1, INT_MAX + 1LL> process;
+                    if (!process.try_set(pid)) RUT_TRAP("compiler child PID is not positive");
+                    const auto group = range_constant<0>() - process;
+                    if (kill(group.to<pid_t>(), SIGKILL) != 0) kill(pid, SIGKILL);
+                }
+                while (!reaped) {
+                    pid_t result = waitpid(pid, &status, WNOHANG);
+                    if (result == pid) {
+                        reaped = true;
+                        status_observed = true;
+                        break;
+                    }
+                    if (result < 0 && errno == ECHILD) {
+                        reaped = true;
+                        break;
+                    }
+                    if (result < 0 && errno != EINTR) break;
+                    poll(nullptr, 0, 10);
+                }
+            }
+            ~Child() {
+                if (fd >= 0) close(fd);
+                if (!reaped) cancel();
+            }
+        } producer{child, channel[0]};
+        using TransferBytes = range_int<0, 65537>;
+        static_assert(sizeof(native::StreamHeader) <= 65536);
+        auto read_all = [&](void* data, TransferBytes size) {
+            auto* ptr = reinterpret_cast<u8*>(data);
+            while (size != 0) {
+                if (g_startup_cancelled) return false;
+                struct pollfd wait_fd{producer.fd, POLLIN, 0};
+                int ready = poll(&wait_fd, 1, 50);
+                if (ready < 0 && errno == EINTR) continue;
+                if (ready == 0) continue;
+                if (ready < 0) return false;
+                const ssize_t n = read(producer.fd, ptr, size.to_u64());
+                if (n < 0 && errno == EINTR) {
+                    if (g_startup_cancelled) return false;
+                    continue;
+                }
+                range_int<1, 65537> received;
+                if (!received.try_set(n) || received > size.value()) return false;
+                ptr += received.index();
+                size = (size - received).max(range_constant<0>());
+            }
+            return true;
+        };
+        native::StreamHeader stream{};
+        if (!read_all(&stream, range_constant<sizeof(stream)>())) {
+            producer.cancel();
+            const bool kCleanupStatusObserved = producer.status_observed;
+            const int kCleanupStatus = producer.status;
+            if (g_startup_cancelled) return fail("startup cancelled");
+            char message[128];
+            if (kCleanupStatusObserved && WIFEXITED(kCleanupStatus)) {
+                snprintf(
+                    message,
+                    sizeof(message),
+                    "rut-compile failed during header: no status before cleanup; status observed "
+                    "during SIGKILL cleanup: exit code %d",
+                    WEXITSTATUS(kCleanupStatus));
+            } else if (kCleanupStatusObserved && wait_status_signaled(kCleanupStatus)) {
+                snprintf(
+                    message,
+                    sizeof(message),
+                    "rut-compile failed during header: no status before cleanup; status observed "
+                    "during SIGKILL cleanup: signal %d",
+                    WTERMSIG(kCleanupStatus));
+            } else {
+                format_producer_failure(message, sizeof(message), "header", false, 0, true);
+            }
             return fail(message);
         }
-    }
-    struct Child {
-        pid_t pid;
-        int fd;
-        int status = 0;
-        bool reaped = false;
-        bool status_observed = false;
-        bool wait() {
-            close(fd);
-            fd = -1;
-            for (;;) {
-                if (g_startup_cancelled) {
-                    cancel();
-                    return false;
+        if (stream.magic != native::kMagic || stream.version != native::kVersion ||
+            memcmp(stream.build_id, native::kBuildId, sizeof(stream.build_id)) != 0)
+            return fail("rut and rut-compile build mismatch");
+        range_int<1, (1ULL << 30u) + 1> artifact_size;
+        if (!artifact_size.try_set(stream.artifact_size))
+            return fail("invalid compiler artifact size");
+#ifdef __linux__
+        out.artifact_fd = create_artifact_memfd();
+        if (out.artifact_fd < 0) return fail("cannot allocate anonymous compiler artifact");
+        snprintf(artifact, sizeof(artifact), "/proc/self/fd/%d", out.artifact_fd);
+#else
+        strcpy(artifact, "/tmp/rut-program-XXXXXX");
+        out.artifact_fd = mkstemp(artifact);
+        if (out.artifact_fd < 0) return fail("cannot allocate compiler artifact");
+        fcntl(out.artifact_fd, F_SETFD, FD_CLOEXEC);
+#endif
+        // Drain while the producer runs: waiting first deadlocks once the pipe fills.
+        u8 buffer[65536];
+        range_int<0, (1ULL << 30u) + 1> remaining = artifact_size;
+        while (remaining != 0) {
+            const auto n = remaining.min(range_constant<sizeof(buffer)>());
+            if (!read_all(buffer, n))
+                return fail(g_startup_cancelled ? "startup cancelled"
+                                                : "truncated compiler artifact");
+            TransferBytes pos;
+            while (pos < n.value()) {
+                const auto room = (n - pos).max(range_constant<0>());
+                const ssize_t written = write(out.artifact_fd, buffer + pos.index(), room.to_u64());
+                if (written < 0 && errno == EINTR) {
+                    if (g_startup_cancelled) return fail("startup cancelled");
+                    continue;
                 }
-                const pid_t kChildResult = waitpid(pid, &status, WNOHANG);
-                if (kChildResult == pid) {
-                    reaped = true;
-                    status_observed = true;
-                    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
-                }
-                if (kChildResult < 0 && errno != EINTR) return false;
-                poll(nullptr, 0, 10);
+                range_int<1, sizeof(buffer) + 1> sent;
+                if (!sent.try_set(written) || sent > room.value() ||
+                    !pos.try_set((pos + sent).value()))
+                    return fail("cannot receive compiler artifact");
             }
+            remaining = (remaining - n).max(range_constant<0>());
         }
-        void cancel() {
-            if (!reaped) {
-                range_int<1, INT_MAX + 1LL> process;
-                if (!process.try_set(pid)) RUT_TRAP("compiler child PID is not positive");
-                const auto group = range_constant<0>() - process;
-                if (kill(group.to<pid_t>(), SIGKILL) != 0) kill(pid, SIGKILL);
+        u8 extra;
+        ssize_t tail = -1;
+        for (;;) {
+            if (g_startup_cancelled) {
+                producer.cancel();
+                return fail("startup cancelled");
             }
-            while (!reaped) {
-                pid_t result = waitpid(pid, &status, WNOHANG);
-                if (result == pid) {
-                    reaped = true;
-                    status_observed = true;
-                    break;
-                }
-                if (result < 0 && errno == ECHILD) {
-                    reaped = true;
-                    break;
-                }
-                if (result < 0 && errno != EINTR) break;
-                poll(nullptr, 0, 10);
-            }
-        }
-        ~Child() {
-            if (fd >= 0) close(fd);
-            if (!reaped) cancel();
-        }
-    } producer{child, channel[0]};
-    using TransferBytes = range_int<0, 65537>;
-    static_assert(sizeof(native::StreamHeader) <= 65536);
-    auto read_all = [&](void* data, TransferBytes size) {
-        auto* ptr = reinterpret_cast<u8*>(data);
-        while (size != 0) {
-            if (g_startup_cancelled) return false;
             struct pollfd wait_fd{producer.fd, POLLIN, 0};
             int ready = poll(&wait_fd, 1, 50);
             if (ready < 0 && errno == EINTR) continue;
             if (ready == 0) continue;
-            if (ready < 0) return false;
-            const ssize_t n = read(producer.fd, ptr, size.to_u64());
-            if (n < 0 && errno == EINTR) {
-                if (g_startup_cancelled) return false;
-                continue;
+            if (ready < 0) {
+                producer.cancel();
+                return fail("cannot read compiler artifact");
             }
-            range_int<1, 65537> received;
-            if (!received.try_set(n) || received > size.value()) return false;
-            ptr += received.index();
-            size = (size - received).max(range_constant<0>());
+            tail = read(producer.fd, &extra, 1);
+            if (tail < 0 && errno == EINTR) continue;
+            break;
         }
-        return true;
-    };
-    native::StreamHeader stream{};
-    if (!read_all(&stream, range_constant<sizeof(stream)>())) {
-        producer.cancel();
-        const bool kCleanupStatusObserved = producer.status_observed;
-        const int kCleanupStatus = producer.status;
-        if (g_startup_cancelled) return fail("startup cancelled");
-        char message[128];
-        if (kCleanupStatusObserved && WIFEXITED(kCleanupStatus)) {
-            snprintf(message,
-                     sizeof(message),
-                     "rut-compile failed during header: no status before cleanup; status observed "
-                     "during SIGKILL cleanup: exit code %d",
-                     WEXITSTATUS(kCleanupStatus));
-        } else if (kCleanupStatusObserved && wait_status_signaled(kCleanupStatus)) {
-            snprintf(message,
-                     sizeof(message),
-                     "rut-compile failed during header: no status before cleanup; status observed "
-                     "during SIGKILL cleanup: signal %d",
-                     WTERMSIG(kCleanupStatus));
-        } else {
-            format_producer_failure(message, sizeof(message), "header", false, 0, true);
-        }
-        return fail(message);
-    }
-    if (stream.magic != native::kMagic || stream.version != native::kVersion ||
-        memcmp(stream.build_id, native::kBuildId, sizeof(stream.build_id)) != 0)
-        return fail("rut and rut-compile build mismatch");
-    range_int<1, (1ULL << 30u) + 1> artifact_size;
-    if (!artifact_size.try_set(stream.artifact_size)) return fail("invalid compiler artifact size");
-    char artifact[4096];
-#ifdef __linux__
-    out.artifact_fd = create_artifact_memfd();
-    if (out.artifact_fd < 0) return fail("cannot allocate anonymous compiler artifact");
-    snprintf(artifact, sizeof(artifact), "/proc/self/fd/%d", out.artifact_fd);
-#else
-    strcpy(artifact, "/tmp/rut-program-XXXXXX");
-    out.artifact_fd = mkstemp(artifact);
-    if (out.artifact_fd < 0) return fail("cannot allocate compiler artifact");
-    fcntl(out.artifact_fd, F_SETFD, FD_CLOEXEC);
-    struct TempCleanup {
-        const char* path;
-        ~TempCleanup() { unlink(path); }
-    } temp{artifact};
-#endif
-    // Drain while the producer runs: waiting first deadlocks once the pipe fills.
-    u8 buffer[65536];
-    range_int<0, (1ULL << 30u) + 1> remaining = artifact_size;
-    while (remaining != 0) {
-        const auto n = remaining.min(range_constant<sizeof(buffer)>());
-        if (!read_all(buffer, n))
-            return fail(g_startup_cancelled ? "startup cancelled" : "truncated compiler artifact");
-        TransferBytes pos;
-        while (pos < n.value()) {
-            const auto room = (n - pos).max(range_constant<0>());
-            const ssize_t written = write(out.artifact_fd, buffer + pos.index(), room.to_u64());
-            if (written < 0 && errno == EINTR) {
-                if (g_startup_cancelled) return fail("startup cancelled");
-                continue;
-            }
-            range_int<1, sizeof(buffer) + 1> sent;
-            if (!sent.try_set(written) || sent > room.value() || !pos.try_set((pos + sent).value()))
-                return fail("cannot receive compiler artifact");
-        }
-        remaining = (remaining - n).max(range_constant<0>());
-    }
-    u8 extra;
-    ssize_t tail = -1;
-    for (;;) {
+        if (tail != 0) return fail("invalid compiler artifact framing");
         if (g_startup_cancelled) {
             producer.cancel();
             return fail("startup cancelled");
         }
-        struct pollfd wait_fd{producer.fd, POLLIN, 0};
-        int ready = poll(&wait_fd, 1, 50);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready == 0) continue;
-        if (ready < 0) {
-            producer.cancel();
-            return fail("cannot read compiler artifact");
+        const bool producer_ok = producer.wait();
+        const bool startup_cancelled = startup_signals.finish();
+        if (startup_cancelled) return fail("startup cancelled");
+        if (!producer_ok) {
+            char message[128];
+            format_producer_failure(
+                message, sizeof(message), "tail", producer.status_observed, producer.status, false);
+            return fail(message);
         }
-        tail = read(producer.fd, &extra, 1);
-        if (tail < 0 && errno == EINTR) continue;
-        break;
-    }
-    if (tail != 0) return fail("invalid compiler artifact framing");
-    if (g_startup_cancelled) {
-        producer.cancel();
-        return fail("startup cancelled");
-    }
-    const bool producer_ok = producer.wait();
-    const bool startup_cancelled = startup_signals.finish();
-    if (startup_cancelled) return fail("startup cancelled");
-    if (!producer_ok) {
-        char message[128];
-        format_producer_failure(
-            message, sizeof(message), "tail", producer.status_observed, producer.status, false);
-        return fail(message);
-    }
 #ifdef __linux__
-    if (fcntl(out.artifact_fd,
-              F_ADD_SEALS,
-              F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0)
-        return fail("cannot seal compiler artifact");
+        if (fcntl(out.artifact_fd,
+                  F_ADD_SEALS,
+                  F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) != 0)
+            return fail("cannot seal compiler artifact");
 #endif
+    }
     out.library = dlopen(artifact, RTLD_NOW | RTLD_LOCAL);
     if (!out.library) return fail(dlerror());
     auto* bytes = static_cast<const u8*>(dlsym(out.library, "rut_native_config"));
@@ -989,6 +1039,57 @@ void NativeProgram::destroy() {
     out.listener = h.listener;
     out.access_log = h.access_log;
     return true;
+}
+}  // namespace
+
+[[nodiscard]] bool load_native_program(const char* source,
+                                       NativeProgram& out,
+                                       char* error,
+                                       i64 error_size,
+                                       u8 opt,
+                                       bool request_ebpf_plan,
+                                       DnsServerIpv4 upstream_dns_server,
+                                       u16 upstream_dns_port,
+                                       bool routes_only) {
+    return load_native_program_impl(source,
+                                    nullptr,
+                                    0,
+                                    out,
+                                    error,
+                                    error_size,
+                                    opt,
+                                    request_ebpf_plan,
+                                    upstream_dns_server,
+                                    upstream_dns_port,
+                                    routes_only);
+}
+
+[[nodiscard]] bool load_native_program_from_bytes(const u8* artifact_bytes,
+                                                  i64 artifact_len,
+                                                  NativeProgram& out,
+                                                  char* error,
+                                                  i64 error_size,
+                                                  DnsServerIpv4 upstream_dns_server,
+                                                  u16 upstream_dns_port,
+                                                  bool routes_only) {
+    if (artifact_bytes == nullptr) {
+        range_int<1> checked_error_size;
+        if (error != nullptr && checked_error_size.try_set(error_size)) {
+            snprintf(error, checked_error_size.to_u64(), "null native program artifact");
+        }
+        return false;
+    }
+    return load_native_program_impl(nullptr,
+                                    artifact_bytes,
+                                    artifact_len,
+                                    out,
+                                    error,
+                                    error_size,
+                                    0,
+                                    false,
+                                    upstream_dns_server,
+                                    upstream_dns_port,
+                                    routes_only);
 }
 
 void activate_native_program(const NativeProgram& p) {

@@ -35,7 +35,31 @@ enum class HotloadUdsStatus : u8 {
     IoTimeout = 8,
     OversizedPayload = 9,
     PublishRejected = 10,
+    TransactionInFlight = 11,
+    NoPreparedCandidate = 12,
+    RolledBack = 13,
+    Degraded = 14,
 };
+
+// Opaque typed base tag for slow-path program hotload controller state so
+// HotloadUdsServer stays LLVM-free and never stores raw void* pointers.
+struct HotloadProgramContext {};
+
+using HotloadPrepareProgramFn = HotloadUdsStatus (*)(HotloadProgramContext* ctx,
+                                                     u64 generation,
+                                                     const u8* artifact_bytes,
+                                                     i64 artifact_len);
+using HotloadCommitProgramFn = HotloadUdsStatus (*)(HotloadProgramContext* ctx, u64 generation);
+using HotloadRollbackProgramFn = HotloadUdsStatus (*)(HotloadProgramContext* ctx, u64 generation);
+
+struct HotloadProgramHandler {
+    HotloadProgramContext* ctx = nullptr;
+    HotloadPrepareProgramFn prepare_fn = nullptr;
+    HotloadCommitProgramFn commit_fn = nullptr;
+    HotloadRollbackProgramFn rollback_fn = nullptr;
+};
+
+[[nodiscard]] HotloadUdsStatus hotload_status_to_uds_status(HotloadStatus status) noexcept;
 
 struct HotloadUdsScratch {
     u8 frame_buf[kHotloadUdsMaxFrameBytes]{};
@@ -74,6 +98,10 @@ public:
     [[nodiscard]] i64 poll_and_serve(EndpointTableStore* endpoint_store, i64 timeout_ms) noexcept;
     [[nodiscard]] i64 poll_and_serve(EndpointTableStore* endpoint_store,
                                      TlsServerContext* tls_ctx,
+                                     i64 timeout_ms) noexcept;
+    [[nodiscard]] i64 poll_and_serve(EndpointTableStore* endpoint_store,
+                                     TlsServerContext* tls_ctx,
+                                     const HotloadProgramHandler* program_handler,
                                      i64 timeout_ms) noexcept;
 
 private:

@@ -160,6 +160,7 @@ public:
     }
 
     [[nodiscard]] u64 active_generation() const { return active_generation_; }
+    [[nodiscard]] u64 candidate_generation() const { return candidate_generation_; }
     [[nodiscard]] const RouteConfig* active_config() const { return active_config_.config_ptr(); }
     [[nodiscard]] HotloadArtifactHandle* active_handle() const { return active_handle_; }
     [[nodiscard]] HotloadPhase phase() const { return phase_; }
@@ -411,7 +412,7 @@ private:
     HotloadEpochRing retired_ring_{};
 };
 
-// Compact control-plane binary frame codec (prepare / commit / ACK / NACK).
+// Compact control-plane binary frame codec (prepare / commit / rollback / ACK / NACK).
 enum class HotloadControlOp : u8 {
     PrepareProgram = 1,
     Commit = 2,
@@ -419,6 +420,7 @@ enum class HotloadControlOp : u8 {
     ApplySniSnapshot = 4,
     Ack = 5,
     Nack = 6,
+    Rollback = 7,
 };
 
 enum class HotloadFrameError : u8 {

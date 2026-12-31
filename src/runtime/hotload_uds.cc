@@ -434,10 +434,100 @@ void handle_sni_snapshot_request(int client_fd,
         client_fd, HotloadControlOp::Ack, req.generation, HotloadUdsStatus::Ok, deadline_ms);
 }
 
+void handle_program_request(int client_fd,
+                            const HotloadControlHeader& req,
+                            const u8* payload_ptr,
+                            i64 payload_len,
+                            const HotloadProgramHandler* program_handler,
+                            i64 deadline_ms) noexcept {
+    if (program_handler == nullptr) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::UnsupportedOp,
+                              deadline_ms);
+        return;
+    }
+
+    HotloadUdsStatus status = HotloadUdsStatus::UnsupportedOp;
+    if (req.op == HotloadControlOp::PrepareProgram) {
+        if (program_handler->prepare_fn == nullptr) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::UnsupportedOp,
+                                  deadline_ms);
+            return;
+        }
+        if (req.generation == 0u) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::NonMonotonicGeneration,
+                                  deadline_ms);
+            return;
+        }
+        if (payload_ptr == nullptr || payload_len <= 0) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::InvalidSnapshot,
+                                  deadline_ms);
+            return;
+        }
+        status = program_handler->prepare_fn(
+            program_handler->ctx, req.generation, payload_ptr, payload_len);
+    } else if (req.op == HotloadControlOp::Commit) {
+        if (program_handler->commit_fn == nullptr) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::UnsupportedOp,
+                                  deadline_ms);
+            return;
+        }
+        if (payload_len != 0) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::InvalidSnapshot,
+                                  deadline_ms);
+            return;
+        }
+        status = program_handler->commit_fn(program_handler->ctx, req.generation);
+    } else if (req.op == HotloadControlOp::Rollback) {
+        if (program_handler->rollback_fn == nullptr) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::UnsupportedOp,
+                                  deadline_ms);
+            return;
+        }
+        if (payload_len != 0) {
+            send_control_response(client_fd,
+                                  HotloadControlOp::Nack,
+                                  req.generation,
+                                  HotloadUdsStatus::InvalidSnapshot,
+                                  deadline_ms);
+            return;
+        }
+        status = program_handler->rollback_fn(program_handler->ctx, req.generation);
+    }
+
+    if (status == HotloadUdsStatus::Ok) {
+        send_control_response(
+            client_fd, HotloadControlOp::Ack, req.generation, HotloadUdsStatus::Ok, deadline_ms);
+        return;
+    }
+    send_control_response(client_fd, HotloadControlOp::Nack, req.generation, status, deadline_ms);
+}
+
 void handle_client_connection(int client_fd,
                               HotloadUdsScratch* scratch,
                               EndpointTableStore* endpoint_store,
-                              TlsServerContext* tls_ctx) noexcept {
+                              TlsServerContext* tls_ctx,
+                              const HotloadProgramHandler* program_handler) noexcept {
     const i64 kDeadlineMs = compute_deadline_ms(kHotloadUdsClientIoTimeoutMs);
 
     if (!read_exact_timed(
@@ -489,6 +579,13 @@ void handle_client_connection(int client_fd,
     if (req.op == HotloadControlOp::ApplySniSnapshot) {
         handle_sni_snapshot_request(
             client_fd, req, payload_ptr, payload_len.value(), tls_ctx, kDeadlineMs);
+        return;
+    }
+
+    if (req.op == HotloadControlOp::PrepareProgram || req.op == HotloadControlOp::Commit ||
+        req.op == HotloadControlOp::Rollback) {
+        handle_program_request(
+            client_fd, req, payload_ptr, payload_len.value(), program_handler, kDeadlineMs);
         return;
     }
 
@@ -658,12 +755,42 @@ void HotloadUdsServer::close() noexcept {
     scratch_.reset();
 }
 
+HotloadUdsStatus hotload_status_to_uds_status(HotloadStatus status) noexcept {
+    switch (status) {
+        case HotloadStatus::Ok:
+            return HotloadUdsStatus::Ok;
+        case HotloadStatus::InvalidArgument:
+        case HotloadStatus::BatchInvalid:
+            return HotloadUdsStatus::InvalidSnapshot;
+        case HotloadStatus::NonMonotonicGeneration:
+            return HotloadUdsStatus::NonMonotonicGeneration;
+        case HotloadStatus::TransactionInFlight:
+            return HotloadUdsStatus::TransactionInFlight;
+        case HotloadStatus::BusyRetiredFull:
+            return HotloadUdsStatus::BusyRetiredFull;
+        case HotloadStatus::NoPreparedCandidate:
+            return HotloadUdsStatus::NoPreparedCandidate;
+        case HotloadStatus::BatchBusy:
+        case HotloadStatus::BatchUnavailable:
+        case HotloadStatus::TicketExhausted:
+            return HotloadUdsStatus::PublishRejected;
+    }
+    return HotloadUdsStatus::PublishRejected;
+}
+
 i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store, i64 timeout_ms) noexcept {
-    return poll_and_serve(endpoint_store, nullptr, timeout_ms);
+    return poll_and_serve(endpoint_store, nullptr, nullptr, timeout_ms);
 }
 
 i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store,
                                      TlsServerContext* tls_ctx,
+                                     i64 timeout_ms) noexcept {
+    return poll_and_serve(endpoint_store, tls_ctx, nullptr, timeout_ms);
+}
+
+i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store,
+                                     TlsServerContext* tls_ctx,
+                                     const HotloadProgramHandler* program_handler,
                                      i64 timeout_ms) noexcept {
     if (fd_ < 0 || !scratch_) return -1;
 
@@ -699,7 +826,7 @@ i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store,
         return -1;
     }
 
-    handle_client_connection(kClientFd, scratch_.get(), endpoint_store, tls_ctx);
+    handle_client_connection(kClientFd, scratch_.get(), endpoint_store, tls_ctx, program_handler);
     [[maybe_unused]] const int kClosed = ::close(kClientFd);
     return 1;
 }
