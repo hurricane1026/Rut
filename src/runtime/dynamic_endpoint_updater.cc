@@ -50,12 +50,15 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
     i64 upstream_id, const EndpointAddr* endpoints, i64 count) noexcept {
     if (store_.has_retired()) return core::Unexpected(EndpointLoadError::InvalidGeneration);
 
+    using GroupCount = range_int<0, __int128_t{kMaxEndpointGroups} + 1>;
+    using EndpointCount = range_int<0, __int128_t{kMaxEndpoints} + 1>;
+
     range_int<0, __int128_t{UINT32_MAX} + 1> checked_uid{};
     if (!checked_uid.try_set(upstream_id)) {
         return core::Unexpected(EndpointLoadError::InvalidGroupOrder);
     }
 
-    range_int<0, __int128_t{kMaxEndpoints} + 1> new_ep_count{};
+    EndpointCount new_ep_count{};
     if (!new_ep_count.try_set(count)) {
         return core::Unexpected(EndpointLoadError::CapacityExceeded);
     }
@@ -63,7 +66,7 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
         return core::Unexpected(EndpointLoadError::InvalidEndpoint);
     }
 
-    for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < new_ep_count; ++i) {
+    for (EndpointCount i; i < new_ep_count; ++i) {
         if (!endpoint_addr_valid(endpoints[i.index()])) {
             return core::Unexpected(EndpointLoadError::InvalidEndpoint);
         }
@@ -75,87 +78,75 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
     }
 
     const EndpointTableSnapshot* prev = store_.acquire();
-    range_int<0, __int128_t{kMaxEndpointGroups} + 1> prev_groups{};
-    if (prev != nullptr && !prev_groups.try_set(prev->group_count)) {
+    GroupCount prev_groups{};
+    EndpointCount prev_endpoints{};
+    if (prev != nullptr && (!prev_groups.try_set(prev->group_count) ||
+                            !prev_endpoints.try_set(prev->endpoint_count))) {
         return core::Unexpected(EndpointLoadError::CapacityExceeded);
     }
 
     using MappedSize = decltype(EndpointTableSnapshot::groups.size());
     bool found_existing = false;
-    i64 total_endpoints = new_ep_count.value();
+    EndpointCount total_endpoints = new_ep_count;
     if (prev != nullptr) {
-        for (range_int<0, __int128_t{kMaxEndpointGroups} + 1> i; i < prev_groups; ++i) {
+        for (GroupCount i; i < prev_groups; ++i) {
             const EndpointGroupSlice& g = prev->groups[i.to<MappedSize>()];
             if (g.upstream_id == checked_uid.value()) {
                 found_existing = true;
                 continue;
             }
-            i64 next_total = 0;
-            if (!try_sum(total_endpoints, g.count, &next_total)) {
+            EndpointCount group_count{};
+            if (!group_count.try_set(g.count) ||
+                !total_endpoints.try_set_at_most(total_endpoints + group_count,
+                                                 range_constant<kMaxEndpoints>())) {
                 return core::Unexpected(EndpointLoadError::CapacityExceeded);
             }
-            total_endpoints = next_total;
         }
     }
 
-    constexpr i64 kOne = 1;
-    i64 total_groups = prev_groups.value();
-    if (!found_existing) {
-        i64 next_groups = 0;
-        if (!try_sum(total_groups, kOne, &next_groups)) {
-            return core::Unexpected(EndpointLoadError::CapacityExceeded);
-        }
-        total_groups = next_groups;
-    }
-
-    range_int<0, __int128_t{kMaxEndpointGroups} + 1> checked_groups{};
-    range_int<0, __int128_t{kMaxEndpoints} + 1> checked_endpoints{};
-    if (!checked_groups.try_set(total_groups) || !checked_endpoints.try_set(total_endpoints)) {
+    GroupCount total_groups = prev_groups;
+    if (!found_existing && !total_groups.try_set_at_most(total_groups + range_constant<1>(),
+                                                         range_constant<kMaxEndpointGroups>())) {
         return core::Unexpected(EndpointLoadError::CapacityExceeded);
     }
 
     auto next = make_mapped<EndpointTableSnapshot>();
     if (!next) return core::Unexpected(EndpointLoadError::AllocationFailed);
     next->generation = next_gen;
-    next->group_count = checked_groups.value();
-    next->endpoint_count = checked_endpoints.value();
+    next->group_count = total_groups.value();
+    next->endpoint_count = total_endpoints.value();
 
-    if (checked_groups.value() > 0 && !next->groups.init(checked_groups.to<MappedSize>())) {
+    if (total_groups.value() > 0 && !next->groups.init(total_groups.to<MappedSize>())) {
         return core::Unexpected(EndpointLoadError::AllocationFailed);
     }
-    if (checked_endpoints.value() > 0 &&
-        !next->endpoints.init(checked_endpoints.to<MappedSize>())) {
+    if (total_endpoints.value() > 0 && !next->endpoints.init(total_endpoints.to<MappedSize>())) {
         return core::Unexpected(EndpointLoadError::AllocationFailed);
     }
 
-    i64 out_group = 0;
-    i64 out_ep = 0;
+    GroupCount out_group{};
+    EndpointCount out_ep{};
     bool inserted = false;
 
     auto emit_updated_group = [&]() -> bool {
-        range_int<0, __int128_t{kMaxEndpointGroups} + 1> g_idx{};
-        if (!g_idx.try_set(out_group) || g_idx.value() >= checked_groups.value()) return false;
-        next->groups[g_idx.to<MappedSize>()] =
-            EndpointGroupSlice{checked_uid.value(), out_ep, new_ep_count.value()};
-        for (range_int<0, __int128_t{kMaxEndpoints} + 1> k; k < new_ep_count; ++k) {
-            range_int<0, __int128_t{kMaxEndpoints} + 1> dst_idx{};
-            if (!dst_idx.try_set(out_ep) || dst_idx.value() >= checked_endpoints.value()) {
+        if (out_group >= total_groups) return false;
+        next->groups[out_group.to<MappedSize>()] =
+            EndpointGroupSlice{checked_uid.value(), out_ep.value(), new_ep_count.value()};
+        for (EndpointCount k; k < new_ep_count; ++k) {
+            if (out_ep >= total_endpoints) return false;
+            next->endpoints[out_ep.to<MappedSize>()] = endpoints[k.index()];
+            if (!out_ep.try_set_at_most(out_ep + range_constant<1>(), total_endpoints)) {
                 return false;
             }
-            next->endpoints[dst_idx.to<MappedSize>()] = endpoints[k.index()];
-            i64 next_ep = 0;
-            if (!try_sum(out_ep, kOne, &next_ep)) return false;
-            out_ep = next_ep;
         }
-        i64 next_g = 0;
-        if (!try_sum(out_group, kOne, &next_g)) return false;
-        out_group = next_g;
+        if (!out_group.try_set_at_most(out_group + range_constant<1>(), total_groups)) {
+            return false;
+        }
         inserted = true;
         return true;
     };
 
     if (prev != nullptr) {
-        for (range_int<0, __int128_t{kMaxEndpointGroups} + 1> i; i < prev_groups; ++i) {
+        for (GroupCount i; i < prev_groups; ++i) {
             const EndpointGroupSlice& g = prev->groups[i.to<MappedSize>()];
             if (!inserted && g.upstream_id >= checked_uid.value()) {
                 if (!emit_updated_group()) {
@@ -163,36 +154,29 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
                 }
                 if (g.upstream_id == checked_uid.value()) continue;
             }
-            range_int<0, __int128_t{kMaxEndpointGroups} + 1> g_idx{};
-            range_int<0, __int128_t{kMaxEndpoints} + 1> src_count{};
-            if (!g_idx.try_set(out_group) || g_idx.value() >= checked_groups.value() ||
+            EndpointCount src_offset{};
+            EndpointCount src_count{};
+            if (out_group >= total_groups || !src_offset.try_set(g.offset) ||
                 !src_count.try_set(g.count)) {
                 return core::Unexpected(EndpointLoadError::InvalidGroupRange);
             }
-            next->groups[g_idx.to<MappedSize>()] =
-                EndpointGroupSlice{g.upstream_id, out_ep, g.count};
-            for (range_int<0, __int128_t{kMaxEndpoints} + 1> k; k < src_count; ++k) {
-                i64 src_pos = 0;
-                range_int<0, __int128_t{kMaxEndpoints} + 1> src_idx{};
-                range_int<0, __int128_t{kMaxEndpoints} + 1> dst_idx{};
-                if (!try_sum(g.offset, k.value(), &src_pos) || !src_idx.try_set(src_pos) ||
-                    src_idx.value() >= prev->endpoint_count || !dst_idx.try_set(out_ep) ||
-                    dst_idx.value() >= checked_endpoints.value()) {
+            next->groups[out_group.to<MappedSize>()] =
+                EndpointGroupSlice{g.upstream_id, out_ep.value(), src_count.value()};
+            for (EndpointCount k; k < src_count; ++k) {
+                EndpointCount src_idx{};
+                if (!src_idx.try_set_at_most(src_offset + k, prev_endpoints) ||
+                    src_idx >= prev_endpoints || out_ep >= total_endpoints) {
                     return core::Unexpected(EndpointLoadError::InvalidGroupRange);
                 }
-                next->endpoints[dst_idx.to<MappedSize>()] =
+                next->endpoints[out_ep.to<MappedSize>()] =
                     prev->endpoints[src_idx.to<MappedSize>()];
-                i64 next_ep = 0;
-                if (!try_sum(out_ep, kOne, &next_ep)) {
+                if (!out_ep.try_set_at_most(out_ep + range_constant<1>(), total_endpoints)) {
                     return core::Unexpected(EndpointLoadError::InvalidGroupRange);
                 }
-                out_ep = next_ep;
             }
-            i64 next_g = 0;
-            if (!try_sum(out_group, kOne, &next_g)) {
+            if (!out_group.try_set_at_most(out_group + range_constant<1>(), total_groups)) {
                 return core::Unexpected(EndpointLoadError::InvalidGroupRange);
             }
-            out_group = next_g;
         }
     }
 
