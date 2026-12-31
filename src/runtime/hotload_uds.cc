@@ -367,7 +367,7 @@ void handle_sni_snapshot_request(int client_fd,
                                  i64 payload_len,
                                  TlsServerContext* tls_ctx,
                                  i64 deadline_ms) noexcept {
-    if (tls_ctx == nullptr) {
+    if (tls_ctx == nullptr || tls_ctx->identity_file_mode) {
         send_control_response(client_fd,
                               HotloadControlOp::Nack,
                               req.generation,

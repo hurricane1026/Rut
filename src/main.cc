@@ -944,7 +944,6 @@ template <typename EventLoopType>
         return {RunShardsOutcomeKind::Failure};
     }
     HotloadUdsServer hotload_uds{};
-    EndpointTableStore hotload_endpoint_store{};
     if (hotload_uds_path != nullptr) {
         auto uds_rc = hotload_uds.bind_and_listen(hotload_uds_path);
         if (!uds_rc) {
@@ -1763,14 +1762,14 @@ template <typename EventLoopType>
             }
         }
         if (hotload_uds.is_open()) {
-            const i64 kHotloadServed =
-                hotload_uds.poll_and_serve(&hotload_endpoint_store, tls_server, 0);
-            if (kHotloadServed > 0 && tls_server != nullptr && tls_server->retired_sni_table &&
-                !tls_adopting && !sni_adopting) {
-                for (const auto i : shard_slots)
-                    i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
-                sni_adopting = true;
-            }
+            [[maybe_unused]] const i64 kHotloadServed =
+                hotload_uds.poll_and_serve(nullptr, tls_server, 0);
+        }
+        if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting &&
+            !sni_adopting) {
+            for (const auto i : shard_slots)
+                i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
+            sni_adopting = true;
         }
         live_dns_tick();
     }
@@ -2576,6 +2575,10 @@ int main(int argc, char** argv) {
         write_str(
             "--tls-identity-file cannot be combined with other TLS identity or client trust "
             "options\n");
+        return 1;
+    }
+    if (tls_identity_file && hotload_uds_path) {
+        write_str("--tls-identity-file cannot be combined with --hotload-uds\n");
         return 1;
     }
     if (grpc_web_path && grpc_json_path) {

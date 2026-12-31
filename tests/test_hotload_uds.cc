@@ -265,6 +265,26 @@ void request_and_wait_reclaim(ServerThreadContext* ctx) noexcept {
     return cert;
 }
 
+[[nodiscard]] bool write_test_cert_file(const char* path, X509* cert) {
+    FILE* f = fopen(path, "w");
+    if (f == nullptr) return false;
+    bool ok = PEM_write_X509(f, cert) == 1;
+    if (fclose(f) != 0) ok = false;
+    if (ok && chmod(path, 0600) != 0) ok = false;
+    return ok;
+}
+
+[[nodiscard]] bool write_test_key_file(const char* path, EVP_PKEY* pkey) {
+    FILE* f = fopen(path, "w");
+    if (f == nullptr) return false;
+    PKCS8_PRIV_KEY_INFO* info = EVP_PKEY2PKCS8(pkey);
+    bool ok = info != nullptr && PEM_write_PKCS8_PRIV_KEY_INFO(f, info) == 1;
+    PKCS8_PRIV_KEY_INFO_free(info);
+    if (fclose(f) != 0) ok = false;
+    if (ok && chmod(path, 0600) != 0) ok = false;
+    return ok;
+}
+
 [[nodiscard]] bool write_test_identity_file(const char* path, X509* cert, EVP_PKEY* pkey) {
     FILE* f = fopen(path, "w");
     if (f == nullptr) return false;
@@ -623,12 +643,16 @@ TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
     REQUIRE(tmp_dir != nullptr);
 
     char sock_path[256]{};
+    char default_cert[256]{};
+    char default_key[256]{};
     char default_id[256]{};
     char api_id[256]{};
     char wild_id[256]{};
     char rotated_id[256]{};
     char missing_id[256]{};
     snprintf(sock_path, sizeof(sock_path), "%s/sni.sock", tmp_dir);
+    snprintf(default_cert, sizeof(default_cert), "%s/default.crt", tmp_dir);
+    snprintf(default_key, sizeof(default_key), "%s/default.key", tmp_dir);
     snprintf(default_id, sizeof(default_id), "%s/default.pem", tmp_dir);
     snprintf(api_id, sizeof(api_id), "%s/api.pem", tmp_dir);
     snprintf(wild_id, sizeof(wild_id), "%s/wild.pem", tmp_dir);
@@ -656,14 +680,20 @@ TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
     REQUIRE(ca != nullptr && cert_default != nullptr && cert_api != nullptr &&
             cert_wild != nullptr && cert_rotated != nullptr);
 
+    REQUIRE(write_test_cert_file(default_cert, cert_default));
+    REQUIRE(write_test_key_file(default_key, k_default));
     REQUIRE(write_test_identity_file(default_id, cert_default, k_default));
     REQUIRE(write_test_identity_file(api_id, cert_api, k_api));
     REQUIRE(write_test_identity_file(wild_id, cert_wild, k_wild));
     REQUIRE(write_test_identity_file(rotated_id, cert_rotated, k_rotated));
 
-    auto tls_owner_res = create_tls_server_context_from_identity_file(default_id, false);
+    auto tls_owner_res = create_tls_server_context(default_cert, default_key, false);
     REQUIRE(tls_owner_res.has_value());
     TlsServerOwner tls_owner = tls_owner_res.value().take();
+
+    auto identity_mode_res = create_tls_server_context_from_identity_file(default_id, false);
+    REQUIRE(identity_mode_res.has_value());
+    TlsServerOwner identity_mode_owner = identity_mode_res.value().take();
 
     auto ctx = make_mapped<ServerThreadContext>();
     REQUIRE(ctx != nullptr);
@@ -694,7 +724,24 @@ TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
                  std::to_underlying(HotloadUdsStatus::StoreUnavailable));
     }
 
-    // Stop server briefly, attach tls_ctx, and restart.
+    // Verify identity_file_mode context also fails closed with StoreUnavailable.
+    ctx->stop.store(true, std::memory_order_release);
+    CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+    ctx->stop.store(false, std::memory_order_release);
+    ctx->tls_ctx = identity_mode_owner.get();
+    REQUIRE_EQ(pthread_create(&server_thread, nullptr, server_thread_main, ctx.get()), 0);
+    {
+        auto nack_id_mode = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 1u, gen1_buf, kGen1Len, 2000);
+        REQUIRE(nack_id_mode.has_value());
+        CHECK_EQ(std::to_underlying(nack_id_mode.value().op),
+                 std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack_id_mode.value().status_code,
+                 std::to_underlying(HotloadUdsStatus::StoreUnavailable));
+        CHECK(identity_mode_owner->active_sni_table.load(std::memory_order_acquire) == nullptr);
+    }
+
+    // Stop server briefly, attach cert+key tls_ctx, and restart.
     ctx->stop.store(true, std::memory_order_release);
     CHECK_EQ(pthread_join(server_thread, nullptr), 0);
     ctx->stop.store(false, std::memory_order_release);
@@ -863,6 +910,8 @@ TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
     EVP_PKEY_free(k_wild);
     EVP_PKEY_free(k_rotated);
 
+    [[maybe_unused]] const int kU0a = ::unlink(default_cert);
+    [[maybe_unused]] const int kU0b = ::unlink(default_key);
     [[maybe_unused]] const int kU1 = ::unlink(default_id);
     [[maybe_unused]] const int kU2 = ::unlink(api_id);
     [[maybe_unused]] const int kU3 = ::unlink(wild_id);
