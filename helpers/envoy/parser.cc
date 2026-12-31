@@ -103,6 +103,8 @@ constexpr Field kInvertMatch = RUT_FIELD2("invert_match", "invertMatch");
 constexpr Field kHttpsRedirect = RUT_FIELD2("https_redirect", "httpsRedirect");
 constexpr Field kStripQuery = RUT_FIELD2("strip_query", "stripQuery");
 constexpr Field kLoadBalancingWeight = RUT_FIELD2("load_balancing_weight", "loadBalancingWeight");
+constexpr Field kIgnorePortInHostMatching =
+    RUT_FIELD2("ignore_port_in_host_matching", "ignorePortInHostMatching");
 
 #undef RUT_FIELD
 #undef RUT_FIELD2
@@ -897,8 +899,8 @@ private:
     FrontendResult<bool> parse_route_configuration(u32 node, RouteConfiguration* out) {
         auto ok = expect_object(node, lit_str("route_config must be an object"));
         if (!ok) return ok;
-        const Field allowed[] = {kName, kVirtualHosts};
-        if (auto r = reject_unknown(node, allowed, 2u); !r) return r;
+        const Field allowed[] = {kName, kVirtualHosts, kIgnorePortInHostMatching};
+        if (auto r = reject_unknown(node, allowed, 3u); !r) return r;
         out->span = doc_.at(node).span;
 
         auto name = optional(node, kName);
@@ -909,6 +911,17 @@ private:
             if (!text) return core::make_unexpected(text.error());
             out->name = text.value();
             out->name_span = doc_.at(name.value()).span;
+        }
+
+        auto ignore_port = optional(node, kIgnorePortInHostMatching);
+        if (!ignore_port) return core::make_unexpected(ignore_port.error());
+        if (ignore_port.value() != kJsonNoNode) {
+            const JsonNode& pnode = doc_.at(ignore_port.value());
+            if (pnode.kind != JsonKind::Bool)
+                return invalid(pnode.span,
+                               lit_str("ignore_port_in_host_matching must be a boolean"));
+            out->ignore_port_in_host_matching = pnode.bool_value;
+            out->ignore_port_in_host_matching_span = pnode.span;
         }
 
         auto hosts = required(node, kVirtualHosts, lit_str("virtual_hosts is required"));

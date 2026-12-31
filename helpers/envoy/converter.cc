@@ -438,12 +438,12 @@ bool put_forward_call(Writer& w,
 }
 
 bool put_direct_response_call(Writer& w, const DirectResponse& dr) {
-    if (!w.put_cstr("    return response(") || !w.put_u16(dr.status)) return false;
+    if (!w.put_cstr("    return response(") || !w.put_u16(dr.status) || !w.put_cstr(", body: \""))
+        return false;
     if (dr.has_body && dr.inline_string.len > 0u) {
-        if (!w.put_cstr(", body: \"") || !w.put_escaped(dr.inline_string) || !w.put_cstr("\""))
-            return false;
+        if (!w.put_escaped(dr.inline_string)) return false;
     }
-    return w.put_cstr(")\n");
+    return w.put_cstr("\")\n");
 }
 
 bool put_redirect_call(Writer& w, const Redirect& redir, Str vhost_domain) {
@@ -749,20 +749,9 @@ bool route_has_extra_matchers(const RouteMatch& match) {
     return match.headers_len > 0 || match.query_parameters_len > 0;
 }
 
-bool route_uses_envoy_h1_policy(const Route& route, const Bootstrap& model) {
-    if (route.action.kind != RouteActionKind::Forward) return false;
-    if (route.action.prefix_rewrite.len > 0u || route.action.host_rewrite_literal.len > 0u)
-        return false;
-    if (route.action.weighted_clusters_len > 0) return false;
-    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < model.clusters.len; ++i) {
-        if (model.clusters[i.index()].name.eq(route.action.cluster)) {
-            const Endpoint* eps = nullptr;
-            i64 ep_len = 0;
-            cluster_endpoints(model.clusters[i.index()], &eps, &ep_len);
-            return ep_len == 1 && !eps[0].address.is_ipv6 && eps[0].weight == 0u;
-        }
-    }
-    return false;
+bool route_uses_envoy_h1_policy(const Route& route, const Bootstrap& /*model*/) {
+    return route.action.kind == RouteActionKind::Forward && route.action.prefix_rewrite.len == 0u &&
+           route.action.host_rewrite_literal.len == 0u;
 }
 
 // One arm of a node's if/else chain. All but the last arm in a chain are
@@ -1398,6 +1387,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     const VirtualHost& virtual_host = hcm.route_config.virtual_host;
     if (model.listener.address.port == 0u)
         return invalid(model.listener.address.span, lit_str("listener port must be non-zero"));
+    if (model.listener.address.is_ipv6)
+        return unsupported(
+            model.listener.address.address_span,
+            lit_str("BLOCKED_BY_RUT: IPv6 listener addresses are not yet supported by Rut listen "
+                    "declarations"));
     // Codex round-10 review: `FixedVec::len` (include/rut/common/types.h) is
     // a public field with no accompanying bound check, and the
     // fixed-capacity `data` array beneath it is only ever `Cap` (here
@@ -1931,27 +1925,54 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         vhosts.push(ev);
     }
 
-    // Check duplicate domains across all virtual hosts and bound total emitted
-    // non-wildcard @host scopes by RouteConfig::kMaxHostScopes (16).
+    // Check duplicate domains across all virtual hosts, bound total emitted
+    // non-wildcard @host scopes by RouteConfig::kMaxHostScopes (16), require
+    // ignore_port_in_host_matching: true for non-wildcard domains, and reject
+    // mixed suffix/prefix wildcards whose precedence differs from Envoy.
     constexpr i64 kMaxRutHostScopes = 16;
     i64 emitted_host_scopes = 0;
+    bool has_suffix_wildcard = false;
+    bool has_prefix_wildcard = false;
     FixedVec<Str, kMaxEnvoyVirtualHosts * kMaxEnvoyDomainsPerVhost> seen_domains{};
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
         const Str* doms = nullptr;
         i64 dlen = 0;
         vhost_domains(vhosts[vi.index()], &doms, &dlen);
         for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen; ++di) {
+            const Str dom = doms[di.index()];
             for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts * kMaxEnvoyDomainsPerVhost + 1> si;
                  si < seen_domains.len;
                  ++si) {
-                if (seen_domains[si.index()].eq(doms[di.index()]))
+                if (seen_domains[si.index()].eq(dom))
                     return invalid(vhosts[vi.index()].domains_span,
                                    lit_str("duplicate virtual host domain"));
             }
-            if (!seen_domains.push(doms[di.index()]))
+            if (!seen_domains.push(dom))
                 return unsupported(vhosts[vi.index()].domains_span,
                                    lit_str("too many virtual host domains"));
-            if (!doms[di.index()].eq(lit_str("*"))) {
+            if (!dom.eq(lit_str("*"))) {
+                if (!rc.ignore_port_in_host_matching)
+                    return unsupported(
+                        vhosts[vi.index()].domains_span,
+                        lit_str("BLOCKED_BY_RUT: Rut @host ignores authority ports; set "
+                                "route_config.ignore_port_in_host_matching: true to opt into "
+                                "port-insensitive host matching"));
+                if (dom.len >= 2u && dom.ptr[0] == '*' && dom.ptr[1] == '.')
+                    has_suffix_wildcard = true;
+                if (dom.len >= 2u &&
+                    dom.ptr[(dom.len - ::rut::range_constant<1>())
+                                .max(::rut::range_constant<0>())
+                                .index()] == '*' &&
+                    dom.ptr[(dom.len - ::rut::range_constant<2>())
+                                .max(::rut::range_constant<0>())
+                                .index()] == '.')
+                    has_prefix_wildcard = true;
+                if (has_suffix_wildcard && has_prefix_wildcard)
+                    return unsupported(
+                        vhosts[vi.index()].domains_span,
+                        lit_str("BLOCKED_BY_RUT: mixing suffix wildcards (*.x) and prefix "
+                                "wildcards (x.*) across virtual hosts has different precedence in "
+                                "Envoy vs Rut"));
                 if (!try_add_to(&emitted_host_scopes, 1) || emitted_host_scopes > kMaxRutHostScopes)
                     return unsupported(
                         vhosts[vi.index()].domains_span,
@@ -1959,6 +1980,31 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                                 "exceed Rut's RouteConfig::kMaxHostScopes limit"));
             }
         }
+    }
+
+    // Bound combined emitted upstreams (clusters + synthesized weighted
+    // upstreams) by HirModule::kMaxUpstreams (32).
+    constexpr i64 kMaxRutUpstreams = 32;
+    i64 weighted_route_count = 0;
+    for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
+        const VhostView& vh = vhosts[vi.index()];
+        for (::safecpp::range_int<0, kMaxEnvoyRoutes + 1> ri; ri < vh.routes_len; ++ri) {
+            const Route& r = vh.routes[ri.index()];
+            if (r.action.kind == RouteActionKind::Forward && r.action.weighted_clusters_len > 0) {
+                if (!try_add_to(&weighted_route_count, 1))
+                    return unsupported(r.action.weighted_clusters_span,
+                                       lit_str("weighted route count overflow"));
+            }
+        }
+    }
+    i64 total_upstreams = 0;
+    if (add_overflow(
+            static_cast<i64>(model.clusters.len), weighted_route_count, &total_upstreams) ||
+        total_upstreams > kMaxRutUpstreams) {
+        return unsupported(
+            model.span,
+            lit_str("BLOCKED_BY_RUT: total emitted upstreams (clusters + weighted_clusters "
+                    "routes) exceed Rut's HirModule::kMaxUpstreams limit (32)"));
     }
 
     bool has_envoy_h1_forward = false;
@@ -2265,7 +2311,8 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
             // through to a wildcard "*" virtual host in RouteConfig::match_canonical.
             if (!is_wildcard && has_wildcard_vhost && !emitted_root) {
                 if (!writer.put_cstr("@host(\"") || !writer.put_escaped(domain) ||
-                    !writer.put_cstr("\")\nroute \"/\" {\n    return response(404)\n}\n"))
+                    !writer.put_cstr(
+                        "\")\nroute \"/\" {\n    return response(404, body: \"\")\n}\n"))
                     return fail_overflow();
             }
         }
@@ -2399,6 +2446,23 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
         }
         const auto l0 = doc.at(listeners).first_child;
         if (l0 != kJsonNoNode && doc.at(l0).kind == JsonKind::Object) {
+            const auto laddr = doc.member(l0, lit_str("address"));
+            if (laddr != kJsonNoNode && doc.at(laddr).kind == JsonKind::Object) {
+                const auto lsa =
+                    member_either(doc, laddr, lit_str("socket_address"), lit_str("socketAddress"));
+                if (lsa != kJsonNoNode && doc.at(lsa).kind == JsonKind::Object) {
+                    const auto lip = doc.member(lsa, lit_str("address"));
+                    if (lip != kJsonNoNode && doc.at(lip).is_plain() &&
+                        str_has_colon(doc.at(lip).raw)) {
+                        add_report_item(&report,
+                                        CompatibilityStatus::Unsupported,
+                                        lit_str("ipv6_listener"),
+                                        lit_str("IPv6 listener addresses are not yet supported by "
+                                                "Rut listen declarations"),
+                                        doc.at(lip).span);
+                    }
+                }
+            }
             const auto fcs =
                 member_either(doc, l0, lit_str("filter_chains"), lit_str("filterChains"));
             if (fcs != kJsonNoNode && doc.at(fcs).kind == JsonKind::Array &&

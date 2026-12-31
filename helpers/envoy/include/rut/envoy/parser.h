@@ -272,6 +272,8 @@ struct ExtraVirtualHost {
 struct RouteConfiguration {
     Str name{};
     Span name_span{};
+    bool ignore_port_in_host_matching = false;
+    Span ignore_port_in_host_matching_span{};
     VirtualHost virtual_host{};
     const ExtraVirtualHost* extra_virtual_hosts = nullptr;
     i64 extra_virtual_hosts_len = 0;
