@@ -1523,6 +1523,215 @@ func TestLiveControllerRejectsUnsupportedHTTPRouteQueryParams(t *testing.T) {
 	<-runErrCh
 }
 
+func TestLiveControllerListenerAllowedRoutesKindsEnforced(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "Gateway",
+  "metadata": { "name": "edge", "namespace": "default", "generation": 1, "resourceVersion": "2" },
+  "spec": {
+    "gatewayClassName": "rut",
+    "listeners": [
+      {
+        "name": "grpc-only",
+        "port": 8080,
+        "protocol": "HTTP",
+        "allowedRoutes": {
+          "kinds": [{ "group": "gateway.networking.k8s.io", "kind": "GRPCRoute" }]
+        }
+      }
+    ]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"blocked-http","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge","sectionName":"grpc-only"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/blocked"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.12.1"),
+	)
+
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	rec := NewReconciler(Config{
+		OutRutPath:    outRut,
+		UdsSocketPath: udsSrv.sockPath,
+		UdsTimeout:    2 * time.Second,
+	})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "Gateway and blocked HTTPRoute status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	rutBytes, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read routes.rut: %v", err)
+	}
+	if strings.Contains(string(rutBytes), "/blocked") || strings.Contains(string(rutBytes), "10.0.12.1") {
+		t.Fatalf("HTTPRoute targeting GRPCRoute-only listener must not be emitted into routes.rut:\n%s", string(rutBytes))
+	}
+
+	var sawHR bool
+	for _, p := range k8sSrv.recordedPatches() {
+		if p.Path == "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/blocked-http/status" {
+			sawHR = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode blocked-http status: %v", err)
+			}
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Accepted", "False", "NotAllowedByListeners", 1)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Programmed", "False", "NotAllowedByListeners", 1)
+		}
+	}
+	if !sawHR {
+		t.Fatal("blocked-http HTTPRoute status patch not recorded")
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerPreservesLastTransitionTimeWhenStatusUnchanged(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	const existingTS = "2025-01-01T00:00:00Z"
+	nowTime := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "Gateway",
+  "metadata": { "name": "edge", "namespace": "default", "generation": 2, "resourceVersion": "2" },
+  "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] },
+  "status": {
+    "conditions": [
+      { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "`+existingTS+`" },
+      { "type": "Programmed", "status": "False", "reason": "Pending", "lastTransitionTime": "`+existingTS+`" }
+    ],
+    "listeners": [
+      {
+        "name": "http",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "`+existingTS+`" }
+        ]
+      }
+    ]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": { "name": "api", "namespace": "default", "generation": 2, "resourceVersion": "3" },
+  "spec": {
+    "parentRefs": [{ "name": "edge" }],
+    "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "api-svc", "port": 80 }] }]
+  },
+  "status": {
+    "parents": [
+      {
+        "parentRef": { "name": "edge" },
+        "controllerName": "rut.dev/gateway-controller",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "`+existingTS+`" },
+          { "type": "Programmed", "status": "False", "reason": "Pending", "lastTransitionTime": "`+existingTS+`" }
+        ]
+      }
+    ]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.13.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+		Now:              func() time.Time { return nowTime },
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "Gateway and HTTPRoute status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	assertTS := func(conds []k8sclient.StatusCondition, condType, wantTS string) {
+		t.Helper()
+		for _, c := range conds {
+			if c.Type == condType {
+				if c.LastTransitionTime != wantTS {
+					t.Fatalf("condition %s lastTransitionTime = %q, want %q", condType, c.LastTransitionTime, wantTS)
+				}
+				return
+			}
+		}
+		t.Fatalf("condition %s not found", condType)
+	}
+
+	wantNowTS := nowTime.Format(time.RFC3339)
+	for _, p := range k8sSrv.recordedPatches() {
+		switch p.Path {
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/gateways/edge/status":
+			var body k8sclient.GatewayStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode Gateway status: %v", err)
+			}
+			// Accepted stayed True -> preserves existingTS; Programmed flipped False->True -> updates to nowTime.
+			assertTS(body.Status.Conditions, "Accepted", existingTS)
+			assertTS(body.Status.Conditions, "Programmed", wantNowTS)
+			assertTS(body.Status.Listeners[0].Conditions, "Accepted", existingTS)
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/api/status":
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode HTTPRoute status: %v", err)
+			}
+			assertTS(body.Status.Parents[0].Conditions, "Accepted", existingTS)
+			assertTS(body.Status.Parents[0].Conditions, "Programmed", wantNowTS)
+		}
+	}
+
+	cancel()
+	<-runErrCh
+}
+
 func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus string, wantGen int64) {
 	t.Helper()
 	for _, c := range conds {

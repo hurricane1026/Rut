@@ -65,8 +65,11 @@ type LiveStatus struct {
 }
 
 type storedGateway struct {
-	obj        model.Gateway
-	generation int64
+	obj                        model.Gateway
+	generation                 int64
+	disallowedHTTPRouteListens map[string]bool
+	existingConditions         []k8sclient.StatusCondition
+	existingListenerConditions map[string][]k8sclient.StatusCondition
 }
 
 type storedHTTPRoute struct {
@@ -509,9 +512,13 @@ func (c *LiveController) gatewayHandler() k8sclient.ReflectorHandler {
 					continue
 				}
 				hdr, _ := k8sclient.ExtractObjectHeader(raw)
+				gwConds, listenerConds := extractGatewayStatusConditions(raw)
 				next[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedGateway{
-					obj:        obj,
-					generation: hdr.Generation,
+					obj:                        obj,
+					generation:                 hdr.Generation,
+					disallowedHTTPRouteListens: extractDisallowedHTTPRouteListeners(raw),
+					existingConditions:         gwConds,
+					existingListenerConditions: listenerConds,
 				}
 			}
 			c.storeMu.Lock()
@@ -548,10 +555,14 @@ func (c *LiveController) gatewayHandler() k8sclient.ReflectorHandler {
 					return nil
 				}
 				hdr, _ := k8sclient.ExtractObjectHeader(ev.Object)
+				gwConds, listenerConds := extractGatewayStatusConditions(ev.Object)
 				c.storeMu.Lock()
 				c.gateways[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedGateway{
-					obj:        obj,
-					generation: hdr.Generation,
+					obj:                        obj,
+					generation:                 hdr.Generation,
+					disallowedHTTPRouteListens: extractDisallowedHTTPRouteListeners(ev.Object),
+					existingConditions:         gwConds,
+					existingListenerConditions: listenerConds,
 				}
 				synced := c.isSyncedLocked()
 				c.storeMu.Unlock()
@@ -947,19 +958,22 @@ type rejectedHTTPRoute struct {
 }
 
 type snapshotView struct {
-	snapshot            model.ClusterSnapshot
-	controllerName      string
-	gatewayGenerations  map[string]int64
-	gatewayTLSResolved  map[string]bool
-	listenerTLSResolved map[string]map[string]bool
-	routeGenerations    map[string]int64
-	routeResourceVers   map[string]string
-	routeExistingParent map[string][]json.RawMessage
-	routeParentRefs     map[string][]model.ParentReference
-	rejectedRoutes      []rejectedHTTPRoute
-	staleRoutes         []staleHTTPRoute
-	resolvedTLS         map[string]k8sclient.TLSSecret
-	tlsHash             [sha256.Size]byte
+	snapshot                model.ClusterSnapshot
+	controllerName          string
+	gatewayGenerations      map[string]int64
+	gatewayTLSResolved      map[string]bool
+	listenerTLSResolved     map[string]map[string]bool
+	gatewayDisallowedListen map[string]map[string]bool
+	gatewayExistingConds    map[string][]k8sclient.StatusCondition
+	listenerExistingConds   map[string]map[string][]k8sclient.StatusCondition
+	routeGenerations        map[string]int64
+	routeResourceVers       map[string]string
+	routeExistingParent     map[string][]json.RawMessage
+	routeParentRefs         map[string][]model.ParentReference
+	rejectedRoutes          []rejectedHTTPRoute
+	staleRoutes             []staleHTTPRoute
+	resolvedTLS             map[string]k8sclient.TLSSecret
+	tlsHash                 [sha256.Size]byte
 }
 
 func (c *LiveController) buildSnapshotView() snapshotView {
@@ -967,15 +981,18 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 	defer c.storeMu.RUnlock()
 
 	view := snapshotView{
-		controllerName:      c.cfg.ControllerName,
-		gatewayGenerations:  make(map[string]int64),
-		gatewayTLSResolved:  make(map[string]bool),
-		listenerTLSResolved: make(map[string]map[string]bool),
-		routeGenerations:    make(map[string]int64),
-		routeResourceVers:   make(map[string]string),
-		routeExistingParent: make(map[string][]json.RawMessage),
-		routeParentRefs:     make(map[string][]model.ParentReference),
-		resolvedTLS:         make(map[string]k8sclient.TLSSecret),
+		controllerName:          c.cfg.ControllerName,
+		gatewayGenerations:      make(map[string]int64),
+		gatewayTLSResolved:      make(map[string]bool),
+		listenerTLSResolved:     make(map[string]map[string]bool),
+		gatewayDisallowedListen: make(map[string]map[string]bool),
+		gatewayExistingConds:    make(map[string][]k8sclient.StatusCondition),
+		listenerExistingConds:   make(map[string]map[string][]k8sclient.StatusCondition),
+		routeGenerations:        make(map[string]int64),
+		routeResourceVers:       make(map[string]string),
+		routeExistingParent:     make(map[string][]json.RawMessage),
+		routeParentRefs:         make(map[string][]model.ParentReference),
+		resolvedTLS:             make(map[string]k8sclient.TLSSecret),
 	}
 
 	// 1. GatewayClasses (filtered by GatewayClassName if configured).
@@ -1011,7 +1028,38 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 		if c.cfg.GatewayClassName != "" && sgw.obj.Spec.GatewayClassName != c.cfg.GatewayClassName {
 			continue
 		}
-		view.snapshot.Gateways = append(view.snapshot.Gateways, sgw.obj)
+		gwCopy := sgw.obj
+		if len(sgw.disallowedHTTPRouteListens) > 0 {
+			disallowedCopy := make(map[string]bool, len(sgw.disallowedHTTPRouteListens))
+			for ln, v := range sgw.disallowedHTTPRouteListens {
+				disallowedCopy[ln] = v
+			}
+			view.gatewayDisallowedListen[k] = disallowedCopy
+
+			// Fail-closed: prevent translator from attaching HTTPRoutes to
+			// listeners whose allowedRoutes.kinds excludes HTTPRoute.
+			listenersCopy := make([]model.Listener, len(sgw.obj.Spec.Listeners))
+			copy(listenersCopy, sgw.obj.Spec.Listeners)
+			for li := range listenersCopy {
+				if disallowedCopy[listenersCopy[li].Name] {
+					listenersCopy[li].AllowedRoutes = &model.AllowedRoutes{
+						Namespaces: &model.RouteNamespaces{From: "Selector"},
+					}
+				}
+			}
+			gwCopy.Spec.Listeners = listenersCopy
+		}
+		if len(sgw.existingConditions) > 0 {
+			view.gatewayExistingConds[k] = append([]k8sclient.StatusCondition(nil), sgw.existingConditions...)
+		}
+		if len(sgw.existingListenerConditions) > 0 {
+			lcCopy := make(map[string][]k8sclient.StatusCondition, len(sgw.existingListenerConditions))
+			for ln, conds := range sgw.existingListenerConditions {
+				lcCopy[ln] = append([]k8sclient.StatusCondition(nil), conds...)
+			}
+			view.listenerExistingConds[k] = lcCopy
+		}
+		view.snapshot.Gateways = append(view.snapshot.Gateways, gwCopy)
 		view.gatewayGenerations[k] = sgw.generation
 		managedGateways[k] = struct{}{}
 
@@ -1306,7 +1354,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			refsMsg = "One or more TLS certificateRefs could not be resolved"
 		}
 
-		conds := []k8sclient.StatusCondition{
+		conds := preserveLastTransitionTimes([]k8sclient.StatusCondition{
 			{
 				Type:    k8sclient.ConditionTypeAccepted,
 				Status:  boolCondStatus(accepted),
@@ -1325,7 +1373,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 				Reason:  refsReason,
 				Message: refsMsg,
 			},
-		}
+		}, view.gatewayExistingConds[gwKey])
 
 		var listenerPatches []k8sclient.GatewayListenerStatusPatch
 		if hasTranslated {
@@ -1352,13 +1400,21 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 				if !lRefsOK {
 					lRefsReason = "InvalidCertificateRef"
 				}
-				listenerPatches = append(listenerPatches, k8sclient.GatewayListenerStatusPatch{
-					Name: ls.Name,
-					SupportedKinds: []k8sclient.RouteGroupKind{
+				var supportedKinds []k8sclient.RouteGroupKind
+				if !view.gatewayDisallowedListen[gwKey][ls.Name] {
+					supportedKinds = []k8sclient.RouteGroupKind{
 						{Group: translator.GatewayAPIGroup, Kind: "HTTPRoute"},
-					},
+					}
+				}
+				var existingLConds []k8sclient.StatusCondition
+				if m, ok := view.listenerExistingConds[gwKey]; ok {
+					existingLConds = m[ls.Name]
+				}
+				listenerPatches = append(listenerPatches, k8sclient.GatewayListenerStatusPatch{
+					Name:           ls.Name,
+					SupportedKinds: supportedKinds,
 					AttachedRoutes: int32(ls.AttachedRoutes),
-					Conditions: []k8sclient.StatusCondition{
+					Conditions: preserveLastTransitionTimes([]k8sclient.StatusCondition{
 						{
 							Type:   k8sclient.ConditionTypeAccepted,
 							Status: boolCondStatus(ls.Accepted),
@@ -1374,7 +1430,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 							Status: boolCondStatus(lRefsOK),
 							Reason: lRefsReason,
 						},
-					},
+					}, existingLConds),
 				})
 			}
 		}
@@ -1443,6 +1499,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 				pref,
 				gwByKey,
 				gwStatusByKey,
+				view.gatewayDisallowedListen,
 				hasTranslated,
 			)
 
@@ -1463,10 +1520,11 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 				programmedMsg = "No data-plane target (UDS socket or output path) configured"
 			}
 
+			existingPConds := findExistingParentConditions(view.routeExistingParent[hrKey], view.controllerName, pref)
 			parentPatches = append(parentPatches, k8sclient.HTTPRouteParentStatusPatch{
 				ParentRef:      pref,
 				ControllerName: view.controllerName,
-				Conditions: []k8sclient.StatusCondition{
+				Conditions: preserveLastTransitionTimes([]k8sclient.StatusCondition{
 					{
 						Type:    k8sclient.ConditionTypeAccepted,
 						Status:  boolCondStatus(parentAccepted),
@@ -1485,7 +1543,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 						Reason:  resolvedRefsReason,
 						Message: resolvedRefsMsg,
 					},
-				},
+				}, existingPConds),
 			})
 		}
 
@@ -1536,10 +1594,11 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 
 		parentPatches := make([]k8sclient.HTTPRouteParentStatusPatch, 0, len(parentRefs))
 		for _, pref := range parentRefs {
+			existingPConds := findExistingParentConditions(view.routeExistingParent[hrKey], view.controllerName, pref)
 			parentPatches = append(parentPatches, k8sclient.HTTPRouteParentStatusPatch{
 				ParentRef:      pref,
 				ControllerName: view.controllerName,
-				Conditions: []k8sclient.StatusCondition{
+				Conditions: preserveLastTransitionTimes([]k8sclient.StatusCondition{
 					{
 						Type:    k8sclient.ConditionTypeAccepted,
 						Status:  k8sclient.ConditionStatusFalse,
@@ -1558,7 +1617,7 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 						Reason:  translator.ReasonUnsupportedValue,
 						Message: rr.errMsg,
 					},
-				},
+				}, existingPConds),
 			})
 		}
 
@@ -1914,6 +1973,7 @@ func evaluateParentRefAcceptance(
 	pref model.ParentReference,
 	gwByKey map[string]model.Gateway,
 	gwStatusByKey map[string]translator.GatewayStatus,
+	disallowedListeners map[string]map[string]bool,
 	hasTranslated bool,
 ) (accepted bool, reason string, msg string) {
 	if !hasTranslated {
@@ -1949,6 +2009,9 @@ func evaluateParentRefAcceptance(
 			continue
 		}
 		matchedListener = true
+		if disallowedListeners[gwKey][l.Name] {
+			continue
+		}
 		if !listenerAllowsNamespace(l, parentNS, routeNS) {
 			continue
 		}
@@ -2060,4 +2123,110 @@ func intersectSingleHostname(a, b string) (string, bool) {
 		}
 		return "", false
 	}
+}
+
+type rawGatewayAllowedKindsExtract struct {
+	Spec struct {
+		Listeners []struct {
+			Name          string `json:"name"`
+			AllowedRoutes *struct {
+				Kinds []struct {
+					Group string `json:"group"`
+					Kind  string `json:"kind"`
+				} `json:"kinds"`
+			} `json:"allowedRoutes"`
+		} `json:"listeners"`
+	} `json:"spec"`
+}
+
+func extractDisallowedHTTPRouteListeners(raw json.RawMessage) map[string]bool {
+	var ext rawGatewayAllowedKindsExtract
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return nil
+	}
+	var disallowed map[string]bool
+	for _, l := range ext.Spec.Listeners {
+		if l.AllowedRoutes == nil || len(l.AllowedRoutes.Kinds) == 0 {
+			continue
+		}
+		allowsHTTP := false
+		for _, k := range l.AllowedRoutes.Kinds {
+			if k.Kind == "HTTPRoute" && (k.Group == "" || k.Group == translator.GatewayAPIGroup) {
+				allowsHTTP = true
+				break
+			}
+		}
+		if !allowsHTTP {
+			if disallowed == nil {
+				disallowed = make(map[string]bool)
+			}
+			disallowed[l.Name] = true
+		}
+	}
+	return disallowed
+}
+
+type rawGatewayStatusExtract struct {
+	Status struct {
+		Conditions []k8sclient.StatusCondition `json:"conditions"`
+		Listeners  []struct {
+			Name       string                      `json:"name"`
+			Conditions []k8sclient.StatusCondition `json:"conditions"`
+		} `json:"listeners"`
+	} `json:"status"`
+}
+
+func extractGatewayStatusConditions(raw json.RawMessage) ([]k8sclient.StatusCondition, map[string][]k8sclient.StatusCondition) {
+	var ext rawGatewayStatusExtract
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return nil, nil
+	}
+	var listenerConds map[string][]k8sclient.StatusCondition
+	if len(ext.Status.Listeners) > 0 {
+		listenerConds = make(map[string][]k8sclient.StatusCondition, len(ext.Status.Listeners))
+		for _, l := range ext.Status.Listeners {
+			if len(l.Conditions) > 0 {
+				listenerConds[l.Name] = l.Conditions
+			}
+		}
+	}
+	return ext.Status.Conditions, listenerConds
+}
+
+func findExistingParentConditions(
+	existingParents []json.RawMessage,
+	controllerName string,
+	pref model.ParentReference,
+) []k8sclient.StatusCondition {
+	for _, rawParent := range existingParents {
+		var p k8sclient.HTTPRouteParentStatusPatch
+		if err := json.Unmarshal(rawParent, &p); err != nil {
+			continue
+		}
+		if p.ControllerName == controllerName && p.ParentRef == pref {
+			return p.Conditions
+		}
+	}
+	return nil
+}
+
+func preserveLastTransitionTimes(
+	conds []k8sclient.StatusCondition,
+	existing []k8sclient.StatusCondition,
+) []k8sclient.StatusCondition {
+	if len(existing) == 0 {
+		return conds
+	}
+	byType := make(map[string]k8sclient.StatusCondition, len(existing))
+	for _, ec := range existing {
+		byType[ec.Type] = ec
+	}
+	out := make([]k8sclient.StatusCondition, len(conds))
+	for i, c := range conds {
+		if prev, ok := byType[c.Type]; ok && prev.Status == c.Status && prev.LastTransitionTime != "" {
+			c.LastTransitionTime = prev.LastTransitionTime
+		}
+		out[i] = c
+	}
+	return out
 }
