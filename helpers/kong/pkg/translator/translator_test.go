@@ -141,6 +141,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		AllowSegmentPrefixPaths:        true,
 		AllowGcraRateLimiting:          true,
 		AllowHeaderOnlyHideCredentials: true,
+		AllowBroadProxyCache:           true,
 	})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
@@ -221,8 +222,8 @@ func TestPluginScopeOverrideAndDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Translate failed: %v", err)
 	}
-	if strings.Count(res.RutSource, `req.set("X-Scope", "global")`) != 1 {
-		t.Fatalf("expected X-Scope:global exactly once (disabled on /disabled, inherited on /inherited), got:\n%s", res.RutSource)
+	if strings.Count(res.RutSource, `req.set("X-Scope", "global")`) != 2 {
+		t.Fatalf("expected disabled route plugin not to suppress global ancestor (want 2 occurrences of X-Scope:global), got:\n%s", res.RutSource)
 	}
 }
 
@@ -273,7 +274,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowBroadProxyCache: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -444,9 +445,15 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `kongPickNonEmpty(req.header("apikey").or(""), req.header("X-API-Key").or(""))`
+		want := `kongPickNonEmpty(req.uniqueHeader("apikey").or(""), req.uniqueHeader("X-API-Key").or(""))`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+		for _, kn := range []string{"apikey", "X-API-Key"} {
+			dupGuard := `guard req.headerCount("` + kn + `") == 0 || req.headerCount("` + kn + `") == 1 else { return response(401, body: "No API key found in request") }`
+			if !strings.Contains(res.RutSource, dupGuard) {
+				t.Errorf("missing duplicate guard %q in:\n%s", dupGuard, res.RutSource)
+			}
 		}
 	})
 
@@ -823,6 +830,39 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if !strings.Contains(res.RutSource, `req.remove("apikey")`) {
 			t.Fatalf("expected header removal in:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("disabled narrower key-auth does not suppress enabled global key-auth", func(t *testing.T) {
+		for _, scope := range []string{"route", "service"} {
+			svcPlugins := `[]`
+			rtPlugins := `[{"name": "key-auth", "enabled": false}]`
+			if scope == "service" {
+				svcPlugins = `[{"name": "key-auth", "enabled": false}]`
+				rtPlugins = `[]`
+			}
+			raw := `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"plugins": ` + svcPlugins + `,
+					"routes": [{"name": "r", "paths": ["/"], "preserve_host": true, "plugins": ` + rtPlugins + `}]
+				}]
+			}`
+			cfg, err := model.ParseConfig([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseConfig(%s) failed: %v", scope, err)
+			}
+			res, err := Translate(cfg, Options{})
+			if err != nil {
+				t.Fatalf("Translate(%s) failed: %v", scope, err)
+			}
+			if !strings.Contains(res.RutSource, `guard auth_user != "" else { return response(401`) {
+				t.Errorf("%s disabled plugin suppressed global key-auth:\n%s", scope, res.RutSource)
+			}
 		}
 	})
 }
@@ -1377,6 +1417,55 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "OVERLAPPING_HEADER_ROUTE",
+		},
+		{
+			name: "global rate-limiting still counts route with disabled override",
+			json: `{
+				"_format_version": "3.0",
+				"plugins": [{"name": "rate-limiting", "config": {"minute": 3, "limit_by": "ip"}}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r1", "paths": ["/a"], "methods": ["GET"]},
+						{"name": "r2", "paths": ["/b"], "methods": ["GET"], "plugins": [{"name": "rate-limiting", "enabled": false}]}
+					]
+				}]
+			}`,
+			wantCode:              "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix:    true,
+			allowGcraRateLimiting: true,
+		},
+		{
+			name: "correlation-id header colliding with key-auth identity header rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [
+							{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+							{"name": "correlation-id", "config": {"header_name": "X-Consumer-Username", "generator": "uuid"}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_AUTH_HEADER_CONFLICT",
+		},
+		{
+			name: "proxy-cache default content_type rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"strategy": "memory", "cache_ttl": 30}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_PROXY_CACHE_CONTENT_TYPE_FILTER",
 		},
 	}
 

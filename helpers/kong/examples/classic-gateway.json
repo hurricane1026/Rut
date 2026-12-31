@@ -35,15 +35,6 @@
       "acls": [{ "group": "readonly" }]
     }
   ],
-  "plugins": [
-    {
-      "name": "request-transformer",
-      "config": {
-        "remove": { "headers": ["X-Policy"] },
-        "add": { "headers": ["X-Policy:global"] }
-      }
-    }
-  ],
   "services": [
     {
       "name": "orders",
@@ -143,7 +134,6 @@
           "strip_path": false,
           "preserve_host": true,
           "plugins": [
-            { "name": "request-transformer", "enabled": false },
             { "name": "proxy-cache", "config": { "cache_ttl": 30, "strategy": "memory" } }
           ]
         }
@@ -166,6 +156,15 @@
     {
       "name": "fallback",
       "url": "http://127.0.0.1:9300",
+      "plugins": [
+        {
+          "name": "request-transformer",
+          "config": {
+            "remove": { "headers": ["X-Policy"] },
+            "add": { "headers": ["X-Policy:global"] }
+          }
+        }
+      ],
       "routes": [
         { "name": "root-fallback", "hosts": ["shop.example.test"], "paths": ["/"], "strip_path": false }
       ]

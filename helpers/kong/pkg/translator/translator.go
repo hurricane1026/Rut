@@ -47,6 +47,10 @@ type Options struct {
 	// though Rut can only strip request headers and cannot scrub redundant query
 	// parameters (Kong also calls clear_query_arg when key_in_query is false).
 	AllowHeaderOnlyHideCredentials bool
+	// AllowBroadProxyCache allows lowering Kong proxy-cache plugins even though
+	// Rut @cache does not enforce Kong's default content_type restriction
+	// (["text/plain", "application/json"]).
+	AllowBroadProxyCache bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -297,7 +301,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 	}
 
-	// 3. Validate global plugins.
+	// 3. Validate global plugins (disabled entries are ignored per Kong 3.9.1
+	// plugins_iterator.lua so they do not suppress enabled ancestors).
 	globalPlugins := make(map[string]model.Plugin)
 	globalRateLimitScope := ""
 	for i, p := range cfg.Plugins {
@@ -305,13 +310,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		if !validatePlugin(p, loc, addDiag) {
 			continue
 		}
+		if p.Enabled != nil && !*p.Enabled {
+			continue
+		}
 		globalPlugins[p.Name] = p
 		if p.Name == "rate-limiting" {
-			if p.Enabled != nil && !*p.Enabled {
-				globalRateLimitScope = ""
-			} else {
-				globalRateLimitScope = "global"
-			}
+			globalRateLimitScope = "global"
 		}
 	}
 
@@ -415,13 +419,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			if !validatePlugin(p, ploc, addDiag) {
 				continue
 			}
+			if p.Enabled != nil && !*p.Enabled {
+				continue
+			}
 			svcPlugins[p.Name] = p
 			if p.Name == "rate-limiting" {
-				if p.Enabled != nil && !*p.Enabled {
-					svcRateLimitScope = ""
-				} else {
-					svcRateLimitScope = fmt.Sprintf("service:%d:%s", i, svc.Name)
-				}
+				svcRateLimitScope = fmt.Sprintf("service:%d:%s", i, svc.Name)
 			}
 		}
 
@@ -473,13 +476,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				if !validatePlugin(p, ploc, addDiag) {
 					continue
 				}
+				if p.Enabled != nil && !*p.Enabled {
+					continue
+				}
 				merged[p.Name] = p
 				if p.Name == "rate-limiting" {
-					if p.Enabled != nil && !*p.Enabled {
-						rtRateLimitScope = ""
-					} else {
-						rtRateLimitScope = fmt.Sprintf("route:%d:%d:%s", i, j, rt.Name)
-					}
+					rtRateLimitScope = fmt.Sprintf("route:%d:%d:%s", i, j, rt.Name)
 				}
 			}
 
@@ -517,6 +519,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			if eff.keyAuth != nil && eff.keyAuth.HideCredentials && !opts.AllowHeaderOnlyHideCredentials {
 				addDiag(rloc+".plugins.key-auth.hide_credentials", "UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB",
 					fmt.Sprintf("route %q sets key-auth hide_credentials=true, but Rut cannot scrub redundant query-string credentials (Kong calls clear_query_arg even when key_in_query is false); pass --allow-header-only-hide-credentials / Options{AllowHeaderOnlyHideCredentials: true} to accept header-only scrubbing", rt.Name))
+			}
+			if eff.proxyCache != nil && !opts.AllowBroadProxyCache {
+				addDiag(rloc+".plugins.proxy-cache", "UNSUPPORTED_PROXY_CACHE_CONTENT_TYPE_FILTER",
+					fmt.Sprintf("route %q uses proxy-cache, but Kong defaults content_type to [\"text/plain\", \"application/json\"] and response_code to [200, 301, 404], whereas Rut @cache does not restrict caching by Content-Type; pass --allow-broad-proxy-cache / Options{AllowBroadProxyCache: true} to opt in", rt.Name))
+			}
+			if eff.correlationID != nil && eff.keyAuth != nil && eff.requestTermination == nil {
+				cidHdr := eff.correlationID.HeaderName
+				if cidHdr == "" {
+					cidHdr = "Kong-Request-ID"
+				}
+				if isAuthOwnedOrKeyHeader(cidHdr, eff.keyAuth) {
+					addDiag(rloc+".plugins.correlation-id.header_name", "UNSUPPORTED_CORRELATION_ID_AUTH_HEADER_CONFLICT",
+						fmt.Sprintf("route %q correlation-id header_name %q conflicts with key-auth/acl header handling", rt.Name, cidHdr))
+				}
 			}
 			if up.algorithm == "consistent-hashing" && up.hashOn == "header" && eff.requestTermination == nil {
 				if source := mutatedHashHeaderSource(up.hashOnHeader, eff, preserveHost); source != "" {
@@ -1553,7 +1569,7 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 	var candidates []string
 	if inHeader {
 		for _, kn := range ka.KeyNames {
-			candidates = append(candidates, fmt.Sprintf("req.header(%q).or(\"\")", kn))
+			candidates = append(candidates, fmt.Sprintf("req.uniqueHeader(%q).or(\"\")", kn))
 		}
 	}
 	if inQuery {
@@ -1572,6 +1588,12 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 }
 
 func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) {
+	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
+	if inHeader {
+		for _, kn := range ka.KeyNames {
+			b.WriteString(fmt.Sprintf("    guard req.headerCount(%q) == 0 || req.headerCount(%q) == 1 else { return response(401, body: \"No API key found in request\") }\n", kn, kn))
+		}
+	}
 	if ka.Anonymous == "" {
 		b.WriteString("    guard auth_user != \"\" else { return response(401, body: \"No API key found in request\") }\n")
 	}
@@ -1874,6 +1896,28 @@ func hasHeaderPredicate(headers map[string][]string) bool {
 	for _, vals := range headers {
 		if len(vals) > 0 {
 			return true
+		}
+	}
+	return false
+}
+
+func isAuthOwnedOrKeyHeader(hdr string, ka *model.KeyAuthConfig) bool {
+	target := strings.ToLower(hdr)
+	switch target {
+	case "x-consumer-username",
+		"x-consumer-custom-id",
+		"x-consumer-id",
+		"x-consumer-groups",
+		"x-credential-identifier",
+		"x-anonymous",
+		"x-anonymous-consumer":
+		return true
+	}
+	if ka != nil {
+		for _, kn := range ka.KeyNames {
+			if strings.ToLower(kn) == target {
+				return true
+			}
 		}
 	}
 	return false

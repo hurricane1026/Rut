@@ -176,15 +176,6 @@ def build_classic_kong_config(ports):
                 "acls": [{"group": "readonly"}],
             },
         ],
-        "plugins": [
-            {
-                "name": "request-transformer",
-                "config": {
-                    "remove": {"headers": ["X-Policy"]},
-                    "add": {"headers": ["X-Policy:global"]},
-                },
-            }
-        ],
         "services": [
             {
                 "name": "orders",
@@ -339,7 +330,6 @@ def build_classic_kong_config(ports):
                         "strip_path": False,
                         "preserve_host": True,
                         "plugins": [
-                            {"name": "request-transformer", "enabled": False},
                             {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
                         ],
                     }
@@ -362,6 +352,15 @@ def build_classic_kong_config(ports):
             {
                 "name": "fallback",
                 "url": f"http://127.0.0.1:{ports['fallback']}",
+                "plugins": [
+                    {
+                        "name": "request-transformer",
+                        "config": {
+                            "remove": {"headers": ["X-Policy"]},
+                            "add": {"headers": ["X-Policy:global"]},
+                        },
+                    }
+                ],
                 "routes": [
                     {
                         "name": "root-fallback",
@@ -396,6 +395,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                     "--allow-segment-prefix-paths",
                     "--allow-gcra-rate-limiting",
                     "--allow-header-only-hide-credentials",
+                    "--allow-broad-proxy-cache",
                     "--input",
                     str(kong_json),
                     "--out-rut",
@@ -439,6 +439,21 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "wrong"})
             assert st == 401, f"expected 401 wrong key, got {st}: {body}"
             results.append("key-auth 401 reject: OK")
+
+            # 1b. key-auth: duplicate apikey headers (valid first, invalid second) -> 401
+            dup_conn = http.client.HTTPConnection("127.0.0.1", listen_port, timeout=5)
+            try:
+                dup_conn.putrequest("GET", "/api/orders/1", skip_host=True)
+                dup_conn.putheader("Host", "shop.example.test")
+                dup_conn.putheader("apikey", "alice-secret")
+                dup_conn.putheader("apikey", "wrong")
+                dup_conn.endheaders()
+                dup_resp = dup_conn.getresponse()
+                dup_body = dup_resp.read().decode("utf-8", errors="replace")
+                assert dup_resp.status == 401, f"expected 401 duplicate apikey, got {dup_resp.status}: {dup_body}"
+            finally:
+                dup_conn.close()
+            results.append("key-auth duplicate header 401 reject: OK")
 
             # 2. ACL after key-auth: bob (readonly) -> 403
             st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "bob-secret"})

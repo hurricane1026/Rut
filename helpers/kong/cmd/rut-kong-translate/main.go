@@ -21,6 +21,7 @@ func main() {
 	allowSegmentPrefix := flag.Bool("allow-segment-prefix-paths", false, "Allow non-root paths using Rut segment-prefix matching and trailing-slash normalization instead of Kong byte-prefix matching")
 	allowGcraRateLimiting := flag.Bool("allow-gcra-rate-limiting", false, "Allow lowering Kong rate-limiting plugins to Rut continuous GCRA @rateLimit instead of Kong calendar-aligned fixed-window counters")
 	allowHeaderOnlyHideCredentials := flag.Bool("allow-header-only-hide-credentials", false, "Allow key-auth hide_credentials=true with header-only scrubbing (Rut cannot remove redundant query parameters)")
+	allowBroadProxyCache := flag.Bool("allow-broad-proxy-cache", false, "Allow proxy-cache without enforcing Kong default content_type ([\"text/plain\", \"application/json\"]) or response_code restrictions")
 	flag.Parse()
 
 	if *inputPath == "" {
@@ -46,6 +47,7 @@ func main() {
 		AllowSegmentPrefixPaths:        *allowSegmentPrefix,
 		AllowGcraRateLimiting:          *allowGcraRateLimiting,
 		AllowHeaderOnlyHideCredentials: *allowHeaderOnlyHideCredentials,
+		AllowBroadProxyCache:           *allowBroadProxyCache,
 	})
 	if *reportPath != "" && res != nil {
 		repBytes, _ := json.MarshalIndent(res, "", "  ")

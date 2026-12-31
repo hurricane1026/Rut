@@ -27,7 +27,10 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `Options{AllowHeaderOnlyHideCredentials: true}`
   (`UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB`; Kong also clears query args even
   when `key_in_query` is false),
-  `preserve_host: false` combined with `proxy-cache`, explicit `proxy-cache`
+  `preserve_host: false` combined with `proxy-cache`, `proxy-cache` without
+  `--allow-broad-proxy-cache` / `Options{AllowBroadProxyCache: true}`
+  (`UNSUPPORTED_PROXY_CACHE_CONTENT_TYPE_FILTER`; Kong defaults `content_type`
+  to `["text/plain", "application/json"]`), explicit `proxy-cache`
   filters (`request_method`, `response_code`, `content_type`), regex `cors`
   `origins` (`UNSUPPORTED_CORS_REGEX_ORIGIN`), multi-origin
   `cors`, `cors` `credentials: true` with wildcard `"*"` or omitted `origins`,
@@ -41,7 +44,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `consistent-hashing` `hash_fallback`, mutating `hash_on_header`
   (`UNSUPPORTED_MUTATED_HASH_HEADER`), regex route header predicates starting
   with `~*` (`UNSUPPORTED_REGEX_HEADER_PREDICATE`), `correlation-id`
-  `echo_downstream: true` (`UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM`), and
+  `echo_downstream: true` (`UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM`),
+  `correlation-id` `header_name` colliding with `key-auth`/`acl` identity or
+  credential headers (`UNSUPPORTED_CORRELATION_ID_AUTH_HEADER_CONFLICT`), and
   explicit service transport settings
   (`connect_timeout`, `read_timeout`, `write_timeout`, `retries`) fail closed
   with structured diagnostics rather than being silently dropped.
@@ -49,8 +54,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   (`guard let norm_path = req.normalizedPath else { return 400 }` and
   `guard req.pathOnly == norm_path else { return 400 }`), rejecting dot-segment
   traversals, duplicate slashes, and unreserved percent-encodings with `400`.
-- Plugin scope precedence matches Kong (`route` > `service` > `global`), and
-  `enabled: false` at a narrower scope disables an inherited plugin.
+- Plugin scope precedence matches Kong (`route` > `service` > `global`);
+  disabled plugin entries (`enabled: false`) are ignored per Kong 3.9.1
+  `plugins_iterator.lua` and do not suppress an enabled ancestor.
 
 ## Supported Classic Kong Capabilities
 
@@ -62,11 +68,11 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | `request-transformer` (global / service / route override, `append`) | Pre-guard `req.remove(...)` / `req.set(...)` / `req.add(...)` (`$(...)` templates, `replace`, or `add` without matching `remove` fail closed) | Verified (`global` < `service` < `route`, spoofed headers stripped) |
 | `response-transformer` (`remove`, `add`+`remove`, `append`) | `chain ... { after ... }` (`resp.remove`, `resp.set`, `resp.add`; `replace` or `add` without matching `remove` fails closed) | Verified (`X-Internal` stripped, `X-Powered-By` added, multiple `Set-Cookie` appends preserved) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `Content-Type` when `content_type` is set | Verified (`403 {"message":"denied"}` with `Content-Type: application/json`, zero upstream hits) |
-| `key-auth` + `consumers` + `acl` | Top-level lookup funcs across all `key_names` (`key_in_query: false` required) + `guard` (401/403) + `hide_credentials` (requires `--allow-header-only-hide-credentials` because Rut cannot scrub query args) + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` + trusted `X-Consumer-Groups` when `hide_groups_header: false` (scrubbed when `true`) + scrubs `X-Consumer-ID`, `X-Credential-Identifier`, `X-Anonymous`, `X-Anonymous-Consumer` | Verified (missing/bad key -> 401, secondary `X-API-Key` -> 200 & stripped, spoofed identity headers scrubbed, trusted `X-Consumer-Groups: orders` forwarded, unauthorized group -> 403, authorized -> 200) |
+| `key-auth` + `consumers` + `acl` | Top-level lookup funcs across all `key_names` (`key_in_query: false` required, `req.uniqueHeader` + `req.headerCount` duplicate-header `401` guard) + `guard` (401/403) + `hide_credentials` (requires `--allow-header-only-hide-credentials` because Rut cannot scrub query args) + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` + trusted `X-Consumer-Groups` when `hide_groups_header: false` (scrubbed when `true`) + scrubs `X-Consumer-ID`, `X-Credential-Identifier`, `X-Anonymous`, `X-Anonymous-Consumer` | Verified (missing/bad/duplicate key -> 401, secondary `X-API-Key` -> 200 & stripped, spoofed identity headers scrubbed, trusted `X-Consumer-Groups: orders` forwarded, unauthorized group -> 403, authorized -> 200) |
 | `ip-restriction` (`allow` / `deny` IPv4/CIDR) | `ipInCidr(req.remoteAddr, "...")` guards (exact-byte `b"..."` message literal) | Verified (`allow` admits loopback, `deny` returns 403) |
 | `rate-limiting` (`local`, `second`/`minute`/`hour`, explicit `limit_by: "ip"`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (requires `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by` and multi-route/inherited scopes fail closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
 | `cors` | Explicit `OPTIONS` preflight (`204` only when `Origin` + `Access-Control-Request-Method` present, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` is omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + reflected `Access-Control-Allow-Headers` + non-preflight `404`) |
-| `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (`request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
+| `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (requires `--allow-broad-proxy-cache`; explicit `request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
 | `correlation-id` (`uuid`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` when paired; `echo_downstream: true` fails closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
 
 ## Observed Rut Semantic Boundaries (Important Notes)
@@ -112,6 +118,7 @@ go build -o /tmp/rut-kong-translate ./cmd/rut-kong-translate
   --allow-segment-prefix-paths \
   --allow-gcra-rate-limiting \
   --allow-header-only-hide-credentials \
+  --allow-broad-proxy-cache \
   --input examples/classic-gateway.json \
   --out-rut /tmp/classic-gateway.rut \
   --listen 127.0.0.1:8080
