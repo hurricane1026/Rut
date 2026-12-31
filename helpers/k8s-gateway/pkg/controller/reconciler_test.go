@@ -873,3 +873,76 @@ func TestEndpointOnlyDrainToZeroAndRecoverInLiveUdsMode(t *testing.T) {
 		t.Fatalf("expected ErrRouteReloadUnsupported on route change, got %v", err)
 	}
 }
+
+func TestFileModeRollbackAfterPartialArtifactWrite(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	// File-only mode (UdsSocketPath == "").
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+
+	// 1. Apply snapshot A cleanly (gen 1).
+	snapA := sampleSnapshotJSON("10.9.0.1")
+	resA, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("apply A failed: %v", err)
+	}
+	if !resA.Changed || resA.Generation != 1 {
+		t.Fatalf("unexpected A result: %+v", resA)
+	}
+
+	// 2. Replace outEndpoints with a directory so B writes routes.rut then fails endpoints.bin.
+	if err := os.Remove(outEndpoints); err != nil {
+		t.Fatalf("remove endpoints.bin: %v", err)
+	}
+	if err := os.Mkdir(outEndpoints, 0o755); err != nil {
+		t.Fatalf("mkdir endpoints.bin: %v", err)
+	}
+	snapB := sampleSnapshotJSON("10.9.0.2")
+	if _, err := rec.ReconcileOnce(context.Background(), snapB); err == nil {
+		t.Fatal("expected endpoints.bin write failure for B")
+	}
+	// Confirm routes.rut now contains B (diverged from endpoints.bin).
+	rutMid, err := os.ReadFile(outRut)
+	if err != nil || !strings.Contains(string(rutMid), "10.9.0.2:8080") {
+		t.Fatalf("expected routes.rut to have been written with B, err=%v", err)
+	}
+
+	// 3. Fix outEndpoints path and revert input to A: must NOT be treated as a no-op!
+	if err := os.Remove(outEndpoints); err != nil {
+		t.Fatalf("remove dir: %v", err)
+	}
+	resRollback, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("rollback to A failed: %v", err)
+	}
+	if !resRollback.Changed || resRollback.Generation != 2 {
+		t.Fatalf("expected rollback to rewrite artifacts at gen 2, got %+v", resRollback)
+	}
+	rutFinal, err := os.ReadFile(outRut)
+	if err != nil || !strings.Contains(string(rutFinal), "10.9.0.1:8080") {
+		t.Fatalf("expected routes.rut to be restored to A (10.9.0.1), err=%v", err)
+	}
+	epRaw, err := os.ReadFile(outEndpoints)
+	if err != nil {
+		t.Fatalf("read final endpoints.bin: %v", err)
+	}
+	epDecoded, err := snapshot.DecodeEndpointSnapshot(epRaw)
+	if err != nil || epDecoded.Generation != 2 || len(epDecoded.Endpoints) != 1 ||
+		[4]byte(epDecoded.Endpoints[0].Addr[:4]) != [4]byte{10, 9, 0, 1} {
+		t.Fatalf("expected endpoints.bin restored to A at gen 2, err=%v ep=%+v", err, epDecoded)
+	}
+
+	// 4. Subsequent identical A is once again a no-op after artifactsDirty is cleared.
+	resNoop, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("post-recovery no-op failed: %v", err)
+	}
+	if resNoop.Changed || resNoop.Generation != 2 {
+		t.Fatalf("expected no-op after clean write, got %+v", resNoop)
+	}
+}

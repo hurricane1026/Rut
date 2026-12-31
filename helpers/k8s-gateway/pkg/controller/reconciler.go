@@ -84,6 +84,7 @@ type Reconciler struct {
 	lastPushedGeneration    uint64
 	generationFloor         uint64
 	runtimeStateUncertain   bool
+	artifactsDirty          bool
 	lastPushedEndpointsHash [sha256.Size]byte
 	hasPushedEndpoints      bool
 	lastSnapshotHash        [sha256.Size]byte
@@ -156,7 +157,7 @@ func (r *Reconciler) Status() Status {
 func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	inSync := r.udsClient == nil || (!r.runtimeStateUncertain && r.lastPushedGeneration == r.lastAppliedGeneration)
+	inSync := !r.artifactsDirty && (r.udsClient == nil || (!r.runtimeStateUncertain && r.lastPushedGeneration == r.lastAppliedGeneration))
 	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash && inSync
 }
 
@@ -188,7 +189,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	r.mu.RLock()
 	uncertain := r.runtimeStateUncertain
-	inSync := r.udsClient == nil || (!uncertain && r.lastPushedGeneration == r.lastAppliedGeneration)
+	inSync := !r.artifactsDirty && (r.udsClient == nil || (!uncertain && r.lastPushedGeneration == r.lastAppliedGeneration))
 	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest && inSync
 	curAppliedGen := r.lastAppliedGeneration
 	curPushedGen := r.lastPushedGeneration
@@ -324,18 +325,26 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		}
 	}
 
+	wroteRut := false
 	if r.cfg.OutRutPath != "" {
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(translated.RutSource)); err != nil {
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
 		}
+		wroteRut = true
 	}
 	if r.cfg.OutEndpointsPath != "" {
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutEndpointsPath, ruteBytes); err != nil {
+			if wroteRut {
+				r.mu.Lock()
+				r.artifactsDirty = true
+				r.mu.Unlock()
+			}
 			return recordErr(fmt.Errorf("reconcile: write endpoint snapshot: %w", err))
 		}
 	}
 
 	r.mu.Lock()
+	r.artifactsDirty = false
 	r.lastAppliedGeneration = effectiveGen
 	if effectiveGen > r.generationFloor {
 		r.generationFloor = effectiveGen
