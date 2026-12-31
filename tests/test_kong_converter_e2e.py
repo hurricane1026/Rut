@@ -466,7 +466,15 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 assert dup_resp.status == 401, f"expected 401 duplicate apikey, got {dup_resp.status}: {dup_body}"
             finally:
                 dup_conn.close()
-            results.append("key-auth duplicate header 401 reject: OK")
+            # 1c. key-auth: empty first apikey header stops search and rejects with 401 even when X-API-Key is valid
+            st, _, body = http_req(
+                listen_port,
+                "GET",
+                "/api/orders/1",
+                headers={"apikey": "", "X-API-Key": "alice-secret"},
+            )
+            assert st == 401, f"expected 401 for empty first apikey with valid secondary X-API-Key, got {st}: {body}"
+            results.append("key-auth duplicate & empty-first header 401 reject: OK")
 
             # 2. ACL after key-auth: bob (readonly) -> 403
             st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "bob-secret"})
@@ -654,7 +662,19 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 assert tdata["path"] == want_path, f"strip_path failed for {req_path}: got {tdata['path']}, want {want_path}"
                 sticky.add(tdata["origin"])
             assert len(sticky) == 1, f"consistent-hashing was not sticky: {sticky}"
-            results.append(f"@host + header routing + preserve_host + strip_path (exact/query/descendant) + consistent-hashing (sticky to {next(iter(sticky))}): OK")
+            # Missing, empty, and whitespace-only hash headers forward (200) and stay sticky to the same backend
+            empty_sticky = set()
+            for extra_hdrs in (
+                {"Host": "tenants.example.test", "X-Variant": "blue"},
+                {"Host": "tenants.example.test", "X-Variant": "blue"},
+                {"Host": "tenants.example.test", "X-Variant": "blue", "X-Tenant-ID": ""},
+                {"Host": "tenants.example.test", "X-Variant": "blue", "X-Tenant-ID": "   "},
+            ):
+                st, _, body = http_req(listen_port, "GET", "/v1/items/no-hash", headers=extra_hdrs)
+                assert st == 200, f"expected 200 when hash_on_header is absent/empty ({extra_hdrs}), got {st}: {body}"
+                empty_sticky.add(json.loads(body)["origin"])
+            assert len(empty_sticky) == 1, f"missing/empty hash header was not sticky: {empty_sticky}"
+            results.append(f"@host + header routing + preserve_host + strip_path (exact/query/descendant) + consistent-hashing (sticky to {next(iter(sticky))}, missing/empty hash header -> 200 sticky to {next(iter(empty_sticky))}): OK")
 
             # 11. service.path without trailing slash on root route preserves exact vs descendant slash semantics
             for req_path, want_path in (("/", "/base"), ("/?x=1", "/base?x=1"), ("/items", "/base/items")):

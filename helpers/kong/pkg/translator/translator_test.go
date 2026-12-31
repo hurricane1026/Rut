@@ -185,7 +185,9 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`@host("tenants.example.test")`,
 		`let kong_hdr_pending_0 = req.header("X-Variant").or("").lower()`,
 		`guard kong_hdr_val_0 == "blue" else { return 404 }`,
-		`load_balance: .consistentHash, hash_key: hash_key`,
+		`if req.header("X-Tenant-ID").or("") != "" {`,
+		`load_balance: .consistentHash, hash_key: req.header("X-Tenant-ID").or("")`,
+		`load_balance: .consistentHash, hash_key: " "`,
 		`target_transform: { strip_prefix: "/api/orders/", replace_prefix: "/", mode: .rawPrefix }`,
 	}
 	for _, needle := range mustContain {
@@ -454,7 +456,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `kongPickNonEmpty(req.uniqueHeader("apikey").or(""), req.uniqueHeader("X-API-Key").or(""))`
+		want := `kongPickPresent(req.headerCount("apikey"), req.uniqueHeader("apikey").or(""), req.uniqueHeader("X-API-Key").or(""))`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
@@ -1707,6 +1709,30 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_HOST_HEADER_TRANSFORM",
+		},
+		{
+			name: "correlation-id explicit uuid#counter generator rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "correlation-id", "config": {"generator": "uuid#counter"}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_GENERATOR",
+		},
+		{
+			name: "correlation-id omitted generator defaults to uuid#counter rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "correlation-id", "config": {}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_GENERATOR",
 		},
 	}
 

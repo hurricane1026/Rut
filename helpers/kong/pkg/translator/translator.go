@@ -778,17 +778,25 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		b.WriteString("\n")
 	}
 
-	// Emit helper functions for correlation-id / key-auth if needed.
+	// Emit helper functions for correlation-id / multi-key key-auth if needed.
 	needsPickHelper := false
+	needsPickPresentHelper := false
 	for _, rs := range routeSpecs {
-		if rs.plugins.correlationID != nil || rs.plugins.keyAuth != nil {
+		if rs.plugins.correlationID != nil {
 			needsPickHelper = true
-			break
+		}
+		if ka := rs.plugins.keyAuth; ka != nil && (ka.KeyInHeader == nil || *ka.KeyInHeader) && len(ka.KeyNames) > 1 {
+			needsPickPresentHelper = true
 		}
 	}
 	if needsPickHelper {
 		b.WriteString("func kongPickNonEmpty(_ primary: str, _ fallback: str) -> str {\n")
 		b.WriteString("    if primary != \"\" { primary } else { fallback }\n")
+		b.WriteString("}\n\n")
+	}
+	if needsPickPresentHelper {
+		b.WriteString("func kongPickPresent(_ count: i32, _ primary: str, _ fallback: str) -> str {\n")
+		b.WriteString("    if count > 0 { primary } else { fallback }\n")
 		b.WriteString("}\n\n")
 	}
 
@@ -1439,9 +1447,12 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
 				continue
 			}
-			if cfg.Generator != "" && cfg.Generator != "uuid" && cfg.Generator != "uuid#counter" {
-				addDiag(ploc+".generator", "UNSUPPORTED_GENERATOR",
-					fmt.Sprintf("correlation-id generator %q unsupported (supported: uuid)", cfg.Generator))
+			if cfg.Generator == "" {
+				cfg.Generator = "uuid#counter"
+			}
+			if cfg.Generator != "uuid" {
+				addDiag(ploc+".generator", "UNSUPPORTED_CORRELATION_ID_GENERATOR",
+					fmt.Sprintf("correlation-id generator %q unsupported (only explicit \"uuid\" supported; Kong defaults to \"uuid#counter\")", cfg.Generator))
 				continue
 			}
 			if cfg.EchoDownstream {
@@ -1690,28 +1701,20 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 }
 
 func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUserFn string) {
-	// Extract credential from every configured key_names entry (headers in order,
-	// then queries in order if enabled) in a single expression to keep Rut
-	// per-route local count minimal.
+	// Extract credential by presence (not non-emptiness) across configured
+	// key_names so an explicit empty header stops the search and fails with 401
+	// rather than falling through to a later key name.
 	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
-	inQuery := ka.KeyInQuery == nil || *ka.KeyInQuery
-
-	var candidates []string
-	if inHeader {
-		for _, kn := range ka.KeyNames {
-			candidates = append(candidates, fmt.Sprintf("req.uniqueHeader(%q).or(\"\")", kn))
-		}
-	}
-	if inQuery {
-		for _, kn := range ka.KeyNames {
-			candidates = append(candidates, fmt.Sprintf("req.query(%q).or(\"\")", kn))
-		}
-	}
 	keyExpr := `""`
-	if len(candidates) > 0 {
-		keyExpr = candidates[len(candidates)-1]
-		for i := len(candidates) - 2; i >= 0; i-- {
-			keyExpr = fmt.Sprintf("kongPickNonEmpty(%s, %s)", candidates[i], keyExpr)
+	if inHeader && len(ka.KeyNames) > 0 {
+		for i := len(ka.KeyNames) - 1; i >= 0; i-- {
+			kn := ka.KeyNames[i]
+			valExpr := fmt.Sprintf("req.uniqueHeader(%q).or(\"\")", kn)
+			if i == len(ka.KeyNames)-1 {
+				keyExpr = valExpr
+			} else {
+				keyExpr = fmt.Sprintf("kongPickPresent(req.headerCount(%q), %s, %s)", kn, valExpr, keyExpr)
+			}
 		}
 	}
 	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyExpr))
@@ -1867,19 +1870,42 @@ func emitForwardIndented(
 
 	if up.algorithm == "consistent-hashing" {
 		args = append(args, "load_balance: .consistentHash")
-		if up.hashOn == "header" {
-			b.WriteString(fmt.Sprintf("%sguard let hash_key = req.header(%q) else { return 400 }\n", indent, up.hashOnHeader))
-			args = append(args, "hash_key: hash_key")
-		} else {
+		if up.hashOn != "header" {
 			args = append(args, "hash_key: req.remoteAddr")
+			args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
 		}
-		args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
 	} else {
 		args = append(args, "load_balance: .roundRobin")
 	}
 
 	// preserve_host=false is handled via pre-guard req.set("Host", ...).
 	_ = preserveHost
+
+	emitForwardCall := func(callIndent string, extraArgs ...string) {
+		if up.algorithm == "consistent-hashing" && up.hashOn == "header" {
+			hdrRead := fmt.Sprintf("req.header(%q).or(\"\")", up.hashOnHeader)
+			nonEmptyArgs := append(append([]string{}, up.ident,
+				"load_balance: .consistentHash",
+				fmt.Sprintf("hash_key: %s", hdrRead),
+				fmt.Sprintf("hash_seed: %q", hashSeed)), extraArgs...)
+			// Rut's consistent_hash_digest rejects empty hash keys with 400; use a
+			// single ASCII space (" ") sentinel, which RFC 9110 OWS trimming guarantees
+			// cannot match any HTTP header value, so absent and empty headers both
+			// forward and hash consistently to a single backend like Kong 3.9.1.
+			emptyArgs := append(append([]string{}, up.ident,
+				"load_balance: .consistentHash",
+				`hash_key: " "`,
+				fmt.Sprintf("hash_seed: %q", hashSeed)), extraArgs...)
+			b.WriteString(fmt.Sprintf("%sif %s != \"\" {\n", callIndent, hdrRead))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", callIndent, strings.Join(nonEmptyArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s} else {\n", callIndent))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", callIndent, strings.Join(emptyArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s}\n", callIndent))
+			return
+		}
+		callArgs := append(append([]string{}, args...), extraArgs...)
+		b.WriteString(fmt.Sprintf("%sreturn forward(%s)\n", callIndent, strings.Join(callArgs, ", ")))
+	}
 
 	// Emit target_transform when strip_path is true (and routePath != "/") or servicePath is set.
 	// For non-trailing-slash paths (e.g. "/api"), branch on req.pathOnly so both exact
@@ -1897,21 +1923,20 @@ func emitForwardIndented(
 		}
 		if !strings.HasSuffix(routePath, "/") {
 			b.WriteString(fmt.Sprintf("%sif req.pathOnly == %q {\n", indent, routePath))
-			exactArgs := append(append([]string{}, args...), fmt.Sprintf(
+			emitForwardCall(indent+"    ", fmt.Sprintf(
 				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
 				routePath, replaceExact))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(exactArgs, ", ")))
 			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
-			descArgs := append(append([]string{}, args...), fmt.Sprintf(
+			emitForwardCall(indent+"    ", fmt.Sprintf(
 				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
 				routePath+"/", replaceDesc))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(descArgs, ", ")))
 			b.WriteString(fmt.Sprintf("%s}\n", indent))
 			return
 		}
-		args = append(args, fmt.Sprintf(
+		emitForwardCall(indent, fmt.Sprintf(
 			"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
 			routePath, replaceDesc))
+		return
 	} else if servicePath != "" && servicePath != "/" {
 		sp := servicePath
 		if !strings.HasPrefix(sp, "/") {
@@ -1919,24 +1944,23 @@ func emitForwardIndented(
 		}
 		if routePath == "/" && !strings.HasSuffix(sp, "/") {
 			b.WriteString(fmt.Sprintf("%sif req.pathOnly == \"/\" {\n", indent))
-			exactArgs := append(append([]string{}, args...), fmt.Sprintf(
+			emitForwardCall(indent+"    ", fmt.Sprintf(
 				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
 				sp))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(exactArgs, ", ")))
 			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
-			descArgs := append(append([]string{}, args...), fmt.Sprintf(
+			emitForwardCall(indent+"    ", fmt.Sprintf(
 				"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
 				sp+"/"))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(descArgs, ", ")))
 			b.WriteString(fmt.Sprintf("%s}\n", indent))
 			return
 		}
-		args = append(args, fmt.Sprintf(
+		emitForwardCall(indent, fmt.Sprintf(
 			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
 			strings.TrimRight(sp, "/")+"/"))
+		return
 	}
 
-	b.WriteString(fmt.Sprintf("%sreturn forward(%s)\n", indent, strings.Join(args, ", ")))
+	emitForwardCall(indent)
 }
 
 func resolveServiceEndpoint(svc model.Service) (proto, host string, port int, path string, err error) {
