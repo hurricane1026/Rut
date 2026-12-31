@@ -177,21 +177,22 @@ public:
         return true;
     }
 
-    // Lock-free RCU dynamic endpoint table (updated out-of-band via Notify/Pull
-    // without recompiling .rut). When attached and containing a group for
-    // upstream_id, forward() pins an eligible IPv4/IPv6 endpoint directly from
-    // the active snapshot (failing closed to 503 if empty or all draining).
-    const EndpointTableStore* endpoint_table_store = nullptr;
+    // Lock-free RCU dynamic endpoint table bound per RouteConfig (updated
+    // out-of-band via Notify/Pull without recompiling .rut). When attached to
+    // the request's pinned RouteConfig and containing a group for upstream_id,
+    // forward() pins an eligible IPv4/IPv6 endpoint directly from the active
+    // snapshot (failing closed to 503 if empty or all draining).
     u16 preferred_zone_id = 0;
     i64 dynamic_endpoint_cursor[RouteConfig::kMaxUpstreams]{};
     i64 dynamic_endpoint_site_cursor[kMaxForwardSites]{};
 
-    [[nodiscard]] bool has_dynamic_endpoint_group(i64 upstream_id) const noexcept {
-        if (endpoint_table_store == nullptr || upstream_id < 0 ||
+    [[nodiscard]] bool has_dynamic_endpoint_group(const RouteConfig* cfg,
+                                                  i64 upstream_id) const noexcept {
+        if (cfg == nullptr || cfg->endpoint_table_store == nullptr || upstream_id < 0 ||
             upstream_id >= RouteConfig::kMaxUpstreams) {
             return false;
         }
-        const EndpointTableSnapshot* snap = endpoint_table_store->acquire();
+        const EndpointTableSnapshot* snap = cfg->endpoint_table_store->acquire();
         if (snap == nullptr) return false;
         const EndpointAddr* eps = nullptr;
         i64 count = 0;
@@ -209,10 +210,12 @@ public:
     }
 
     [[nodiscard]] bool pin_dynamic_endpoint(Connection& c,
+                                            const RouteConfig* cfg,
                                             i64 upstream_id,
                                             ForwardLoadBalance spec) noexcept {
         c.clear_dynamic_endpoint();
 
+        if (cfg == nullptr || cfg->endpoint_table_store == nullptr) return false;
         if (!forward_load_balance_valid(spec)) return false;
         if (spec.policy != LoadBalancePolicy::None &&
             spec.policy != LoadBalancePolicy::RoundRobin &&
@@ -224,9 +227,9 @@ public:
         }
 
         range_int<0, RouteConfig::kMaxUpstreams> uid{};
-        if (endpoint_table_store == nullptr || !uid.try_set(upstream_id)) return false;
+        if (!uid.try_set(upstream_id)) return false;
 
-        const EndpointTableSnapshot* snap = endpoint_table_store->acquire();
+        const EndpointTableSnapshot* snap = cfg->endpoint_table_store->acquire();
         if (snap == nullptr) return false;
 
         const EndpointAddr* eps = nullptr;

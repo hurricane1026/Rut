@@ -223,26 +223,26 @@ struct MiniOriginServer {
         return false;
     }
 
-    i64 total = 0;
+    range_int<0, 4096> total{};
     range_int<1, 4096> cap_limit{};
     if (!cap_limit.try_set(out_cap)) {
         close(fd);
         return false;
     }
-    while (total + 1 < cap_limit.value()) {
+    while (total.value() + 1 < cap_limit.value()) {
         i64 remain = 0;
         range_int<1, 4096> rem_range{};
-        if (!try_difference(cap_limit.value(), total + 1, &remain) || !rem_range.try_set(remain))
+        if (!try_difference(cap_limit.value(), total.value() + 1, &remain) ||
+            !rem_range.try_set(remain))
             break;
-        const ssize_t n = recv(fd, out + total, rem_range.to_u64(), 0);
+        const ssize_t n = recv(fd, out + total.index(), rem_range.to_u64(), 0);
         if (n <= 0) break;
         i64 next_total = 0;
-        if (!try_sum(total, i64{n}, &next_total)) break;
-        total = next_total;
+        if (!try_sum(total.value(), i64{n}, &next_total) || !total.try_set(next_total)) break;
     }
-    out[total] = '\0';
+    out[total.index()] = '\0';
     close(fd);
-    return total > 0;
+    return total.value() > 0;
 }
 
 [[nodiscard]] bool http_get_local(u16 port, char* out, size_t out_cap) {
@@ -251,23 +251,71 @@ struct MiniOriginServer {
 
 [[nodiscard]] bool send_all(int fd, const void* buf, size_t len) {
     const auto* p = reinterpret_cast<const u8*>(buf);
-    size_t sent_total = 0;
-    while (sent_total < len) {
-        const ssize_t n = send(fd, p + sent_total, len - sent_total, 0);
+    range_int<0, 65536> bounded_len{};
+    if (!bounded_len.try_set(len)) return false;
+    range_int<0, 65536> sent_total{};
+    while (sent_total < bounded_len) {
+        i64 remain = 0;
+        range_int<1, 65536> rem_range{};
+        if (!try_difference(bounded_len.value(), sent_total.value(), &remain) ||
+            !rem_range.try_set(remain))
+            return false;
+        const ssize_t n = send(fd, p + sent_total.index(), rem_range.to_u64(), 0);
         if (n <= 0) return false;
-        sent_total += static_cast<size_t>(n);
+        i64 next_sent = 0;
+        if (!try_sum(sent_total.value(), i64{n}, &next_sent) || !sent_total.try_set(next_sent))
+            return false;
     }
     return true;
 }
 
 [[nodiscard]] bool recv_exact(int fd, u8* buf, size_t len) {
-    size_t got = 0;
-    while (got < len) {
-        const ssize_t n = recv(fd, buf + got, len - got, 0);
+    range_int<0, 65536> bounded_len{};
+    if (!bounded_len.try_set(len)) return false;
+    range_int<0, 65536> got{};
+    while (got < bounded_len) {
+        i64 remain = 0;
+        range_int<1, 65536> rem_range{};
+        if (!try_difference(bounded_len.value(), got.value(), &remain) ||
+            !rem_range.try_set(remain))
+            return false;
+        const ssize_t n = recv(fd, buf + got.index(), rem_range.to_u64(), 0);
         if (n <= 0) return false;
-        got += static_cast<size_t>(n);
+        i64 next_got = 0;
+        if (!try_sum(got.value(), i64{n}, &next_got) || !got.try_set(next_got)) return false;
     }
     return true;
+}
+
+void parse_h2_status(const u8* payload, i64 len, u16* out_status) {
+    if (out_status == nullptr) return;
+    hpack::DynamicTable dyn{};
+    u8 decode_buf[4096]{};
+    hpack::Header decoded[16]{};
+    i64 decoded_count = 0;
+    if (!hpack::decode_header_block(
+            dyn, payload, len, decode_buf, sizeof(decode_buf), decoded, 16, &decoded_count)) {
+        return;
+    }
+    range_int<0, 17> count{};
+    if (!count.try_set(decoded_count)) return;
+    for (range_int<0, 17> i; i < count; ++i) {
+        const auto& field = decoded[i.index()];
+        if (field.name.len == 7 && __builtin_memcmp(field.name.ptr, ":status", 7) == 0 &&
+            field.value.len == 3) {
+            u16 parsed = 0;
+            bool digits = true;
+            for (range_int<0, 4> k; k.value() < 3; ++k) {
+                const char ch = field.value.ptr[k.index()];
+                if (ch < '0' || ch > '9') {
+                    digits = false;
+                    break;
+                }
+                parsed = static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
+            }
+            if (digits) *out_status = parsed;
+        }
+    }
 }
 
 [[nodiscard]] bool http2_get_api(u16 port, u16* out_status, char* out_body, size_t out_body_cap) {
@@ -299,12 +347,17 @@ struct MiniOriginServer {
         return false;
     }
 
-    size_t body_len = 0;
+    range_int<0, 4096> body_len{};
+    range_int<0, 4096> body_cap{};
+    if (out_body != nullptr && !body_cap.try_set(out_body_cap)) {
+        close(fd);
+        return false;
+    }
     bool got_headers = false;
     bool stream_done = false;
     u8 hdr[9]{};
     u8 payload[4096]{};
-    for (i64 iter = 0; iter < 16 && !stream_done; ++iter) {
+    for (range_int<0, 17> iter; iter.value() < 16 && !stream_done; ++iter) {
         if (!recv_exact(fd, hdr, sizeof(hdr))) break;
         const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) | (static_cast<u64>(hdr[1]) << 8u) |
                              static_cast<u64>(hdr[2]);
@@ -318,47 +371,28 @@ struct MiniOriginServer {
         if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;
         if (fstream == 1 && ftype == 1) {  // HEADERS
             got_headers = true;
-            if (out_status != nullptr) {
-                hpack::DynamicTable dyn{};
-                u8 decode_buf[4096]{};
-                hpack::Header decoded[16]{};
-                i64 decoded_count = 0;
-                if (hpack::decode_header_block(dyn,
-                                               payload,
-                                               frame_len.value(),
-                                               decode_buf,
-                                               sizeof(decode_buf),
-                                               decoded,
-                                               16,
-                                               &decoded_count)) {
-                    for (i64 i = 0; i < decoded_count; ++i) {
-                        if (decoded[i].name.len == 7 &&
-                            __builtin_memcmp(decoded[i].name.ptr, ":status", 7) == 0 &&
-                            decoded[i].value.len == 3) {
-                            u16 parsed = 0;
-                            bool digits = true;
-                            for (i64 k = 0; k < 3; ++k) {
-                                const char ch = decoded[i].value.ptr[k];
-                                if (ch < '0' || ch > '9') {
-                                    digits = false;
-                                    break;
-                                }
-                                parsed =
-                                    static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
-                            }
-                            if (digits) *out_status = parsed;
-                        }
-                    }
-                }
-            }
+            parse_h2_status(payload, frame_len.value(), out_status);
             if ((fflags & 0x01u) != 0) stream_done = true;
         } else if (fstream == 1 && ftype == 0) {  // DATA
-            if (out_body != nullptr && out_body_cap > 0 && body_len + 1 < out_body_cap) {
-                const size_t avail = out_body_cap - 1 - body_len;
-                const size_t copy_n = frame_len.to_u64() < avail ? frame_len.to_u64() : avail;
-                __builtin_memcpy(out_body + body_len, payload, copy_n);
-                body_len += copy_n;
-                out_body[body_len] = '\0';
+            if (out_body != nullptr && body_len.value() + 1 < body_cap.value()) {
+                i64 avail = 0;
+                range_int<1, 4096> avail_range{};
+                if (try_difference(body_cap.value(), body_len.value() + 1, &avail) &&
+                    avail_range.try_set(avail)) {
+                    const auto copy_n = frame_len.value() < avail_range.value()
+                                            ? frame_len.value()
+                                            : avail_range.value();
+                    range_int<0, 4096> copy_range{};
+                    i64 next_len = 0;
+                    if (copy_range.try_set(copy_n) &&
+                        try_sum(body_len.value(), copy_range.value(), &next_len) &&
+                        body_len.try_set(next_len)) {
+                        __builtin_memcpy(out_body + (body_len.value() - copy_range.value()),
+                                         payload,
+                                         copy_range.to_u64());
+                        out_body[body_len.index()] = '\0';
+                    }
+                }
             }
             if ((fflags & 0x01u) != 0) stream_done = true;
         }
@@ -428,9 +462,9 @@ struct DynamicLoopFixture {
             loop.reset();
             return false;
         }
+        cfg->endpoint_table_store = store;
         config_slot = PinnedConfigSlot::borrowed(cfg);
         loop->config_ptr = &config_slot;
-        loop->endpoint_table_store = store;
         if (pthread_create(&thread, nullptr, &run_loop, this) != 0) {
             loop->shutdown();
             close(listen_fd);
@@ -650,7 +684,7 @@ void run_end_to_end_dynamic_loop_suite(Tc* _tc) {
         auto pub = updater.apply_group_endpoints(0, eps, 2);
         REQUIRE(pub.has_value());
 
-        for (i64 k = 0; k < 3; ++k) {
+        for (range_int<0, 4> k; k.value() < 3; ++k) {
             char resp[512]{};
             REQUIRE(http_get_local(server.port, resp, sizeof(resp)));
             CHECK(strstr(resp, "origin-A") != nullptr);
@@ -934,20 +968,27 @@ TEST(dynamic_endpoint_loop, cache_hit_and_request_boundary_clear_dynamic_pin) {
         REQUIRE(send_all(fd, kReq1, sizeof(kReq1) - 1));
         char buf1[512]{};
         const ssize_t n1 = recv(fd, buf1, sizeof(buf1) - 1, 0);
-        REQUIRE(n1 > 0);
-        buf1[n1] = '\0';
+        range_int<1, sizeof(buf1)> r1{};
+        REQUIRE(r1.try_set(n1));
+        buf1[r1.index()] = '\0';
         CHECK(strstr(buf1, "dyn-OK") != nullptr);
 
         REQUIRE(send_all(fd, kReq2, sizeof(kReq2) - 1));
         char buf2[512]{};
-        i64 total2 = 0;
-        while (total2 + 1 < static_cast<i64>(sizeof(buf2))) {
-            const ssize_t n2 =
-                recv(fd, buf2 + total2, sizeof(buf2) - 1 - static_cast<size_t>(total2), 0);
+        range_int<0, sizeof(buf2)> total2{};
+        while (total2.value() + 1 < range_constant<sizeof(buf2)>().value()) {
+            i64 rem = 0;
+            range_int<1, sizeof(buf2)> rem_range{};
+            if (!try_difference(range_constant<sizeof(buf2)>().value(), total2.value() + 1, &rem) ||
+                !rem_range.try_set(rem))
+                break;
+            const ssize_t n2 = recv(fd, buf2 + total2.index(), rem_range.to_u64(), 0);
             if (n2 <= 0) break;
-            total2 += n2;
+            i64 next_total = 0;
+            if (!try_sum(total2.value(), i64{n2}, &next_total) || !total2.try_set(next_total))
+                break;
         }
-        buf2[total2] = '\0';
+        buf2[total2.index()] = '\0';
         CHECK(strstr(buf2, "static-OK") != nullptr);
         close(fd);
         server.stop();
@@ -977,9 +1018,11 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     };
     REQUIRE(updater.apply_group_endpoints(0, eps, 3).has_value());
 
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    cfg->endpoint_table_store = &updater.store();
     auto loop = make_mapped<RealLoop>();
     REQUIRE(loop != nullptr);
-    loop->endpoint_table_store = &updater.store();
     Connection conn{};
 
     auto pinned_port = [&]() -> u16 {
@@ -1000,11 +1043,11 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     ForwardLoadBalance rr{};
     rr.site = 1;
     rr.policy = LoadBalancePolicy::RoundRobin;
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
     CHECK_EQ(pinned_port(), 9001u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
     CHECK_EQ(pinned_port(), 9002u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
     CHECK_EQ(pinned_port(), 9003u);
 
     // ConsistentHash with valid digest is deterministic across repeated calls.
@@ -1012,19 +1055,20 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     ch.site = 1;
     ch.policy = LoadBalancePolicy::ConsistentHash;
     ch.hash_status = 1;
-    for (u8 i = 0; i < 32; ++i) ch.hash_digest[i] = static_cast<u8>(i + 1u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, ch));
+    for (range_int<0, 33> i; i.value() < 32; ++i)
+        ch.hash_digest[i.index()] = (i + range_constant<1>()).to<u8>();
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, ch));
     const u16 first_port = pinned_port();
     CHECK(first_port == 9001u || first_port == 9002u || first_port == 9003u);
-    for (i64 i = 0; i < 8; ++i) {
-        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, ch));
+    for (range_int<0, 9> i; i.value() < 8; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, ch));
         CHECK_EQ(pinned_port(), first_port);
     }
 
     // ConsistentHash without valid hash_status fails closed.
     ForwardLoadBalance ch_bad = ch;
     ch_bad.hash_status = 0;
-    CHECK(!loop->pin_dynamic_endpoint(conn, 0, ch_bad));
+    CHECK(!loop->pin_dynamic_endpoint(conn, cfg.get(), 0, ch_bad));
     CHECK(!conn.dynamic_endpoint_pinned());
     CHECK_EQ(conn.dynamic_endpoint_addr_len, 0);
 
@@ -1032,13 +1076,13 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     ForwardLoadBalance lr{};
     lr.site = 1;
     lr.policy = LoadBalancePolicy::LeastRequests;
-    CHECK(!loop->pin_dynamic_endpoint(conn, 0, lr));
+    CHECK(!loop->pin_dynamic_endpoint(conn, cfg.get(), 0, lr));
     CHECK(!conn.dynamic_endpoint_pinned());
 
     updater.reclaim_retired();
     const EndpointAddr one[1] = {EndpointAddr::make_ipv4(kLoopback4, 9010, 1, 0, 0)};
     REQUIRE(updater.apply_group_endpoints(0, one, 1).has_value());
-    CHECK(!loop->pin_dynamic_endpoint(conn, 0, lr));
+    CHECK(!loop->pin_dynamic_endpoint(conn, cfg.get(), 0, lr));
 
     // Weighted RoundRobin honors published weights (1:3 -> 2:6 over 8, 1:99 -> 1:99 over 100).
     updater.reclaim_retired();
@@ -1050,8 +1094,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     REQUIRE(updater.apply_group_endpoints(0, weighted_1_3, 2).has_value());
     i64 hits_9101 = 0;
     i64 hits_9102 = 0;
-    for (i64 i = 0; i < 8; ++i) {
-        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    for (range_int<0, 9> i; i.value() < 8; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
         const u16 port = pinned_port();
         if (port == 9101u)
             ++hits_9101;
@@ -1070,8 +1114,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     REQUIRE(updater.apply_group_endpoints(0, weighted_1_99, 2).has_value());
     i64 hits_9201 = 0;
     i64 hits_9202 = 0;
-    for (i64 i = 0; i < 100; ++i) {
-        REQUIRE(loop->pin_dynamic_endpoint(conn, 0, rr));
+    for (range_int<0, 101> i; i.value() < 100; ++i) {
+        REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
         const u16 port = pinned_port();
         if (port == 9201u)
             ++hits_9201;
@@ -1101,20 +1145,90 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     ForwardLoadBalance native{};
     native.site = 0;
     native.policy = LoadBalancePolicy::None;
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, site_a));
     CHECK_EQ(pinned_port(), 9301u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_b));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, site_b));
     CHECK_EQ(pinned_port(), 9301u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, site_a));
     CHECK_EQ(pinned_port(), 9302u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_b));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, site_b));
     CHECK_EQ(pinned_port(), 9302u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, native));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, native));
     CHECK_EQ(pinned_port(), 9301u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, site_a));
     CHECK_EQ(pinned_port(), 9301u);
-    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, native));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, native));
     CHECK_EQ(pinned_port(), 9302u);
+}
+
+TEST(dynamic_endpoint_loop, config_reload_isolates_endpoint_table_stores) {
+    MiniOriginServer origin_a;
+    MiniOriginServer origin_b;
+    REQUIRE(origin_a.start_v4("cfg-A"));
+    REQUIRE(origin_b.start_v4("cfg-B"));
+
+    DynamicEndpointUpdater updater_a;
+    DynamicEndpointUpdater updater_b;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const EndpointAddr eps_a[1] = {EndpointAddr::make_ipv4(kLoopback4, origin_a.port, 1, 0, 0)};
+    const EndpointAddr eps_b[1] = {EndpointAddr::make_ipv4(kLoopback4, origin_b.port, 1, 0, 0)};
+    REQUIRE(updater_a.apply_group_endpoints(0, eps_a, 1).has_value());
+    REQUIRE(updater_b.apply_group_endpoints(0, eps_b, 1).has_value());
+
+    auto cfg_a = make_mapped<RouteConfig>();
+    auto cfg_b = make_mapped<RouteConfig>();
+    auto cfg_c = make_mapped<RouteConfig>();
+    REQUIRE(cfg_a != nullptr && cfg_b != nullptr && cfg_c != nullptr);
+    REQUIRE(build_placeholder_proxy_config(cfg_a.get()));
+    REQUIRE(build_placeholder_proxy_config(cfg_b.get()));
+    REQUIRE(build_placeholder_proxy_config(cfg_c.get()));
+    cfg_a->endpoint_table_store = &updater_a.store();
+    cfg_b->endpoint_table_store = &updater_b.store();
+    cfg_c->endpoint_table_store = nullptr;
+
+    // On a single loop, concurrent requests pinned to different RouteConfigs resolve strictly
+    // from their own config's EndpointTableStore (never sharing a loop-global namespace).
+    auto loop = make_mapped<RealLoop>();
+    REQUIRE(loop != nullptr);
+    PinnedConfigSlot active_slot = PinnedConfigSlot::borrowed(cfg_c.get());
+    loop->config_ptr = &active_slot;
+    Connection conn{};
+    ForwardLoadBalance rr{};
+    rr.site = 1;
+    rr.policy = LoadBalancePolicy::RoundRobin;
+    auto pinned_v4_port = [&]() -> u16 {
+        sockaddr_in v4{};
+        __builtin_memcpy(&v4, &conn.dynamic_endpoint_addr, sizeof(v4));
+        return ntohs(v4.sin_port);
+    };
+
+    CHECK(loop->has_dynamic_endpoint_group(cfg_a.get(), 0));
+    CHECK(loop->has_dynamic_endpoint_group(cfg_b.get(), 0));
+    CHECK(!loop->has_dynamic_endpoint_group(cfg_c.get(), 0));
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg_a.get(), 0, rr));
+    CHECK_EQ(pinned_v4_port(), origin_a.port);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, cfg_b.get(), 0, rr));
+    CHECK_EQ(pinned_v4_port(), origin_b.port);
+    CHECK(!loop->pin_dynamic_endpoint(conn, cfg_c.get(), 0, rr));
+
+    // End-to-end: separate configs each route upstream 0 to their own bound store.
+    DynamicLoopFixture<RealLoop> server_a;
+    if (server_a.start(cfg_a.get(), &updater_a.store())) {
+        char resp[512]{};
+        REQUIRE(http_get_local(server_a.port, resp, sizeof(resp)));
+        CHECK(strstr(resp, "cfg-A") != nullptr);
+        server_a.stop();
+    }
+    DynamicLoopFixture<RealLoop> server_b;
+    if (server_b.start(cfg_b.get(), &updater_b.store())) {
+        char resp[512]{};
+        REQUIRE(http_get_local(server_b.port, resp, sizeof(resp)));
+        CHECK(strstr(resp, "cfg-B") != nullptr);
+        server_b.stop();
+    }
+
+    origin_a.stop();
+    origin_b.stop();
 }
 
 TEST(dynamic_endpoint_loop, passive_health_ignores_dynamic_endpoints) {
@@ -1192,13 +1306,13 @@ TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
     REQUIRE(loop != nullptr);
     PinnedConfigSlot slot = PinnedConfigSlot::borrowed(cfg.get());
     loop->config_ptr = &slot;
-    loop->endpoint_table_store = &updater.store();
+    cfg->endpoint_table_store = &updater.store();
     Connection conn{};
     conn.reset();
     conn.request_config = slot;
     conn.req_wants_upgrade = true;
     CHECK(!h1ws_h2_start(loop.get(), conn, &cfg->routes[0], 0));
-    loop->endpoint_table_store = nullptr;
+    cfg->endpoint_table_store = nullptr;
     conn.dynamic_endpoint_addr_len = range_constant<sizeof(sockaddr_in)>().value();
     CHECK(!h1ws_h2_start(loop.get(), conn, &cfg->routes[0], 0));
     conn.clear_dynamic_endpoint();
@@ -1225,14 +1339,19 @@ TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
             "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
         REQUIRE(send_all(fd, kWsReq, sizeof(kWsReq) - 1));
         char resp[512]{};
-        i64 total = 0;
-        while (total + 1 < static_cast<i64>(sizeof(resp))) {
-            const ssize_t n =
-                recv(fd, resp + total, sizeof(resp) - 1 - static_cast<size_t>(total), 0);
+        range_int<0, sizeof(resp)> total{};
+        while (total.value() + 1 < range_constant<sizeof(resp)>().value()) {
+            i64 rem = 0;
+            range_int<1, sizeof(resp)> rem_range{};
+            if (!try_difference(range_constant<sizeof(resp)>().value(), total.value() + 1, &rem) ||
+                !rem_range.try_set(rem))
+                break;
+            const ssize_t n = recv(fd, resp + total.index(), rem_range.to_u64(), 0);
             if (n <= 0) break;
-            total += n;
+            i64 next_total = 0;
+            if (!try_sum(total.value(), i64{n}, &next_total) || !total.try_set(next_total)) break;
         }
-        resp[total] = '\0';
+        resp[total.index()] = '\0';
         CHECK(strstr(resp, "503") != nullptr);
         CHECK_EQ(static_origin.hits.load(std::memory_order_relaxed), 0);
         close(fd);
@@ -1288,7 +1407,7 @@ TEST(dynamic_endpoint_loop, h2_grpc_delegation_rejects_dynamic_endpoint_group) {
         u16 status = 0;
         u8 hdr[9]{};
         u8 payload[4096]{};
-        for (i64 iter = 0; iter < 16 && status == 0; ++iter) {
+        for (range_int<0, 17> iter; iter.value() < 16 && status == 0; ++iter) {
             if (!recv_exact(fd, hdr, sizeof(hdr))) break;
             const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) |
                                  (static_cast<u64>(hdr[1]) << 8u) | static_cast<u64>(hdr[2]);
@@ -1300,37 +1419,7 @@ TEST(dynamic_endpoint_loop, h2_grpc_delegation_rejects_dynamic_endpoint_group) {
             if (!frame_len.try_set(raw_flen)) break;
             if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;
             if (fstream == 1 && ftype == 1) {
-                hpack::DynamicTable dyn{};
-                u8 decode_buf[4096]{};
-                hpack::Header decoded[16]{};
-                i64 decoded_count = 0;
-                if (hpack::decode_header_block(dyn,
-                                               payload,
-                                               frame_len.value(),
-                                               decode_buf,
-                                               sizeof(decode_buf),
-                                               decoded,
-                                               16,
-                                               &decoded_count)) {
-                    for (i64 i = 0; i < decoded_count; ++i) {
-                        if (decoded[i].name.len == 7 &&
-                            __builtin_memcmp(decoded[i].name.ptr, ":status", 7) == 0 &&
-                            decoded[i].value.len == 3) {
-                            u16 parsed = 0;
-                            bool digits = true;
-                            for (i64 k = 0; k < 3; ++k) {
-                                const char ch = decoded[i].value.ptr[k];
-                                if (ch < '0' || ch > '9') {
-                                    digits = false;
-                                    break;
-                                }
-                                parsed =
-                                    static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
-                            }
-                            if (digits) status = parsed;
-                        }
-                    }
-                }
+                parse_h2_status(payload, frame_len.value(), &status);
             }
         }
         CHECK_EQ(status, 503u);

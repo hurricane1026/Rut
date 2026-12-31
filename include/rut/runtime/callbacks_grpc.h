@@ -1887,8 +1887,8 @@ template <typename Loop>
         (kWebsocket && (req.method != HttpMethod::CONNECT || end)) || down_h2->grpc.active >= 64)
         return false;
     if (down.dynamic_endpoint_addr_len != 0 || down.dynamic_endpoint_pinned()) return false;
-    if constexpr (requires { loop->has_dynamic_endpoint_group(i64{0}); }) {
-        if (loop->has_dynamic_endpoint_group(uid)) return false;
+    if constexpr (requires { loop->has_dynamic_endpoint_group(cfg, i64{0}); }) {
+        if (loop->has_dynamic_endpoint_group(cfg, uid)) return false;
     }
     const auto& target = cfg->upstreams[uid];
     const bool kHttp1 = kWebsocket && !target.http2;

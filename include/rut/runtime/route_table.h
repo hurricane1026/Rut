@@ -47,6 +47,7 @@ struct Module;
 }
 
 struct RouteConfig;
+class EndpointTableStore;
 bool register_jit_routes(RouteConfig& cfg, const rir::Module& mod, jit::JitEngine& engine);
 bool register_jit_routes_for_internal_propagation(RouteConfig& cfg,
                                                   const rir::Module& mod,
@@ -919,6 +920,10 @@ struct RouteConfigMetadata {
     NativeMetadataSize es256_configuration_count = 0;
     char es256_configuration_bytes[Es256Policy::kMaxText * Es256Policies::kMaxPolicies]{};
     NativeMetadataSize es256_configuration_bytes_used = 0;
+
+    // Optional non-owning dynamic endpoint table bound to this RouteConfig so
+    // upstream IDs are never resolved across unrelated configuration reloads.
+    const EndpointTableStore* endpoint_table_store = nullptr;
 
 protected:
     // Tagged-union discriminator. Default is ArtJit since most
