@@ -37,6 +37,9 @@ const (
 	// MaxRouteGuards matches Rut's HirRoute::kMaxGuards limit on top-level
 	// guard / guard let statements per route.
 	MaxRouteGuards = 8
+	// MaxFunctions matches Rut's HirModule::kMaxFunctions limit on total
+	// top-level helper functions emitted into a single .rut module.
+	MaxFunctions = 320
 )
 
 // Options controls translation output details.
@@ -906,15 +909,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			needsPickPresentHelper = true
 		}
 	}
+	functionsEmitted := 0
 	if needsPickHelper {
 		b.WriteString("func kongPickNonEmpty(_ primary: str, _ fallback: str) -> str {\n")
 		b.WriteString("    if primary != \"\" { primary } else { fallback }\n")
 		b.WriteString("}\n\n")
+		functionsEmitted++
 	}
 	if needsPickPresentHelper {
 		b.WriteString("func kongPickPresent(_ count: i32, _ primary: str, _ fallback: str) -> str {\n")
 		b.WriteString("    if count != 0 { primary } else { fallback }\n")
 		b.WriteString("}\n\n")
+		functionsEmitted++
 	}
 
 	type keyAuthHelpers struct {
@@ -948,11 +954,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 		}
 		b.WriteString(fmt.Sprintf("func %s(_ key: str) -> str {\n    %s\n}\n", userFn, userExpr))
+		functionsEmitted++
 
 		isAnonFn := ""
 		if ka.Anonymous != "" {
 			isAnonFn = allocateIdent("kongAuthIsAnonymous_"+rs.route.Name, usedIdents)
 			b.WriteString(fmt.Sprintf("func %s(_ key: str) -> bool {\n    %s\n}\n", isAnonFn, isAnonExpr))
+			functionsEmitted++
 		}
 
 		customFn := ""
@@ -966,6 +974,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				}
 			}
 			b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", customFn, cidExpr))
+			functionsEmitted++
 		}
 		groupsFn := ""
 		if rs.plugins.acl != nil && !rs.plugins.acl.HideGroupsHeader {
@@ -986,6 +995,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					}
 				}
 				b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", groupsFn, grpExpr))
+				functionsEmitted++
 			}
 		}
 		b.WriteString("\n")
@@ -1021,6 +1031,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		routeChains[i] = chainBinding{chainName: chainName}
 
 		b.WriteString(fmt.Sprintf("func %s(_ req: i32, _ resp: Response) -> i32 {\n", fnName))
+		functionsEmitted++
 		if rs.plugins.cors != nil {
 			emitCORSAfterBody(&b, rs.plugins.cors)
 		}
@@ -1397,6 +1408,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	if routesEmitted > MaxRoutes {
 		addDiag("routes", "TOO_MANY_ROUTES",
 			fmt.Sprintf("emitted %d routes (max %d)", routesEmitted, MaxRoutes))
+	}
+	if functionsEmitted > MaxFunctions {
+		addDiag("functions", "UNSUPPORTED_FUNCTION_BUDGET",
+			fmt.Sprintf("emitted %d helper functions (max %d = HirModule::kMaxFunctions)", functionsEmitted, MaxFunctions))
 	}
 
 	if len(diags) > 0 {

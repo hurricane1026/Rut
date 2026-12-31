@@ -1369,6 +1369,51 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected all 7 deny CIDRs combined into 1 guard, got %d in:\n%s", got, res.RutSource)
 		}
 	})
+
+	t.Run("80 authenticated routes emitting 320 helper functions allowed", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 80; i++ {
+			routes = append(routes, `{"name": "r`+string(rune('a'+i/26))+string(rune('a'+i%26))+`", "hosts": ["h`+string(rune('a'+i/26))+string(rune('a'+i%26))+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
+		}
+		raw := `{"_format_version": "3.0", "consumers": [{"username": "alice", "custom_id": "c1", "keyauth_credentials": [{"key": "k"}], "acls": [{"group": "orders"}]}], "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("expected 320 helper functions to succeed, got: %v", err)
+		}
+		if got := strings.Count(res.RutSource, "\nfunc "); got != 320 {
+			t.Fatalf("expected exactly 320 emitted functions, got %d", got)
+		}
+	})
+
+	t.Run("81 authenticated routes emitting 324 helper functions rejected", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 81; i++ {
+			routes = append(routes, `{"name": "r`+string(rune('a'+i/26))+string(rune('a'+i%26))+`", "hosts": ["h`+string(rune('a'+i/26))+string(rune('a'+i%26))+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
+		}
+		raw := `{"_format_version": "3.0", "consumers": [{"username": "alice", "custom_id": "c1", "keyauth_credentials": [{"key": "k"}], "acls": [{"group": "orders"}]}], "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err == nil {
+			t.Fatalf("expected UNSUPPORTED_FUNCTION_BUDGET, got success")
+		}
+		found := false
+		for _, d := range res.Diagnostics {
+			if d.Code == "UNSUPPORTED_FUNCTION_BUDGET" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected UNSUPPORTED_FUNCTION_BUDGET, got %+v", res.Diagnostics)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {

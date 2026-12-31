@@ -6,7 +6,8 @@ idiomatic `.rut` source code.
 
 - **Zero third-party dependencies** (`go.mod` has no `require` directives).
 - **Fail-closed semantics**: unknown JSON fields, unsupported plugins,
-  conflicting allow/deny lists, invalid CIDRs/weights, or colliding route keys
+  conflicting allow/deny lists, invalid CIDRs/weights, colliding route keys,
+  or modules exceeding 320 emitted helper functions (`UNSUPPORTED_FUNCTION_BUDGET`)
   produce explicit diagnostics instead of silent no-ops.
 - **Kong plugin scope precedence**: `route` > `service` > `global`. Disabled
   entries (`enabled: false`) are ignored per Kong 3.9.1 `plugins_iterator.lua`

@@ -42,6 +42,8 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   response-phase `chain after` helpers exceeding 16 header effects
   (`UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET`, matching
   `HirTerminator::kMaxHeaders`),
+  modules exceeding 320 emitted top-level helper functions
+  (`UNSUPPORTED_FUNCTION_BUDGET`, matching `HirModule::kMaxFunctions`),
   `preserve_host: false` against a multi-target declared upstream without
   `host_header` (`UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER`; single-target
   upstreams derive the backend authority, and explicit `host_header` is
