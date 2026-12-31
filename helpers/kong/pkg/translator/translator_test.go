@@ -491,6 +491,10 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
+		wantCT := `resp.set("Content-Type", "application/json; charset=utf-8")`
+		if !strings.Contains(res.RutSource, wantCT) {
+			t.Fatalf("missing %q in:\n%s", wantCT, res.RutSource)
+		}
 	})
 
 	t.Run("service path applies to root routes with default strip_path", func(t *testing.T) {
@@ -1648,6 +1652,61 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			}`,
 			wantCode:              "UNSUPPORTED_RATE_LIMIT_PRE_GUARD_ORDER",
 			allowGcraRateLimiting: true,
+		},
+		{
+			name: "literal Kong path with Rut param syntax rejected even with segment prefix opt-in",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/users/:id"], "strip_path": false}]
+				}]
+			}`,
+			wantCode:           "UNSUPPORTED_CAPTURE_LIKE_LITERAL_PATH",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "literal Kong path with Rut wildcard segment rejected even with segment prefix opt-in",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/files/*"], "strip_path": false}]
+				}]
+			}`,
+			wantCode:           "UNSUPPORTED_CAPTURE_LIKE_LITERAL_PATH",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "request-transformer Host remove and add rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "request-transformer", "config": {
+						"remove": {"headers": ["Host"]},
+						"add": {"headers": ["Host:forced.example"]}
+					}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_HOST_HEADER_TRANSFORM",
+		},
+		{
+			name: "request-transformer Host append rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "request-transformer", "config": {
+						"append": {"headers": ["host:forced.example"]}
+					}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_HOST_HEADER_TRANSFORM",
 		},
 	}
 

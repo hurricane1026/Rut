@@ -451,6 +451,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".headers", "UNSUPPORTED_MULTI_VALUE_HEADER_PREDICATE",
 					fmt.Sprintf("route %q uses header predicates, but Rut req.header only inspects the first occurrence while Kong checks all repeated header fields; pass --allow-first-header-match / Options{AllowFirstHeaderMatch: true} to opt in", rt.Name))
 			}
+			for _, p := range rt.Paths {
+				if pathHasRutCaptureSyntax(p) {
+					addDiag(rloc+".paths", "UNSUPPORTED_CAPTURE_LIKE_LITERAL_PATH",
+						fmt.Sprintf("route %q path %q contains a segment starting with ':' or '*', which Rut interprets as a dynamic capture/wildcard rather than Kong's literal path bytes", rt.Name, p))
+				}
+			}
 			if !opts.AllowSegmentPrefixPaths {
 				for _, p := range rt.Paths {
 					if strings.HasPrefix(p, "/") && p != "/" {
@@ -1204,6 +1210,9 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
 				continue
 			}
+			if !validateNoHostHeaderTransform(parsed, ploc, addDiag) {
+				continue
+			}
 			if !validateNoTransformerTemplates(parsed, ploc, addDiag) {
 				continue
 			}
@@ -1250,10 +1259,10 @@ func parseEffectivePlugins(
 			if cfg.Body == "" && cfg.Message == "" {
 				if defaultMsg, ok := kongDefaultTerminationMessages[cfg.StatusCode]; ok {
 					cfg.Message = defaultMsg
-					if cfg.ContentType == "" {
-						cfg.ContentType = "application/json; charset=utf-8"
-					}
 				}
+			}
+			if cfg.Body == "" && cfg.Message != "" && cfg.ContentType == "" {
+				cfg.ContentType = "application/json; charset=utf-8"
 			}
 			eff.requestTermination = &cfg
 
@@ -1541,6 +1550,30 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	if cfg.Credentials {
 		b.WriteString("    resp.set(\"Access-Control-Allow-Credentials\", \"true\")\n")
 	}
+}
+
+func validateNoHostHeaderTransform(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
+	ok := true
+	for _, h := range parsed.remove {
+		if strings.EqualFold(h, "Host") {
+			addDiag(ploc+".remove", "UNSUPPORTED_HOST_HEADER_TRANSFORM",
+				"request-transformer cannot remove Host (Kong ignores Host in remove.headers)")
+			ok = false
+		}
+	}
+	check := func(field string, kvs []headerKV) {
+		for _, kv := range kvs {
+			if strings.EqualFold(kv.name, "Host") {
+				addDiag(ploc+"."+field, "UNSUPPORTED_HOST_HEADER_TRANSFORM",
+					fmt.Sprintf("request-transformer cannot transform Host via %s.headers (Kong skips Host mutations)", field))
+				ok = false
+			}
+		}
+	}
+	check("replace", parsed.replace)
+	check("add", parsed.add)
+	check("append", parsed.append)
+	return ok
 }
 
 func validateNoTransformerTemplates(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
@@ -2150,6 +2183,15 @@ func routeProtocolGuard(protocols []string) string {
 		return "guard !req.isTls else { return 404 }"
 	}
 	return ""
+}
+
+func pathHasRutCaptureSyntax(path string) bool {
+	for _, seg := range strings.Split(path, "/") {
+		if strings.HasPrefix(seg, ":") || strings.HasPrefix(seg, "*") {
+			return true
+		}
+	}
+	return false
 }
 
 func kongHostRank(h string) int {
