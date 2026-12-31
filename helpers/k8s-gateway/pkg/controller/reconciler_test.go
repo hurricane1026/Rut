@@ -771,3 +771,105 @@ func TestUncertainUdsPushInvalidatesDeduplicationAndConvergesRollback(t *testing
 		t.Fatalf("expected no-op after recovery, got %+v", resNoop)
 	}
 }
+
+func sampleSnapshotWithReadyJSON(pathValue, endpointIP string, ready bool) []byte {
+	readyStr := "false"
+	if ready {
+		readyStr = "true"
+	}
+	return []byte(`{
+  "gateways": [
+    {
+      "metadata": { "name": "edge", "namespace": "default" },
+      "spec": {
+        "gatewayClassName": "rut",
+        "listeners": [
+          { "name": "http", "port": 8080, "protocol": "HTTP" }
+        ]
+      }
+    }
+  ],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "api", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [
+          {
+            "matches": [{ "path": { "type": "PathPrefix", "value": "` + pathValue + `" } }],
+            "backendRefs": [{ "name": "api-svc", "port": 80 }]
+          }
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "metadata": { "name": "api-svc", "namespace": "default" },
+      "spec": {
+        "ports": [{ "port": 80, "targetPort": 8080, "protocol": "TCP" }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": {
+        "name": "api-svc-1",
+        "namespace": "default",
+        "labels": { "kubernetes.io/service-name": "api-svc" }
+      },
+      "addressType": "IPv4",
+      "ports": [{ "port": 8080, "protocol": "TCP" }],
+      "endpoints": [
+        { "addresses": ["` + endpointIP + `"], "conditions": { "ready": ` + readyStr + ` } }
+      ]
+    }
+  ]
+}`)
+}
+
+func TestEndpointOnlyDrainToZeroAndRecoverInLiveUdsMode(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+	})
+
+	// 1. Start with 1 ready endpoint (gen 1).
+	res1, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/api", "10.8.0.1", true))
+	if err != nil {
+		t.Fatalf("gen 1 failed: %v", err)
+	}
+	if res1.Generation != 1 || res1.EndpointCount != 1 || !res1.UdsPushed {
+		t.Fatalf("unexpected gen 1 result: %+v", res1)
+	}
+
+	// 2. Drain last endpoint (ready=false -> 0 ready endpoints): must push gen 2
+	// cleanly over UDS without triggering ErrRouteReloadUnsupported!
+	res2, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/api", "10.8.0.1", false))
+	if err != nil {
+		t.Fatalf("drain to 0 endpoints failed: %v", err)
+	}
+	if res2.Generation != 2 || res2.EndpointCount != 0 || !res2.UdsPushed {
+		t.Fatalf("unexpected gen 2 drain result: %+v", res2)
+	}
+	_, _, epAfterDrain := srv.snapshotStats()
+	if epAfterDrain == nil || len(epAfterDrain.Groups) != 1 || epAfterDrain.Groups[0].Count != 0 || len(epAfterDrain.Endpoints) != 0 {
+		t.Fatalf("expected empty endpoint group on server after drain, got %+v", epAfterDrain)
+	}
+
+	// 3. Scale back up (0 -> 1 ready endpoint): must push gen 3 cleanly!
+	res3, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/api", "10.8.0.2", true))
+	if err != nil {
+		t.Fatalf("scale 0 -> 1 failed: %v", err)
+	}
+	if res3.Generation != 3 || res3.EndpointCount != 1 || !res3.UdsPushed {
+		t.Fatalf("unexpected gen 3 scale-up result: %+v", res3)
+	}
+
+	// 4. Changing HTTPRoute path still fails closed with ErrRouteReloadUnsupported.
+	_, err = rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/v2", "10.8.0.2", true))
+	if err == nil || !strings.Contains(err.Error(), ErrRouteReloadUnsupported.Error()) {
+		t.Fatalf("expected ErrRouteReloadUnsupported on route change, got %v", err)
+	}
+}

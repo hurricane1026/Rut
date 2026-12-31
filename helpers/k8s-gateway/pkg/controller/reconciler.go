@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -88,8 +88,8 @@ type Reconciler struct {
 	hasPushedEndpoints      bool
 	lastSnapshotHash        [sha256.Size]byte
 	hasSnapshotHash         bool
-	appliedRutHash          [sha256.Size]byte
-	hasAppliedRut           bool
+	appliedTopologyHash     [sha256.Size]byte
+	hasAppliedTopology      bool
 	reconcilesTotal         uint64
 	reconcileErrorsTotal    uint64
 	udsPushesTotal          uint64
@@ -98,9 +98,8 @@ type Reconciler struct {
 }
 
 // NewReconciler creates a Reconciler with defaults applied for omitted durations.
-// If OutEndpointsPath or OutRutPath already exist on disk (e.g. from a bootstrap
-// initContainer or prior controller run), it seeds the monotonic generation floor
-// and applied route-program hash from them.
+// If OutEndpointsPath already exists on disk (e.g. from a bootstrap initContainer
+// or prior controller run), it seeds the monotonic generation floor from it.
 func NewReconciler(cfg Config) *Reconciler {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = DefaultPollInterval
@@ -127,12 +126,6 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.lastPushedGeneration = epSnap.Generation
 				r.generationFloor = epSnap.Generation
 			}
-		}
-	}
-	if cfg.OutRutPath != "" {
-		if data, err := os.ReadFile(cfg.OutRutPath); err == nil && len(data) > 0 {
-			r.appliedRutHash = canonicalRouteProgramHash(string(data))
-			r.hasAppliedRut = true
 		}
 	}
 	return r
@@ -202,8 +195,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	curGenFloor := r.generationFloor
 	hasPushedEps := r.hasPushedEndpoints
 	lastPushedEpsHash := r.lastPushedEndpointsHash
-	hasAppliedRut := r.hasAppliedRut
-	appliedRutHash := r.appliedRutHash
+	hasAppliedTopology := r.hasAppliedTopology
+	appliedTopologyHash := r.appliedTopologyHash
 	r.mu.RUnlock()
 
 	if unchanged {
@@ -236,8 +229,11 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(fmt.Errorf("reconcile: translate: %w", err))
 	}
 
-	rutHash := canonicalRouteProgramHash(translated.RutSource)
-	if r.udsClient != nil && hasAppliedRut && rutHash != appliedRutHash {
+	topologyHash, err := routeTopologyHash(clusterSnap, translated)
+	if err != nil {
+		return recordErr(fmt.Errorf("reconcile: compute route topology hash: %w", err))
+	}
+	if r.udsClient != nil && hasAppliedTopology && topologyHash != appliedTopologyHash {
 		return recordErr(ErrRouteReloadUnsupported)
 	}
 
@@ -346,8 +342,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	}
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
-	r.appliedRutHash = rutHash
-	r.hasAppliedRut = true
+	r.appliedTopologyHash = topologyHash
+	r.hasAppliedTopology = true
 	r.ready = true
 	r.lastError = ""
 	r.mu.Unlock()
@@ -567,43 +563,52 @@ func endpointSnapshotContentHash(ruteBytes []byte) [sha256.Size]byte {
 	return out
 }
 
-// canonicalRouteProgramHash hashes a generated .rut program after normalizing
-// static IPv4 endpoint literals inside `upstream <name>` blocks. This keeps
-// listeners, upstream ID/service bindings, 0-endpoint comments, and all route
-// rules exact while allowing pure EndpointSlice IP/scale updates to flow over
-// the live UDS endpoint snapshot channel.
-func canonicalRouteProgramHash(rutSource string) [sha256.Size]byte {
-	lines := strings.Split(rutSource, "\n")
-	var b strings.Builder
-	b.Grow(len(rutSource))
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "upstream ") {
-			fields := strings.Fields(line)
-			if len(fields) >= 3 && fields[2] == "at" {
-				b.WriteString("upstream ")
-				b.WriteString(fields[1])
-				b.WriteString(" <endpoints>\n")
-				continue
-			}
-			if len(fields) == 3 && fields[2] == "{" {
-				b.WriteString("upstream ")
-				b.WriteString(fields[1])
-				b.WriteString(" <endpoints>\n")
-				for i+1 < len(lines) {
-					i++
-					if strings.TrimSpace(lines[i]) == "}" {
-						break
-					}
-				}
-				continue
-			}
-		}
-		b.WriteString(line)
-		b.WriteByte('\n')
+// routeTopologyHash hashes the routing-topology portion of a ClusterSnapshot
+// (GatewayClasses, Gateways, HTTPRoutes, ReferenceGrants, Ingresses, Services)
+// together with the translated listener port and upstream_id service bindings,
+// excluding EndpointSlices. This allows pure endpoint updates — including
+// draining a Service to 0 ready endpoints or scaling 0 -> N — to push cleanly
+// over UDS while failing closed on any route/listener/service topology change.
+func routeTopologyHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) ([sha256.Size]byte, error) {
+	type upstreamBinding struct {
+		Namespace  string `json:"namespace"`
+		Service    string `json:"service"`
+		Port       uint16 `json:"port"`
+		UpstreamID uint32 `json:"upstreamId"`
 	}
-	return sha256.Sum256([]byte(b.String()))
+	bindings := make([]upstreamBinding, len(res.OrderedBackends))
+	for i, be := range res.OrderedBackends {
+		bindings[i] = upstreamBinding{
+			Namespace:  be.Key.Namespace,
+			Service:    be.Key.Service,
+			Port:       be.Key.Port,
+			UpstreamID: be.UpstreamID,
+		}
+	}
+	topo := struct {
+		GatewayClasses  []model.GatewayClass   `json:"gatewayClasses,omitempty"`
+		Gateways        []model.Gateway        `json:"gateways,omitempty"`
+		HTTPRoutes      []model.HTTPRoute      `json:"httpRoutes,omitempty"`
+		ReferenceGrants []model.ReferenceGrant `json:"referenceGrants,omitempty"`
+		Ingresses       []model.Ingress        `json:"ingresses,omitempty"`
+		Services        []model.Service        `json:"services,omitempty"`
+		ListenPort      uint16                 `json:"listenPort"`
+		UpstreamIDs     []upstreamBinding      `json:"upstreamIds,omitempty"`
+	}{
+		GatewayClasses:  snap.GatewayClasses,
+		Gateways:        snap.Gateways,
+		HTTPRoutes:      snap.HTTPRoutes,
+		ReferenceGrants: snap.ReferenceGrants,
+		Ingresses:       snap.Ingresses,
+		Services:        snap.Services,
+		ListenPort:      res.ListenPort,
+		UpstreamIDs:     bindings,
+	}
+	raw, err := json.Marshal(topo)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(raw), nil
 }
 
 func (r *Reconciler) logf(format string, args ...any) {
