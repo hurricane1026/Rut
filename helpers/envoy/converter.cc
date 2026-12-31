@@ -1472,6 +1472,15 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                     cluster.endpoints[ei.index()].address.address_span,
                     lit_str("BLOCKED_BY_RUT: IPv6 upstream endpoints are not yet supported by Rut "
                             "static upstream declarations"));
+            for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> ej; ej < ei.value();
+                 ++ej) {
+                if (socket_address_eq(cluster.endpoints[ej.index()].address,
+                                      cluster.endpoints[ei.index()].address))
+                    return unsupported(
+                        cluster.endpoints[ei.index()].address.span,
+                        lit_str("BLOCKED_BY_RUT: duplicate endpoint addresses in a cluster "
+                                "produce duplicate backend keys in Rut upstream declarations"));
+            }
         }
         // `parse_cluster` (src/envoy/parser.cc) guarantees every parsed
         // cluster name is backed, non-empty, and at most `kMaxEnvoyNameLen`
@@ -1679,6 +1688,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                                 "perform; use present_match instead"));
                 if (hm.kind != ValueMatchKind::Present)
                     return invalid(hm.span, lit_str("header matcher kind is not recognized"));
+                return unsupported(
+                    hm.span,
+                    lit_str("BLOCKED_BY_RUT: route header matchers require Envoy's "
+                            "post-sanitization header view (stripping Connection-nominated "
+                            "headers before routing), which Rut req.header() does not perform"));
             }
             if (match.query_parameters_len < 0 ||
                 match.query_parameters_len > kMaxEnvoyQueryMatchers)
@@ -2782,9 +2796,10 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                         Span{});
     if (report.header_matcher_count > 0)
         add_report_item(&report,
-                        CompatibilityStatus::Supported,
+                        CompatibilityStatus::Unsupported,
                         lit_str("header_matchers"),
-                        lit_str("lowered to req.header() guards"),
+                        lit_str("route header matchers require Envoy post-sanitization header "
+                                "view"),
                         Span{});
     if (report.query_matcher_count > 0)
         add_report_item(&report,

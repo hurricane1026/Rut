@@ -3455,7 +3455,6 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
         "[" + cluster_json("canary", 9301) + ", " + cluster_json("prod", 9302) + "]";
     const std::string routes = R"([
 {"match": {"prefix": "/",
-           "headers": [{"name": "X-Canary", "present_match": true}],
            "query_parameters": [{"name": "debug", "present_match": true},
                                 {"name": "env", "string_match": {"exact": "canary"}}]},
  "route": {"cluster": "canary", "timeout": "0s"}},
@@ -3468,7 +3467,6 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
     auto* lowered = lower_heap(parsed.value());
     REQUIRE(*lowered);
     const std::string emitted = to_string(lowered->value().view());
-    CHECK(emitted.find("req.header(\"X-Canary\") != nil") != std::string::npos);
     CHECK(emitted.find("req.query(\"debug\") != nil") != std::string::npos);
     CHECK(
         emitted.find("(req.query(\"env\") != nil && req.query(\"env\").or(\"\") == \"canary\")") !=
@@ -3724,24 +3722,27 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         REQUIRE(report);
         CHECK_FALSE(report.value().convertible);
     }
+    // Route header matchers (present_match) fail closed with BLOCKED_BY_RUT
+    // because Envoy strips Connection-nominated headers before route matching.
     {
         const std::string clusters =
             "[" + cluster_json("c0", 9521) + ", " + cluster_json("c1", 9522) + "]";
         const std::string routes = R"([
 {"match": {"prefix": "/", "headers": [{"name": "X-Auth", "present_match": true}]}, "route": {"cluster": "c0", "timeout": "0s"}},
-{"match": {"prefix": "/", "headers": [{"name": "X-Block", "present_match": true, "invert_match": true}]}, "route": {"cluster": "c1", "timeout": "0s"}},
-{"match": {"prefix": "/"}, "route": {"cluster": "c0", "timeout": "0s"}}
+{"match": {"prefix": "/"}, "route": {"cluster": "c1", "timeout": "0s"}}
 ])";
         const std::string text = route_list_json(routes, clusters);
         static envoy::JsonDocument doc;
         auto parsed = envoy::parse_bootstrap_json(str(text), doc);
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
-        REQUIRE(*lowered);
-        const std::string emitted = to_string(lowered->value().view());
-        CHECK(emitted.find("req.header(\"X-Auth\") != nil") != std::string::npos);
-        CHECK(emitted.find("req.header(\"X-Block\") == nil") != std::string::npos);
-        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("post-sanitization header view") !=
+              std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+        CHECK_EQ(report.value().header_matcher_count, 1);
     }
     // Trailing exact arm without an unconditional covering prefix must fail closed
     // (cannot turn an exact-path arm into the unconditional else branch).
@@ -3749,7 +3750,7 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         const std::string clusters = "[" + cluster_json("c0", 9523) + "]";
         const std::string routes = R"([
 {"match": {"path": "/api"}, "route": {"cluster": "c0", "timeout": "0s"}},
-{"match": {"prefix": "/api/", "headers": [{"name": "X-Flag", "present_match": true}]}, "route": {"cluster": "c0", "timeout": "0s"}},
+{"match": {"prefix": "/api/", "query_parameters": [{"name": "flag", "present_match": true}]}, "route": {"cluster": "c0", "timeout": "0s"}},
 {"match": {"path": "/api/only"}, "route": {"cluster": "c0", "timeout": "0s"}}
 ])";
         const std::string text = route_list_json(routes, clusters);
@@ -3759,6 +3760,32 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
         CHECK(to_string(lowered->error().detail).find("BLOCKED_BY_RUT") != std::string::npos);
+    }
+    // Duplicate endpoint addresses within a single cluster fail closed so
+    // duplicate backend dictionary keys are never emitted.
+    {
+        const std::string clusters = R"([{
+"name": "dup_pool",
+"type": "STATIC",
+"connect_timeout": "5s",
+"load_assignment": {"cluster_name": "dup_pool", "endpoints": [{"lb_endpoints": [
+  {"load_balancing_weight": 1, "endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9530}}}},
+  {"load_balancing_weight": 1, "endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9530}}}}
+]}]}
+}])";
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "route": {"cluster": "dup_pool", "timeout": "0s"}}])";
+        const std::string text = route_list_json(routes, clusters);
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("duplicate endpoint addresses") !=
+              std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
     }
 }
 
