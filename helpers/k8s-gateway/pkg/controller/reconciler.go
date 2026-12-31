@@ -83,6 +83,7 @@ type Reconciler struct {
 	lastAppliedGeneration   uint64
 	lastPushedGeneration    uint64
 	generationFloor         uint64
+	runtimeStateUncertain   bool
 	lastPushedEndpointsHash [sha256.Size]byte
 	hasPushedEndpoints      bool
 	lastSnapshotHash        [sha256.Size]byte
@@ -162,7 +163,7 @@ func (r *Reconciler) Status() Status {
 func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	inSync := r.udsClient == nil || r.lastPushedGeneration == r.lastAppliedGeneration
+	inSync := r.udsClient == nil || (!r.runtimeStateUncertain && r.lastPushedGeneration == r.lastAppliedGeneration)
 	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash && inSync
 }
 
@@ -193,7 +194,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	hashHex := hex.EncodeToString(digest[:])
 
 	r.mu.RLock()
-	inSync := r.udsClient == nil || r.lastPushedGeneration == r.lastAppliedGeneration
+	uncertain := r.runtimeStateUncertain
+	inSync := r.udsClient == nil || (!uncertain && r.lastPushedGeneration == r.lastAppliedGeneration)
 	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest && inSync
 	curAppliedGen := r.lastAppliedGeneration
 	curPushedGen := r.lastPushedGeneration
@@ -268,7 +270,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	effectiveGen := nextGen
 	udsPushed := false
 	if r.udsClient != nil {
-		if hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
+		if !uncertain && hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
 			// Live runtime already acknowledged these exact endpoints at curPushedGen
 			// (e.g. a previous attempt's disk write failed). Skip re-pushing and
 			// re-encode at curPushedGen so any on-disk endpoints.bin matches.
@@ -287,13 +289,24 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 				r.mu.Lock()
 				r.udsPushErrorsTotal++
 				var nackErr *uds.NackError
-				if errors.As(err, &nackErr) && nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
-					floor := nextGen
-					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
-						floor = nowMicro
+				if errors.As(err, &nackErr) {
+					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+						floor := nextGen
+						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+							floor = nowMicro
+						}
+						if floor > r.generationFloor {
+							r.generationFloor = floor
+						}
 					}
-					if floor > r.generationFloor {
-						r.generationFloor = floor
+				} else {
+					// Uncertain transport/I/O error (e.g. EOF, reset, timeout):
+					// the server may have already published nextGen before the
+					// Ack was lost. Invalidate deduplication and advance the
+					// generation floor above nextGen.
+					r.runtimeStateUncertain = true
+					if nextGen > r.generationFloor {
+						r.generationFloor = nextGen
 					}
 				}
 				r.mu.Unlock()
@@ -303,6 +316,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			// Preserve acknowledged generation immediately so subsequent disk
 			// write failures never lose track of what the runtime accepted.
 			r.mu.Lock()
+			r.runtimeStateUncertain = false
 			r.lastPushedGeneration = nextGen
 			if nextGen > r.generationFloor {
 				r.generationFloor = nextGen

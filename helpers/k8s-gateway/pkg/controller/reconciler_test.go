@@ -27,6 +27,7 @@ type mockHotloadServer struct {
 	lastEndpoints *snapshot.EndpointSnapshot
 	forceNack     bool
 	nackStatus    uint16
+	dropAckOnce   bool
 }
 
 func newMockHotloadServer(t *testing.T) *mockHotloadServer {
@@ -106,6 +107,10 @@ func (s *mockHotloadServer) handleConn(conn net.Conn) {
 	s.activeGen = reqHdr.Generation
 	s.pushedGens = append(s.pushedGens, reqHdr.Generation)
 	s.lastEndpoints = epSnap
+	if s.dropAckOnce {
+		s.dropAckOnce = false
+		return
+	}
 	s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
 }
 
@@ -710,5 +715,59 @@ func TestRollbackAfterPartialUdsAckAndDiskWriteFailure(t *testing.T) {
 	stConverged := rec.Status()
 	if stConverged.LastAppliedGeneration != 3 || stConverged.LastPushedGeneration != 3 {
 		t.Fatalf("expected converged state (applied=3, pushed=3), got %+v", stConverged)
+	}
+}
+
+func TestUncertainUdsPushInvalidatesDeduplicationAndConvergesRollback(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+	})
+
+	// 1. Apply snapshot A cleanly (gen 1).
+	snapA := sampleSnapshotJSON("10.7.0.1")
+	resA, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("apply A failed: %v", err)
+	}
+	if resA.Generation != 1 || !resA.UdsPushed {
+		t.Fatalf("unexpected A result: %+v", resA)
+	}
+
+	// 2. Server publishes B (gen 2) then drops connection without sending Ack.
+	srv.mu.Lock()
+	srv.dropAckOnce = true
+	srv.mu.Unlock()
+	snapB := sampleSnapshotJSON("10.7.0.2")
+	if _, err := rec.ReconcileOnce(context.Background(), snapB); err == nil {
+		t.Fatal("expected transport error when server drops Ack")
+	}
+
+	// 3. Input reverts to A: must NOT be treated as a no-op! Must push A at gen 3
+	// so the live server converges back from B (gen 2) to A (gen 3).
+	resRollback, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("rollback to A after uncertain push failed: %v", err)
+	}
+	if !resRollback.Changed || resRollback.Generation != 3 || !resRollback.UdsPushed {
+		t.Fatalf("expected rollback push at gen 3, got %+v", resRollback)
+	}
+
+	activeGen, gens, lastEp := srv.snapshotStats()
+	if activeGen != 3 || len(gens) != 3 || gens[0] != 1 || gens[1] != 2 || gens[2] != 3 {
+		t.Fatalf("expected server pushes [1 2 3], got activeGen=%d gens=%v", activeGen, gens)
+	}
+	if lastEp == nil || len(lastEp.Endpoints) != 1 || [4]byte(lastEp.Endpoints[0].Addr[:4]) != [4]byte{10, 7, 0, 1} {
+		t.Fatalf("expected server to converge back to A (10.7.0.1), got %+v", lastEp)
+	}
+
+	// 4. Subsequent identical A is once again a no-op after Ack cleared uncertainty.
+	resNoop, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("post-recovery no-op failed: %v", err)
+	}
+	if resNoop.Changed || resNoop.Generation != 3 || resNoop.UdsPushed {
+		t.Fatalf("expected no-op after recovery, got %+v", resNoop)
 	}
 }
