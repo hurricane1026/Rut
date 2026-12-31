@@ -184,6 +184,7 @@ public:
     const EndpointTableStore* endpoint_table_store = nullptr;
     u16 preferred_zone_id = 0;
     i64 dynamic_endpoint_cursor[RouteConfig::kMaxUpstreams]{};
+    i64 dynamic_endpoint_site_cursor[kMaxForwardSites]{};
 
     [[nodiscard]] bool has_dynamic_endpoint_group(i64 upstream_id) const noexcept {
         if (endpoint_table_store == nullptr || upstream_id < 0 ||
@@ -296,7 +297,14 @@ public:
         range_int<1, kMaxTotalDynamicWeight + 1> total_w{};
         if (!total_w.try_set(total_weight)) return false;
 
-        i64& cursor = uid.at(dynamic_endpoint_cursor);
+        range_int<0, kMaxForwardSites> site_idx{};
+        const bool has_site = spec.site != 0;
+        if (has_site) {
+            const i64 raw_site = (range_int{spec.site} - range_constant<1>()).value();
+            if (!site_idx.try_set(raw_site)) return false;
+        }
+        i64& cursor =
+            has_site ? site_idx.at(dynamic_endpoint_site_cursor) : uid.at(dynamic_endpoint_cursor);
         range_int<0, kMaxTotalDynamicWeight + 1> cur{};
         if (!cur.try_set(cursor)) cur = range_constant<0>();
         const auto pick = bounded_remainder(cur.to_u64(), total_w);

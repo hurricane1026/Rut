@@ -1042,7 +1042,7 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
 
     // Weighted RoundRobin honors published weights (1:3 -> 2:6 over 8, 1:99 -> 1:99 over 100).
     updater.reclaim_retired();
-    loop->dynamic_endpoint_cursor[0] = 0;
+    loop->dynamic_endpoint_site_cursor[0] = 0;
     const EndpointAddr weighted_1_3[2] = {
         EndpointAddr::make_ipv4(kLoopback4, 9101, 1, 0, 0),
         EndpointAddr::make_ipv4(kLoopback4, 9102, 3, 0, 0),
@@ -1062,7 +1062,7 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     CHECK_EQ(hits_9102, 6);
 
     updater.reclaim_retired();
-    loop->dynamic_endpoint_cursor[0] = 0;
+    loop->dynamic_endpoint_site_cursor[0] = 0;
     const EndpointAddr weighted_1_99[2] = {
         EndpointAddr::make_ipv4(kLoopback4, 9201, 1, 0, 0),
         EndpointAddr::make_ipv4(kLoopback4, 9202, 99, 0, 0),
@@ -1080,6 +1080,41 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
     }
     CHECK_EQ(hits_9201, 1);
     CHECK_EQ(hits_9202, 99);
+
+    // Distinct compiled forward sites keep independent round-robin cursors; native callers
+    // without a site (site=0, policy=None) keep their own per-upstream fallback cursor.
+    updater.reclaim_retired();
+    loop->dynamic_endpoint_site_cursor[0] = 0;
+    loop->dynamic_endpoint_site_cursor[1] = 0;
+    loop->dynamic_endpoint_cursor[0] = 0;
+    const EndpointAddr pair[2] = {
+        EndpointAddr::make_ipv4(kLoopback4, 9301, 1, 0, 0),
+        EndpointAddr::make_ipv4(kLoopback4, 9302, 1, 0, 0),
+    };
+    REQUIRE(updater.apply_group_endpoints(0, pair, 2).has_value());
+    ForwardLoadBalance site_a{};
+    site_a.site = 1;
+    site_a.policy = LoadBalancePolicy::RoundRobin;
+    ForwardLoadBalance site_b{};
+    site_b.site = 2;
+    site_b.policy = LoadBalancePolicy::RoundRobin;
+    ForwardLoadBalance native{};
+    native.site = 0;
+    native.policy = LoadBalancePolicy::None;
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    CHECK_EQ(pinned_port(), 9301u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_b));
+    CHECK_EQ(pinned_port(), 9301u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    CHECK_EQ(pinned_port(), 9302u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_b));
+    CHECK_EQ(pinned_port(), 9302u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, native));
+    CHECK_EQ(pinned_port(), 9301u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, site_a));
+    CHECK_EQ(pinned_port(), 9301u);
+    REQUIRE(loop->pin_dynamic_endpoint(conn, 0, native));
+    CHECK_EQ(pinned_port(), 9302u);
 }
 
 TEST(dynamic_endpoint_loop, passive_health_ignores_dynamic_endpoints) {
@@ -1199,6 +1234,106 @@ TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
         }
         resp[total] = '\0';
         CHECK(strstr(resp, "503") != nullptr);
+        CHECK_EQ(static_origin.hits.load(std::memory_order_relaxed), 0);
+        close(fd);
+        server.stop();
+    }
+    static_origin.stop();
+}
+
+TEST(dynamic_endpoint_loop, h2_grpc_delegation_rejects_dynamic_endpoint_group) {
+    MiniOriginServer static_origin;
+    REQUIRE(static_origin.start_v4("static-GRPC-WRONG"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    auto uid = cfg->add_upstream("grpc_h2", INADDR_LOOPBACK, static_origin.port);
+    REQUIRE(uid.has_value() && uid.value() == 0);
+    cfg->upstreams[0].http2 = true;
+    REQUIRE(cfg->add_proxy("/grpc", /*method=*/0, /*upstream_id=*/0));
+
+    DynamicEndpointUpdater updater;
+    const u8 kLoopback4[4] = {127, 0, 0, 1};
+    const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback4, 9401, 1, 0, 0)};
+    REQUIRE(updater.apply_group_endpoints(0, eps, 1).has_value());
+
+    // End-to-end downstream H2 POST with application/grpc hits grpc_start() -> grpc_start_impl()
+    // and fails closed with :status: 503 instead of connecting to static_origin.
+    DynamicLoopFixture<RealLoop> server;
+    if (server.start(cfg.get(), &updater.store())) {
+        const int fd = connect_to(server.port);
+        REQUIRE(fd >= 0);
+        timeval tv{};
+        tv.tv_sec = 5;
+        tv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        static constexpr char kPreface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+        static constexpr u8 kSettings[9] = {0, 0, 0, 4, 0, 0, 0, 0, 0};
+        // HPACK: :method POST (0x83), :scheme http (0x86), :authority dynamic.test,
+        // :path /grpc, content-type: application/grpc, te: trailers.
+        static constexpr u8 kHeadersPayload[] = {
+            0x83, 0x86, 0x01, 0x0c, 'd',  'y', 'n', 'a', 'm', 'i',  'c',  '.',  't', 'e',
+            's',  't',  0x04, 0x05, '/',  'g', 'r', 'p', 'c', 0x0f, 0x10, 0x10, 'a', 'p',
+            'p',  'l',  'i',  'c',  'a',  't', 'i', 'o', 'n', '/',  'g',  'r',  'p', 'c',
+            0x00, 0x02, 't',  'e',  0x08, 't', 'r', 'a', 'i', 'l',  'e',  'r',  's',
+        };
+        const u8 kHeadersFrame[9] = {0, 0, sizeof(kHeadersPayload), 1, 0x05, 0, 0, 0, 1};
+        REQUIRE(send_all(fd, kPreface, sizeof(kPreface) - 1));
+        REQUIRE(send_all(fd, kSettings, sizeof(kSettings)));
+        REQUIRE(send_all(fd, kHeadersFrame, sizeof(kHeadersFrame)));
+        REQUIRE(send_all(fd, kHeadersPayload, sizeof(kHeadersPayload)));
+
+        u16 status = 0;
+        u8 hdr[9]{};
+        u8 payload[4096]{};
+        for (i64 iter = 0; iter < 16 && status == 0; ++iter) {
+            if (!recv_exact(fd, hdr, sizeof(hdr))) break;
+            const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) |
+                                 (static_cast<u64>(hdr[1]) << 8u) | static_cast<u64>(hdr[2]);
+            const u8 ftype = hdr[3];
+            const u64 fstream = ((static_cast<u64>(hdr[5]) & 0x7fu) << 24u) |
+                                (static_cast<u64>(hdr[6]) << 16u) |
+                                (static_cast<u64>(hdr[7]) << 8u) | static_cast<u64>(hdr[8]);
+            range_int<0, sizeof(payload) + 1> frame_len{};
+            if (!frame_len.try_set(raw_flen)) break;
+            if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;
+            if (fstream == 1 && ftype == 1) {
+                hpack::DynamicTable dyn{};
+                u8 decode_buf[4096]{};
+                hpack::Header decoded[16]{};
+                i64 decoded_count = 0;
+                if (hpack::decode_header_block(dyn,
+                                               payload,
+                                               frame_len.value(),
+                                               decode_buf,
+                                               sizeof(decode_buf),
+                                               decoded,
+                                               16,
+                                               &decoded_count)) {
+                    for (i64 i = 0; i < decoded_count; ++i) {
+                        if (decoded[i].name.len == 7 &&
+                            __builtin_memcmp(decoded[i].name.ptr, ":status", 7) == 0 &&
+                            decoded[i].value.len == 3) {
+                            u16 parsed = 0;
+                            bool digits = true;
+                            for (i64 k = 0; k < 3; ++k) {
+                                const char ch = decoded[i].value.ptr[k];
+                                if (ch < '0' || ch > '9') {
+                                    digits = false;
+                                    break;
+                                }
+                                parsed =
+                                    static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
+                            }
+                            if (digits) status = parsed;
+                        }
+                    }
+                }
+            }
+        }
+        CHECK_EQ(status, 503u);
         CHECK_EQ(static_origin.hits.load(std::memory_order_relaxed), 0);
         close(fd);
         server.stop();
