@@ -314,11 +314,24 @@ namespace {
     } temp{artifact};
 #endif
     if (raw_bytes != nullptr) {
-        range_int<4, (1ULL << 30u) + 1> checked_raw_len;
+        constexpr i64 kStreamHeaderSize = range_constant<sizeof(native::StreamHeader)>().value();
+        range_int<kStreamHeaderSize + 4, (1ULL << 30u) + kStreamHeaderSize + 1> checked_raw_len;
         if (!checked_raw_len.try_set(raw_len)) return fail("invalid native program artifact size");
+        native::StreamHeader stream{};
+        memcpy(&stream, raw_bytes, sizeof(stream));
+        if (stream.magic != native::kMagic || stream.version != native::kVersion ||
+            memcmp(stream.build_id, native::kBuildId, sizeof(stream.build_id)) != 0)
+            return fail("rut and rut-compile build mismatch");
+        range_int<4, (1ULL << 30u) + 1> artifact_size;
+        if (!artifact_size.try_set(stream.artifact_size))
+            return fail("invalid compiler artifact size");
+        if ((range_constant<kStreamHeaderSize>() + artifact_size).value() !=
+            checked_raw_len.value())
+            return fail("invalid compiler artifact framing");
+        const u8* const elf_bytes = raw_bytes + kStreamHeaderSize;
 #ifdef __linux__
-        if (raw_bytes[0] != 0x7fu || raw_bytes[1] != 'E' || raw_bytes[2] != 'L' ||
-            raw_bytes[3] != 'F')
+        if (elf_bytes[0] != 0x7fu || elf_bytes[1] != 'E' || elf_bytes[2] != 'L' ||
+            elf_bytes[3] != 'F')
             return fail("invalid ELF native program artifact");
         out.artifact_fd = create_artifact_memfd();
         if (out.artifact_fd < 0) return fail("cannot allocate anonymous compiler artifact");
@@ -330,10 +343,10 @@ namespace {
         fcntl(out.artifact_fd, F_SETFD, FD_CLOEXEC);
 #endif
         range_int<0, (1ULL << 30u) + 1> written_total{};
-        while (written_total.value() < checked_raw_len.value()) {
-            const auto room = (checked_raw_len - written_total).max(range_constant<0>());
+        while (written_total.value() < artifact_size.value()) {
+            const auto room = (artifact_size - written_total).max(range_constant<0>());
             const ssize_t n =
-                write(out.artifact_fd, raw_bytes + written_total.index(), room.to_u64());
+                write(out.artifact_fd, elf_bytes + written_total.index(), room.to_u64());
             if (n < 0 && errno == EINTR) continue;
             range_int<1, (1ULL << 30u) + 1> chunk;
             if (!chunk.try_set(n) || chunk.value() > room.value() ||

@@ -4922,3 +4922,73 @@ TEST(native_program, routes_only_rejects_non_route_effects_before_analysis) {
     CHECK_FALSE(
         load_native_program(source.path, *owner.p, error, sizeof(error), 2, true, 0, 53, true));
 }
+
+TEST(native_program, load_native_program_from_bytes_rejects_unframed_and_build_mismatch) {
+    // 1. Raw ELF .so payload without a valid StreamHeader fails closed.
+    {
+        u8 raw_elf[sizeof(native::StreamHeader) + 16]{};
+        raw_elf[0] = 0x7fu;
+        raw_elf[1] = 'E';
+        raw_elf[2] = 'L';
+        raw_elf[3] = 'F';
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            raw_elf, range_constant<sizeof(raw_elf)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "rut and rut-compile build mismatch"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+
+    // 2. StreamHeader-framed payload with mismatched build_id fails closed.
+    {
+        constexpr i64 kPayloadLen = 16;
+        u8 framed[sizeof(native::StreamHeader) + kPayloadLen]{};
+        native::StreamHeader hdr{};
+        hdr.magic = native::kMagic;
+        hdr.version = native::kVersion;
+        memcpy(hdr.build_id, native::kBuildId, sizeof(hdr.build_id));
+        hdr.build_id[0] ^= 0x01;
+        hdr.artifact_size = kPayloadLen;
+        memcpy(framed, &hdr, sizeof(hdr));
+        framed[sizeof(hdr) + 0] = 0x7fu;
+        framed[sizeof(hdr) + 1] = 'E';
+        framed[sizeof(hdr) + 2] = 'L';
+        framed[sizeof(hdr) + 3] = 'F';
+
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            framed, range_constant<sizeof(framed)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "rut and rut-compile build mismatch"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+
+    // 3. StreamHeader-framed payload with mismatched artifact_size framing fails closed.
+    {
+        constexpr i64 kPayloadLen = 16;
+        u8 framed[sizeof(native::StreamHeader) + kPayloadLen]{};
+        native::StreamHeader hdr{};
+        hdr.magic = native::kMagic;
+        hdr.version = native::kVersion;
+        memcpy(hdr.build_id, native::kBuildId, sizeof(hdr.build_id));
+        hdr.artifact_size = kPayloadLen + 4;
+        memcpy(framed, &hdr, sizeof(hdr));
+        framed[sizeof(hdr) + 0] = 0x7fu;
+        framed[sizeof(hdr) + 1] = 'E';
+        framed[sizeof(hdr) + 2] = 'L';
+        framed[sizeof(hdr) + 3] = 'F';
+
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            framed, range_constant<sizeof(framed)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "invalid compiler artifact framing"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+}
