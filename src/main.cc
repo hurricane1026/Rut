@@ -891,7 +891,7 @@ struct HotloadStartupOptions {
     DnsServerIpv4 upstream_dns_server = 0;
     u16 upstream_dns_port = 53;
 #ifdef RUT_ENABLE_JIT
-    const NativeProgram* startup_program = nullptr;
+    NativeProgram* startup_program = nullptr;
 #endif
 };
 
@@ -914,6 +914,7 @@ struct LiveProgramHotload {
     LiveProgramSlot slots[kMaxProgramSlots]{};
     HotloadCoordinator<EventLoopType, N> coordinator;
     const NativeProgram* startup_program = nullptr;
+    const EndpointTableStore* endpoint_table_store = nullptr;
     DnsServerIpv4 upstream_dns_server = 0;
     u16 upstream_dns_port = 53;
     range_int<-1, kMaxProgramSlots> active_slot = range_constant<-1>();
@@ -928,6 +929,7 @@ struct LiveProgramHotload {
                        i64 shard_count_in,
                        const RouteConfig* initial_cfg,
                        const NativeProgram* startup_program_in,
+                       const EndpointTableStore* endpoint_table_store_in,
                        DnsServerIpv4 dns_server_in,
                        u16 dns_port_in)
         : shards(shards_in),
@@ -939,6 +941,7 @@ struct LiveProgramHotload {
                       nullptr,
                       nullptr),
           startup_program(startup_program_in),
+          endpoint_table_store(endpoint_table_store_in),
           upstream_dns_server(dns_server_in),
           upstream_dns_port(dns_port_in) {}
 
@@ -1050,6 +1053,7 @@ struct LiveProgramHotload {
         }
         LiveProgramSlot& dst = slots[slot_idx.index()];
         dst.program = loaded.take();
+        dst.program->config.endpoint_table_store = endpoint_table_store;
 
         const HotloadStatus kStatus =
             coordinator.prepare(generation, &dst.program->config, &dst.tag, &retire_slot);
@@ -1292,6 +1296,32 @@ template <typename EventLoopType>
             return {RunShardsOutcomeKind::Failure};
         }
     }
+    // Control-plane dynamic endpoint table store for live ApplyEndpointSnapshot
+    // (RUTE v1) updates over --hotload-uds. Declared before shards[] so it
+    // outlives all shard threads; retired snapshots are reclaimed only after
+    // every shard acknowledges the shared RCU barrier.
+    EndpointTableStore endpoint_table_store{};
+    EndpointTableStore* const kEndpointStorePtr =
+        hotload_uds.is_open() ? &endpoint_table_store : nullptr;
+#ifdef RUT_ENABLE_JIT
+    struct StartupEndpointStoreBinding {
+        NativeProgram* program = nullptr;
+        StartupEndpointStoreBinding(NativeProgram* prog, const EndpointTableStore* store) noexcept
+            : program(prog) {
+            if (program != nullptr && store != nullptr) {
+                program->config.endpoint_table_store = store;
+            }
+        }
+        StartupEndpointStoreBinding(const StartupEndpointStoreBinding&) = delete;
+        [[nodiscard]] StartupEndpointStoreBinding& operator=(const StartupEndpointStoreBinding&) =
+            delete;
+        ~StartupEndpointStoreBinding() {
+            if (program != nullptr) {
+                program->config.endpoint_table_store = nullptr;
+            }
+        }
+    } startup_endpoint_store_binding{hotload_opts.startup_program, kEndpointStorePtr};
+#endif
     const bool kLiveProgramHotloadEnabled =
         hotload_uds.is_open() && alternate_config == nullptr && live_dns_config == nullptr;
     Shard<EventLoopType> shards[kMaxShards];
@@ -1424,6 +1454,7 @@ template <typename EventLoopType>
         // from this pointer. A null config keeps the legacy route-less
         // behavior (every request falls through to the default action).
         shard.route_config = PinnedConfigSlot::borrowed(route_config);
+        shard.endpoint_table_store = kEndpointStorePtr;
         shard.loop->live_dns_dispatch = live_dns_config ? &live_dns_dispatch_storage : nullptr;
         shard.loop->live_dns_config = PinnedConfigSlot::borrowed(live_dns_config);
         for (const auto upstream : live_upstreams) {
@@ -1827,6 +1858,7 @@ template <typename EventLoopType>
     bool tls_requested = false;
     bool tls_adopting = false;
     bool sni_adopting = false;
+    bool endpoint_adopting = false;
     if (adopting) publish_consumers();
 
     // The gate holds spawned threads until every key context is ready.
@@ -1896,6 +1928,7 @@ template <typename EventLoopType>
         range_int{shard_count}.value(),
         route_config,
         hotload_opts.startup_program,
+        kEndpointStorePtr,
         hotload_opts.upstream_dns_server,
         hotload_opts.upstream_dns_port);
     const HotloadProgramHandler kProgramHandler = live_program_hotload.make_handler();
@@ -1941,6 +1974,7 @@ template <typename EventLoopType>
 #ifdef RUT_ENABLE_JIT
         live_program_hotload.shutdown();
 #endif
+        endpoint_table_store.reclaim_retired();
         const bool batch_ok = finish_config_batch();
         return finish_access_logs_and_shutdown() && batch_ok;
     };
@@ -2076,7 +2110,11 @@ template <typename EventLoopType>
                 write_str("TLS identity reload: complete\n");
             }
         }
-        if (tls_requested && !tls_adopting) {
+        if (tls_requested && !tls_adopting && !sni_adopting && !endpoint_adopting
+#ifdef RUT_ENABLE_JIT
+            && !live_program_hotload.reclaim_barrier_pending
+#endif
+        ) {
             tls_requested = false;
             auto candidate = prepare_tls_identity_context(*tls_server, tls_identity_path);
             if (!candidate ||
@@ -2124,21 +2162,33 @@ template <typename EventLoopType>
                 sni_adopting = false;
             }
         }
+        if (endpoint_adopting) {
+            bool pending_endpoint = false;
+            for (const auto i : shard_slots) {
+                if (i.at(shards).control.tls_barrier_pending.load(std::memory_order_acquire))
+                    pending_endpoint = true;
+            }
+            if (!pending_endpoint) {
+                endpoint_table_store.reclaim_retired();
+                endpoint_adopting = false;
+            }
+        }
         if (hotload_uds.is_open()) {
 #ifdef RUT_ENABLE_JIT
             [[maybe_unused]] const i64 kHotloadServed =
-                hotload_uds.poll_and_serve(nullptr, tls_server, kProgramHandlerPtr, 0);
+                hotload_uds.poll_and_serve(kEndpointStorePtr, tls_server, kProgramHandlerPtr, 0);
 #else
             [[maybe_unused]] const i64 kHotloadServed =
-                hotload_uds.poll_and_serve(nullptr, tls_server, 0);
+                hotload_uds.poll_and_serve(kEndpointStorePtr, tls_server, 0);
 #endif
         }
 #ifdef RUT_ENABLE_JIT
         if (kProgramHandlerPtr != nullptr) {
-            live_program_hotload.tick(tls_adopting || sni_adopting);
+            live_program_hotload.tick(tls_adopting || sni_adopting || endpoint_adopting);
         }
 #endif
-        if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting && !sni_adopting
+        if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting &&
+            !sni_adopting && !endpoint_adopting
 #ifdef RUT_ENABLE_JIT
             && !live_program_hotload.reclaim_barrier_pending
 #endif
@@ -2146,6 +2196,17 @@ template <typename EventLoopType>
             for (const auto i : shard_slots)
                 i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
             sni_adopting = true;
+        }
+        if (endpoint_table_store.has_retired() && !tls_adopting && !sni_adopting &&
+            !endpoint_adopting
+#ifdef RUT_ENABLE_JIT
+            && !live_program_hotload.reclaim_barrier_pending
+#endif
+        ) {
+            for (const auto i : shard_slots) {
+                i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
+            }
+            endpoint_adopting = true;
         }
         live_dns_tick();
     }
@@ -2177,6 +2238,7 @@ template <typename EventLoopType>
 #ifdef RUT_ENABLE_JIT
     live_program_hotload.shutdown();
 #endif
+    endpoint_table_store.reclaim_retired();
     const bool source_live_failed_during_drain = observe_source_live_failure();
     const bool backend_failed_during_drain = observe_backend_failure();
 
