@@ -253,64 +253,6 @@ void cluster_endpoints(const Cluster& cluster, const Endpoint** out_ptr, i64* ou
     }
 }
 
-const char* redirect_reason_phrase(u16 status) {
-    switch (status) {
-        case 301u:
-            return "Moved Permanently";
-        case 302u:
-            return "Found";
-        case 303u:
-            return "See Other";
-        case 307u:
-            return "Temporary Redirect";
-        case 308u:
-            return "Permanent Redirect";
-        default:
-            return "Moved Permanently";
-    }
-}
-
-bool is_redirect_target_path_safe(Str path) {
-    if (path.len == 0u || path.ptr == nullptr || path.ptr[0] != '/' || path.len > 256u)
-        return false;
-    for (const char *p = path.ptr, *end = p + path.len.value(); p != end; ++p) {
-        const auto c = byte_value(*p);
-        if (c < 0x21u || c == 0x7fu || *p == '?' || *p == '#' || *p == '"' || *p == '\\')
-            return false;
-    }
-    return true;
-}
-
-bool is_safe_static_dns_authority(Str host) {
-    if (host.ptr == nullptr || host.len == 0u || host.len > kMaxEnvoyHostLen) return false;
-    i64 label_len = 0;
-    bool prev_hyphen = false;
-    for (const char *p = host.ptr, *end = p + host.len.value(); p != end; ++p) {
-        const char c = *p;
-        if (c == '.') {
-            if (label_len == 0 || prev_hyphen) return false;
-            label_len = 0;
-            prev_hyphen = false;
-        } else {
-            const bool alnum =
-                (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-            if ((!alnum && c != '-') || (label_len == 0 && !alnum) || label_len == 63) return false;
-            if (!try_add_to(&label_len, 1)) return false;
-            prev_hyphen = (c == '-');
-        }
-    }
-    return label_len != 0 && !prev_hyphen;
-}
-
-bool is_concrete_domain(Str domain) {
-    if (domain.len == 0u || domain.ptr == nullptr) return false;
-    if (domain.eq(lit_str("*"))) return false;
-    for (const char *p = domain.ptr, *end = p + domain.len.value(); p != end; ++p) {
-        if (*p == '*') return false;
-    }
-    return true;
-}
-
 // The Envoy "no route" 404 (docs/envoy-converter.md, "Routing"): empty body,
 // lowercase header names, the date/server/length-only layout. Fixed shape;
 // nothing from the model is emitted here beyond what the grammar requires.
@@ -465,57 +407,18 @@ bool put_direct_response_call(Writer& w, const DirectResponse& dr) {
     return w.put_cstr("\")\n");
 }
 
-bool put_redirect_call(Writer& w, const Redirect& redir, Str vhost_domain) {
+bool put_redirect_call(Writer& w, const Redirect& redir, Str /*vhost_domain*/) {
     const u16 code = redir.response_code == 0u ? 301u : redir.response_code;
-    const Str target_path = redir.path_redirect;
-    const char* reason = redirect_reason_phrase(code);
-
-    // Profile 1: RequestHost preserving HTTP redirect (300..399), preserves raw query.
-    if (!redir.https_redirect && redir.host_redirect.len == 0u && !redir.strip_query &&
-        is_redirect_target_path_safe(target_path)) {
-        return w.put_cstr(
-                   "    return redirect({\n"
-                   "        scheme: .http, authority: .requestHost, port: .actualListener,\n"
-                   "        path: .static, query: .preserveRaw, date: .current, "
-                   "connection: .close,\n"
-                   "        status: ") &&
-               w.put_u16(code) && w.put_cstr(", reason: \"") && w.put_cstr(reason) &&
-               w.put_cstr(
-                   "\", server: \"envoy\",\n"
-                   "        content_type: \"text/plain\", target_path: \"") &&
-               w.put_escaped(target_path) && w.put_cstr("\", body: b\"\"\n    })\n");
-    }
-
-    // Profile 2: Static DNS authority HTTP 301/302 redirect (strip_query == true required).
-    if (!redir.https_redirect && redir.host_redirect.len > 0u && redir.strip_query &&
-        (code == 301u || code == 302u) && is_safe_static_dns_authority(redir.host_redirect) &&
-        is_redirect_target_path_safe(target_path)) {
-        return w.put_cstr(
-                   "    return redirect({\n"
-                   "        scheme: .http, authority: .static, port: .omit,\n"
-                   "        path: .static, query: .discard, date: .current, "
-                   "connection: .close,\n"
-                   "        header_order: .connectionThenLocation, static_authority: \"") &&
-               w.put_escaped(redir.host_redirect) && w.put_cstr("\",\n        status: ") &&
-               w.put_u16(code) && w.put_cstr(", reason: \"") && w.put_cstr(reason) &&
-               w.put_cstr(
-                   "\", server: \"envoy\",\n"
-                   "        content_type: \"text/plain\", target_path: \"") &&
-               w.put_escaped(target_path) && w.put_cstr("\", body: b\"\"\n    })\n");
-    }
-
-    // Profile 3: Explicit Location header response (strip_query == true validated
-    // upstream for host_redirect / https_redirect).
-    const Str host = redir.host_redirect.len > 0u ? redir.host_redirect : vhost_domain;
-    if (!w.put_cstr("    return response(") || !w.put_u16(code) ||
-        !w.put_cstr(", headers: { \"Location\": \""))
-        return false;
-    if (redir.https_redirect) {
-        if (!w.put_cstr("https://") || !w.put_escaped(host)) return false;
-    } else if (redir.host_redirect.len > 0u) {
-        if (!w.put_cstr("http://") || !w.put_escaped(redir.host_redirect)) return false;
-    }
-    return w.put_escaped(target_path) && w.put_cstr("\" })\n");
+    // Lower static absolute redirects (host_redirect + path_redirect +
+    // strip_query: true, validated in validate_vhost_routes) via explicit
+    // response(code, headers: { "Location": "..." }, body: ""). Rut's
+    // redirect({...}) builtin requires GET + Connection: close and appends the
+    // listener port, so it is never emitted here.
+    return w.put_cstr("    return response(") && w.put_u16(code) &&
+           w.put_cstr(", headers: { \"Location\": \"") &&
+           w.put_cstr(redir.https_redirect ? "https://" : "http://") &&
+           w.put_escaped(redir.host_redirect) && w.put_escaped(redir.path_redirect) &&
+           w.put_cstr("\" }, body: \"\")\n");
 }
 
 bool put_route_action(Writer& w,
@@ -1744,39 +1647,18 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                         lit_str("BLOCKED_BY_RUT: redirect without path_redirect must preserve the "
                                 "original request path, which static Rut redirects cannot "
                                 "express"));
-                if (redir.host_redirect.len == 0u && !redir.https_redirect &&
-                    redir.path_redirect.len >= 2u && redir.path_redirect.ptr[0] == '/' &&
-                    redir.path_redirect.ptr[1] == '/')
+                if (redir.host_redirect.len == 0u)
                     return unsupported(
                         redir.span,
-                        lit_str("BLOCKED_BY_RUT: scheme-relative path_redirect starting with "
-                                "\"//\" would alter the Location authority on path-only "
-                                "redirects"));
-                if (redir.host_redirect.len > 0u && !redir.strip_query)
+                        lit_str("BLOCKED_BY_RUT: redirect without host_redirect requires "
+                                "preserving the request Host authority, which static Rut "
+                                "responses cannot express without Connection: close"));
+                if (!redir.strip_query)
                     return unsupported(
                         redir.span,
-                        lit_str("BLOCKED_BY_RUT: host_redirect without strip_query: true must "
-                                "preserve the request query string, which static Rut host "
-                                "redirects cannot express"));
-                if (redir.https_redirect && !redir.strip_query)
-                    return unsupported(
-                        redir.span,
-                        lit_str("BLOCKED_BY_RUT: https_redirect without strip_query: true must "
-                                "preserve the request query string, which static Rut redirects "
-                                "cannot express"));
-                if (redir.https_redirect && redir.host_redirect.len == 0u) {
-                    const Str* doms = nullptr;
-                    i64 dlen = 0;
-                    vhost_domains(vh, &doms, &dlen);
-                    for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen;
-                         ++di) {
-                        if (!is_concrete_domain(doms[di.index()]))
-                            return unsupported(
-                                redir.span,
-                                lit_str("https_redirect without host_redirect on a wildcard "
-                                        "virtual host has no static Location target"));
-                    }
-                }
+                        lit_str("BLOCKED_BY_RUT: redirect without strip_query: true must preserve "
+                                "the request query string, which static Rut responses cannot "
+                                "express"));
                 continue;
             }
             if (action.kind != RouteActionKind::Forward)
@@ -2358,6 +2240,16 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
         }
     }
 
+    constexpr i64 kMaxRutRoutes = 128;  // HirModule::kMaxRoutes
+    i64 emitted_route_count = 0;
+    auto count_emitted_route = [&](Span span) -> FrontendResult<bool> {
+        if (!try_add_to(&emitted_route_count, 1) || emitted_route_count > kMaxRutRoutes)
+            return unsupported(span,
+                               lit_str("BLOCKED_BY_RUT: total emitted HTTP routes exceed Rut's "
+                                       "HirModule::kMaxRoutes limit (128)"));
+        return true;
+    };
+
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
         const VhostView& vh = vhosts[vi.index()];
         auto nodes_res = collect_vhost_nodes(vh, model.span);
@@ -2380,18 +2272,27 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                 if (planned.value().omit) continue;
                 if (is_root) emitted_root = true;
                 const RouteArms& arms = planned.value().arms;
-                if (planned.value().needs_exact_fallback && !put_route_exact_404(writer, node_text))
-                    return fail_overflow();
+                if (planned.value().needs_exact_fallback) {
+                    if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
+                        return core::make_unexpected(rc_ok.error());
+                    if (!put_route_exact_404(writer, node_text)) return fail_overflow();
+                }
                 if (node_needs_head_variant(arms, model)) {
+                    if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
+                        return core::make_unexpected(rc_ok.error());
                     if (!put_route_node(writer, node_text, arms, model, domain, "HEAD", 4u))
                         return fail_overflow();
                 }
+                if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
+                    return core::make_unexpected(rc_ok.error());
                 if (!put_route_node(writer, node_text, arms, model, domain, "", 0u))
                     return fail_overflow();
             }
             // Prevent path misses on a non-wildcard virtual host from falling
             // through to a wildcard "*" virtual host in RouteConfig::match_canonical.
             if (!is_wildcard && has_wildcard_vhost && !emitted_root) {
+                if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
+                    return core::make_unexpected(rc_ok.error());
                 if (!writer.put_cstr("@host(\"") || !writer.put_escaped(domain) ||
                     !writer.put_cstr(
                         "\")\nroute \"/\" {\n    return response(404, body: \"\")\n}\n"))

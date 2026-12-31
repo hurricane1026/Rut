@@ -2572,11 +2572,8 @@ TEST(envoy_convert, blocked_on_redirect) {
 
     const envoy::RutCapabilities all_true{true, true, true};
     auto lowered = lower_heap(parsed.value(), all_true);
-    REQUIRE(*lowered);
-    const std::string emitted = to_string(lowered->value().view());
-    CHECK(emitted.find("return redirect({") != std::string::npos);
-    CHECK(emitted.find("target_path: \"/new\"") != std::string::npos);
-    CHECK(emitted.find("status: 302") != std::string::npos);
+    REQUIRE_FALSE(*lowered);
+    CHECK(to_string(lowered->error().detail).find("without host_redirect") != std::string::npos);
 }
 
 // ── PR 8: ordered route-list lowering ──────────────────────────────────
@@ -3436,7 +3433,6 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
         "[" + cluster_json("v1", 9201) + ", " + cluster_json("v2", 9202) + "]";
     const std::string routes = R"([
 {"match": {"path": "/health"}, "direct_response": {"status": 200, "body": {"inline_string": "healthy"}}},
-{"match": {"path": "/old"}, "redirect": {"path_redirect": "/new", "response_code": "MOVED_PERMANENTLY"}},
 {"match": {"path": "/ext"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "/guide", "strip_query": true, "response_code": "FOUND"}},
 {"match": {"path": "/tls"}, "redirect": {"host_redirect": "secure.example.com", "path_redirect": "/login", "https_redirect": true, "strip_query": true, "response_code": "TEMPORARY_REDIRECT"}},
 {"match": {"prefix": "/"}, "route": {"weighted_clusters": {"clusters": [{"name": "v1", "weight": 80}, {"name": "v2", "weight": 20}]}, "timeout": "0s"}}
@@ -3452,9 +3448,11 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     CHECK(emitted.find("backends: [\"127.0.0.1:9201\": 4, \"127.0.0.1:9202\": 1]") !=
           std::string::npos);
     CHECK(emitted.find("return response(200, body: \"healthy\")") != std::string::npos);
-    CHECK(emitted.find("target_path: \"/new\"") != std::string::npos);
-    CHECK(emitted.find("static_authority: \"docs.example.com\"") != std::string::npos);
-    CHECK(emitted.find("\"Location\": \"https://secure.example.com/login\"") != std::string::npos);
+    CHECK(emitted.find("return redirect({") == std::string::npos);
+    CHECK(emitted.find("return response(302, headers: { \"Location\": "
+                       "\"http://docs.example.com/guide\" }, body: \"\")") != std::string::npos);
+    CHECK(emitted.find("return response(307, headers: { \"Location\": "
+                       "\"https://secure.example.com/login\" }, body: \"\")") != std::string::npos);
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
@@ -3577,7 +3575,7 @@ TEST(envoy_convert, e2_invalid_combinations_fail_closed) {
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
-        CHECK(to_string(lowered->error().detail).find("https_redirect without host_redirect") !=
+        CHECK(to_string(lowered->error().detail).find("without host_redirect") !=
               std::string::npos);
     }
 }
@@ -3787,8 +3785,7 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
-        CHECK(to_string(lowered->error().detail).find("host_redirect without strip_query") !=
-              std::string::npos);
+        CHECK(to_string(lowered->error().detail).find("without strip_query") != std::string::npos);
     }
     // Exact header matchers fail closed (Rut req.header() returns the first
     // physical occurrence instead of Envoy's comma-joined duplicate headers),
@@ -3989,7 +3986,8 @@ TEST(envoy_convert, e2_codex_round3_forged_metadata_and_host_validation) {
 }
 
 TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
-    // Path-only redirect with scheme-relative path_redirect ("//...") fails closed.
+    // Path-only redirect without host_redirect fails closed (Rut redirect({...})
+    // requires GET + Connection: close and appends the listener port).
     {
         const std::string routes =
             R"([{"match": {"prefix": "/"}, "redirect": {"path_redirect": "//other.example/landing"}}])";
@@ -3999,7 +3997,7 @@ TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
-        CHECK(to_string(lowered->error().detail).find("scheme-relative path_redirect") !=
+        CHECK(to_string(lowered->error().detail).find("without host_redirect") !=
               std::string::npos);
     }
     // 8 exact-path direct_response routes + "/" fallback = 8 guards (at HirRoute::kMaxGuards)
@@ -4037,6 +4035,38 @@ TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
         CHECK(to_string(lowered->error().detail).find("kMaxGuards") != std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+    }
+    // 8 domains x (16 sibling prefix routes + root "/") = 136 emitted HTTP
+    // routes > HirModule::kMaxRoutes (128) fails closed with BLOCKED_BY_RUT.
+    {
+        std::vector<std::string> routes;
+        for (int i = 0; i < 16; ++i) {
+            routes.push_back("{\"match\": {\"prefix\": \"/r" + std::to_string(i) +
+                             "/\"}, \"direct_response\": {\"status\": 200}}");
+        }
+        routes.push_back(
+            "{\"match\": {\"prefix\": \"/\"}, \"direct_response\": {\"status\": 404}}");
+        const std::string text =
+            R"({"static_resources":{"listeners":[{"name":"ingress",)"
+            R"("address":{"socket_address":{"address":"0.0.0.0","port_value":8080}},)"
+            R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
+            R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
+            R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("route_config":{"name":"m","ignore_port_in_host_matching":true,"virtual_hosts":[)"
+            R"({"name":"v0","domains":["d0.example.com","d1.example.com","d2.example.com","d3.example.com","d4.example.com","d5.example.com","d6.example.com","d7.example.com"],"routes":)" +
+            json_array(routes) +
+            R"(}]},"http_filters":[{"name":"envoy.filters.http.router","typed_config":{)"
+            R"("@type":"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",)"
+            R"("suppress_envoy_headers":true}}]}}]}]}]}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("kMaxRoutes") != std::string::npos);
         auto report = envoy::analyze_compatibility_report(str(text), doc);
         REQUIRE(report);
         CHECK_FALSE(report.value().convertible);
