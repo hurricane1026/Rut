@@ -216,6 +216,11 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					"consistent-hashing with hash_on=header requires hash_on_header")
 				continue
 			}
+			if u.HashFallback != "" && u.HashFallback != "none" {
+				addDiag(loc+".hash_fallback", "UNSUPPORTED_HASH_FALLBACK",
+					fmt.Sprintf("unsupported hash_fallback %q for upstream %q (only none or omitted supported)", u.HashFallback, u.Name))
+				continue
+			}
 		} else if hashOn != "" && hashOn != "none" {
 			addDiag(loc+".hash_on", "UNSUPPORTED_HASH_ON",
 				fmt.Sprintf("hash_on=%q is only supported with algorithm=consistent-hashing", hashOn))
@@ -491,6 +496,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 		return out
 	}
+	for _, rs := range routeSpecs {
+		if rs.plugins.rateLimiting != nil {
+			expandedCount := len(expandRouteHosts(rs.route)) * len(expandRouteMethods(rs)) * len(expandRoutePaths(rs.route))
+			if expandedCount > 1 {
+				addDiag(rs.routeLoc+".plugins.rate-limiting", "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+					fmt.Sprintf("route %q with rate-limiting expands to %d Rut routes; shared rate-limit budgets across multiple hosts, methods, or paths are unsupported", rs.route.Name, expandedCount))
+			}
+		}
+	}
 	for i, rs := range routeSpecs {
 		if !hasHeaderPredicate(rs.route.Headers) {
 			continue
@@ -711,6 +725,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		// If CORS is enabled, also emit an explicit OPTIONS preflight route per (host, path)
 		// if not already covered, and avoid colliding with an explicit OPTIONS entry on the
 		// same route.
+		protocolGuard := routeProtocolGuard(rs.route.Protocols)
 		selfPreflight := make(map[routeKey]bool)
 		if rs.plugins.cors != nil {
 			for _, h := range hosts {
@@ -723,6 +738,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
 						}
 						b.WriteString(fmt.Sprintf("route OPTIONS %q use chain %s {\n", p, routeChains[idx].chainName))
+						if protocolGuard != "" {
+							b.WriteString("    " + protocolGuard + "\n")
+						}
 						b.WriteString("    return 204\n}\n\n")
 						routesEmitted++
 					}
@@ -823,7 +841,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						}
 					}
 
-					// 3. Header match conditions (route.headers).
+					// 3. Transport protocol restriction (route.protocols).
+					if protocolGuard != "" {
+						b.WriteString("    " + protocolGuard + "\n")
+					}
+
+					// 4. Header match conditions (route.headers).
 					if len(rs.route.Headers) > 0 {
 						hdrNames := make([]string, 0, len(rs.route.Headers))
 						for hn := range rs.route.Headers {
@@ -967,6 +990,9 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
 				continue
 			}
+			if !validateUnconditionalTransformer(parsed, ploc, addDiag) {
+				continue
+			}
 			eff.requestTransformer = parsed
 
 		case "response-transformer":
@@ -978,6 +1004,9 @@ func parseEffectivePlugins(
 			parsed, err := parseTransformerHeaders(cfg.Remove, cfg.Replace, cfg.Add, cfg.Append)
 			if err != nil {
 				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
+				continue
+			}
+			if !validateUnconditionalTransformer(parsed, ploc, addDiag) {
 				continue
 			}
 			eff.responseTransformer = &parsedResponseTransformer{
@@ -1121,6 +1150,11 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
 				continue
 			}
+			if len(cfg.Origins) > 1 {
+				addDiag(ploc+".origins", "UNSUPPORTED_MULTI_ORIGIN_CORS",
+					"cors supports at most one origin in the standalone translator (multi-origin requires custom request-Origin matching)")
+				continue
+			}
 			eff.cors = &cfg
 
 		case "proxy-cache":
@@ -1137,6 +1171,11 @@ func parseEffectivePlugins(
 			if cfg.CacheTTL < 0 || cfg.CacheTTL > 86400 {
 				addDiag(ploc+".cache_ttl", "INVALID_CACHE_TTL",
 					fmt.Sprintf("proxy-cache cache_ttl %d out of range [1, 86400]", cfg.CacheTTL))
+				continue
+			}
+			if len(cfg.RequestMethod) > 0 || len(cfg.ResponseCode) > 0 || len(cfg.ContentType) > 0 {
+				addDiag(ploc, "UNSUPPORTED_CACHE_FILTER",
+					"proxy-cache request_method, response_code, and content_type filters are unsupported by Rut @cache")
 				continue
 			}
 			eff.proxyCache = &cfg
@@ -1222,9 +1261,39 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	}
 }
 
+func validateUnconditionalTransformer(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
+	removed := make(map[string]bool, len(parsed.remove))
+	for _, h := range parsed.remove {
+		removed[strings.ToLower(h)] = true
+	}
+	ok := true
+	for _, kv := range parsed.replace {
+		addDiag(ploc+".replace", "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+			fmt.Sprintf("replace.headers entry %q is conditional in Kong (only replaces when present); list %q in remove.headers and add.headers for unconditional overwrite", kv.name, kv.name))
+		ok = false
+	}
+	for _, kv := range parsed.add {
+		if !removed[strings.ToLower(kv.name)] {
+			addDiag(ploc+".add", "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+				fmt.Sprintf("add.headers entry %q is conditional in Kong (only adds when absent); list %q in remove.headers and add.headers for unconditional overwrite, or use append.headers", kv.name, kv.name))
+			ok = false
+		}
+	}
+	return ok
+}
+
 func emitResponseTransformerBody(b *strings.Builder, rt *parsedResponseTransformer) {
+	overwritten := make(map[string]bool, len(rt.replace)+len(rt.add))
+	for _, kv := range rt.replace {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
+	for _, kv := range rt.add {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
 	for _, h := range rt.remove {
-		b.WriteString(fmt.Sprintf("    resp.remove(%q)\n", h))
+		if !overwritten[strings.ToLower(h)] {
+			b.WriteString(fmt.Sprintf("    resp.remove(%q)\n", h))
+		}
 	}
 	for _, kv := range rt.replace {
 		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
@@ -1474,10 +1543,14 @@ func emitForwardIndented(
 		args = append(args, fmt.Sprintf(
 			"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
 			routePath, replaceDesc))
-	} else if !stripPath && servicePath != "" && servicePath != "/" {
+	} else if servicePath != "" && servicePath != "/" {
+		sp := servicePath
+		if !strings.HasPrefix(sp, "/") {
+			sp = "/" + sp
+		}
 		args = append(args, fmt.Sprintf(
 			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
-			strings.TrimRight(servicePath, "/")+"/"))
+			strings.TrimRight(sp, "/")+"/"))
 	}
 
 	b.WriteString(fmt.Sprintf("%sreturn forward(%s)\n", indent, strings.Join(args, ", ")))
@@ -1613,6 +1686,28 @@ func hasHeaderPredicate(headers map[string][]string) bool {
 		}
 	}
 	return false
+}
+
+func routeProtocolGuard(protocols []string) string {
+	if len(protocols) == 0 {
+		return ""
+	}
+	hasHTTP := false
+	hasHTTPS := false
+	for _, p := range protocols {
+		if p == "http" {
+			hasHTTP = true
+		} else if p == "https" {
+			hasHTTPS = true
+		}
+	}
+	if hasHTTPS && !hasHTTP {
+		return "guard req.isTls else { return 426 }"
+	}
+	if hasHTTP && !hasHTTPS {
+		return "guard !req.isTls else { return 404 }"
+	}
+	return ""
 }
 
 func canonicalRoutePath(path string) string {

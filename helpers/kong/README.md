@@ -16,17 +16,17 @@ idiomatic `.rut` source code.
 | Kong Entity / Plugin | Generated Rut Construct |
 |---|---|
 | `services` (single host / Kong `upstreams`) | `upstream <name> { host: ..., port: ... }` / `backends: ["ip:port": weight, ...]` (explicit `connect_timeout`, `read_timeout`, `write_timeout`, `retries` fail closed) |
-| `upstreams` (`round-robin`, `consistent-hashing`) | `forward(up, load_balance: .roundRobin \| .consistentHash, hash_key: req.header(...) \| req.remoteAddr, hash_seed: ...)` |
-| `routes` (`paths`, `methods`, `hosts`, `headers`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.header(...)` (fails closed on overlapping broader fallback routes), `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path`), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
-| `request-transformer` | `req.remove(...)`, `req.set(...)`, `req.add(...)` (for `append.headers`) |
-| `response-transformer` | `chain ... { after ... }` with `resp.remove(...)`, `resp.set(...)`, `resp.add(...)` (for `append.headers`) |
+| `upstreams` (`round-robin`, `consistent-hashing`) | `forward(up, load_balance: .roundRobin \| .consistentHash, hash_key: req.header(...) \| req.remoteAddr, hash_seed: ...)` (`hash_fallback` fails closed) |
+| `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `guard req.isTls else { return 426 }` for `protocols: ["https"]`, `req.header(...)` (fails closed on overlapping broader fallback routes), `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
+| `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `req.add(...)` (for `append.headers`) |
+| `response-transformer` | `chain ... { after ... }` with `resp.remove(...)`, `resp.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `resp.add(...)` (for `append.headers`) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) |
 | `key-auth` + `consumers` | Lookup across every configured `key_names` entry (headers then queries if enabled), optional `hide_credentials` (requires `key_in_query: false`), `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` |
 | `acl` | Enforced after `key-auth` against consumer groups (`allow` / `deny`), `403` on mismatch |
 | `ip-restriction` | `ipInCidr(req.remoteAddr, "...")` allow/deny guards |
-| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (`limit_by: "consumer"` fails closed) |
-| `cors` | `OPTIONS` preflight `204` (deduplicated if `methods` includes `OPTIONS`) + `chain after` CORS headers |
-| `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted) |
+| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (`limit_by: "consumer"` and multi-route expansions fail closed) |
+| `cors` | `OPTIONS` preflight `204` (deduplicated if `methods` includes `OPTIONS`) + `chain after` CORS headers (multi-origin fails closed) |
+| `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted; `request_method`/`response_code`/`content_type` filters fail closed) |
 | `correlation-id` | `uuid()` generation when absent + optional `chain after` downstream echo |
 
 ## Usage

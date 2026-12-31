@@ -70,7 +70,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
         {
           "name": "response-transformer",
           "config": {
-            "remove": {"headers": ["X-Internal"]},
+            "remove": {"headers": ["X-Internal", "X-Powered-By"]},
             "add": {"headers": ["X-Powered-By:Rut-Kong"]}
           }
         }
@@ -176,7 +176,7 @@ func TestPluginScopeOverrideAndDisable(t *testing.T) {
 	raw := `{
   "_format_version": "3.0",
   "plugins": [
-    {"name": "request-transformer", "config": {"add": {"headers": ["X-Scope:global"]}}}
+    {"name": "request-transformer", "config": {"remove": {"headers": ["X-Scope"]}, "add": {"headers": ["X-Scope:global"]}}}
   ],
   "services": [
     {
@@ -458,6 +458,51 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
 	})
+
+	t.Run("service path applies to root routes with default strip_path", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000/base",
+				"routes": [{"name": "root", "paths": ["/"], "preserve_host": true}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `target_transform: { strip_prefix: "/", replace_prefix: "/base/", mode: .rawPrefix }`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("https-only route emits req.isTls guard", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{"name": "tls", "paths": ["/secure"], "protocols": ["https"], "preserve_host": true, "strip_path": false}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, "guard req.isTls else { return 426 }") {
+			t.Fatalf("missing req.isTls guard in:\n%s", res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -662,6 +707,95 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "retries": 0, "routes": [{"paths": ["/"]}]}]
 			}`,
 			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+		},
+		{
+			name: "proxy-cache request_method filter rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 10, "request_method": ["POST"]}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CACHE_FILTER",
+		},
+		{
+			name: "proxy-cache response_code filter rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 10, "response_code": [201]}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CACHE_FILTER",
+		},
+		{
+			name: "proxy-cache content_type filter rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 10, "content_type": ["application/json"]}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CACHE_FILTER",
+		},
+		{
+			name: "cors multi-origin rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["https://a.test", "https://b.test"]}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_MULTI_ORIGIN_CORS",
+		},
+		{
+			name: "request-transformer standalone add rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-transformer", "config": {"add": {"headers": ["X-New:1"]}}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+		},
+		{
+			name: "request-transformer replace rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-transformer", "config": {"replace": {"headers": ["X-Old:2"]}}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+		},
+		{
+			name: "response-transformer standalone add rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "response-transformer", "config": {"add": {"headers": ["X-New:1"]}}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+		},
+		{
+			name: "response-transformer replace rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "response-transformer", "config": {"replace": {"headers": ["X-Old:2"]}}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_CONDITIONAL_TRANSFORMER",
+		},
+		{
+			name: "rate-limiting multi-path route rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a", "/b"], "methods": ["GET"], "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+		},
+		{
+			name: "rate-limiting with proxy-cache omitted methods rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a"], "preserve_host": true, "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}, {"name": "proxy-cache", "config": {"cache_ttl": 10}}]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+		},
+		{
+			name: "consistent-hashing hash_fallback rejected",
+			json: `{
+				"_format_version": "3.0",
+				"upstreams": [{"name": "u", "algorithm": "consistent-hashing", "hash_on": "header", "hash_on_header": "X-Tenant", "hash_fallback": "ip", "targets": [{"target": "127.0.0.1:9001"}]}],
+				"services": [{"name": "s", "host": "u", "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_HASH_FALLBACK",
 		},
 	}
 

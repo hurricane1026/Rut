@@ -60,7 +60,7 @@
         {
           "name": "response-transformer",
           "config": {
-            "remove": { "headers": ["X-Internal"] },
+            "remove": { "headers": ["X-Internal", "X-Powered-By"] },
             "add": { "headers": ["X-Powered-By:Rut-Kong"] }
           }
         }

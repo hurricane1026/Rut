@@ -196,7 +196,15 @@ def build_classic_kong_config(ports):
                     {
                         "name": "response-transformer",
                         "config": {
-                            "remove": {"headers": ["X-Internal"]},
+                            "remove": {
+                                "headers": [
+                                    "X-Internal",
+                                    "X-Powered-By",
+                                    "X-Frame-Options",
+                                    "X-Content-Type-Options",
+                                    "Referrer-Policy",
+                                ]
+                            },
                             "add": {
                                 "headers": [
                                     "X-Powered-By:Rut-Kong",
@@ -286,6 +294,14 @@ def build_classic_kong_config(ports):
                         "plugins": [
                             {"name": "rate-limiting", "config": {"minute": 3, "policy": "local"}}
                         ],
+                    },
+                    {
+                        "name": "orders-https-only",
+                        "hosts": ["shop.example.test"],
+                        "paths": ["/api/https-only"],
+                        "protocols": ["https"],
+                        "strip_path": False,
+                        "preserve_host": True,
                     },
                     {
                         "name": "orders-append",
@@ -514,6 +530,11 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             cookies = [v for k, v in hdr_list if k.lower() == "set-cookie"]
             assert cookies == ["a=1", "b=2"], f"response-transformer append failed: {cookies}"
             results.append("response-transformer append (Set-Cookie preserved): OK")
+
+            # 6c. HTTPS-only route rejects plaintext HTTP with 426
+            st, _, _ = http_req(listen_port, "GET", "/api/https-only")
+            assert st == 426, f"expected 426 for HTTPS-only route over plaintext HTTP, got {st}"
+            results.append("https-only route rejects plaintext HTTP (426): OK")
 
             # 7. ip-restriction deny
             st, _, body = http_req(listen_port, "GET", "/api/denied-ip")
