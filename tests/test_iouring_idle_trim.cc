@@ -1361,8 +1361,11 @@ TEST(iouring_idle_trim, every_arm_clears_the_examined_mark_and_connection_stays_
     // The two bounded chunked i64 metadata fields account for 16 bytes; the
     // receive-loss bool marker fits existing padding.
     // SlicePoolBackend adds a sensitive bool (8 bytes with alignment padding).
+    // Pinned dynamic endpoint storage (sockaddr_storage + i64 len) adds 128 + 8
+    // bytes plus 8 bytes of alignment padding (4 before sockaddr_storage and 4
+    // between upstream_recv_pause_generation and upstream_start_us): +144 bytes.
     static_assert(sizeof(SliceSlot) == 16u);
-    CHECK_EQ(sizeof(Connection), 7200u + sizeof(SliceSlot) + 16u);
+    CHECK_EQ(sizeof(Connection), 7344u + sizeof(SliceSlot) + 16u);
 }
 
 TEST(iouring_idle_trim,
