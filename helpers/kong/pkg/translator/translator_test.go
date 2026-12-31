@@ -654,7 +654,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `return response(403, body: b"line1\n\"quoted\"")`
+		want := `return response(403, body: b"{\"message\":\"line1\\n\\\"quoted\\\"\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
@@ -1123,6 +1123,27 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if _, err := Translate(cfg, Options{}); err != nil {
 			t.Fatalf("expected read_timeout 30000 to succeed without opt-in, got: %v", err)
+		}
+	})
+
+	t.Run("deeper path with method alongside shallower all-method route allowed", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [
+					{"name": "r_specific", "methods": ["GET"], "paths": ["/api/orders"]},
+					{"name": "r_fallback", "paths": ["/"]}
+				]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true}); err != nil {
+			t.Fatalf("expected deeper method-constrained route + shallower all-method fallback to succeed, got: %v", err)
 		}
 	})
 }
@@ -2009,6 +2030,55 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			}`,
 			wantCode:           "UNSUPPORTED_FORMAT_VERSION",
 			allowSegmentPrefix: true,
+		},
+		{
+			name: "same-scope hostless GET root conflicts with all-method public path",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_auth", "methods": ["GET"], "paths": ["/"]},
+						{"name": "r_public", "paths": ["/public/"]}
+					]
+				}]
+			}`,
+			wantCode:           "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "same-host GET root conflicts with all-method public path",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_auth", "hosts": ["app.example.test"], "methods": ["GET"], "paths": ["/"]},
+						{"name": "r_public", "hosts": ["app.example.test"], "paths": ["/public/"]}
+					]
+				}]
+			}`,
+			wantCode:           "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "upstream IPv6 target rejected",
+			json: `{
+				"_format_version": "3.0",
+				"upstreams": [{"name": "u", "targets": [{"target": "[::1]:9000", "weight": 100}]}],
+				"services": [{"name": "s", "host": "u", "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_IPV6_ENDPOINT",
+		},
+		{
+			name: "direct service IPv6 URL rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://[::1]:9000", "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_IPV6_ENDPOINT",
 		},
 	}
 

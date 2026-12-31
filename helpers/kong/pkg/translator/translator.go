@@ -271,9 +271,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(tloc, "INVALID_TARGET", err.Error())
 				continue
 			}
-			if _, err := netip.ParseAddr(host); err != nil {
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
 				addDiag(tloc, "NON_LITERAL_IP_TARGET",
 					fmt.Sprintf("target %q must use a literal IPv4 address for static Rut upstream", t.Target))
+				continue
+			}
+			if !addr.Is4() {
+				addDiag(tloc, "UNSUPPORTED_IPV6_ENDPOINT",
+					fmt.Sprintf("target %q uses IPv6 address %q; static Rut upstreams support IPv4 only", t.Target, host))
 				continue
 			}
 			weight := 100
@@ -405,9 +411,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				emittedUpstreamSeen[up.ident] = true
 			}
 		} else {
-			if _, err := netip.ParseAddr(host); err != nil {
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
 				addDiag(sloc+".host", "UNRESOLVED_HOST",
 					fmt.Sprintf("service %q host %q is neither a declared Kong upstream nor a literal IP address", svc.Name, host))
+				continue
+			}
+			if !addr.Is4() {
+				addDiag(sloc+".host", "UNSUPPORTED_IPV6_ENDPOINT",
+					fmt.Sprintf("service %q uses IPv6 address %q; static Rut upstreams support IPv4 only", svc.Name, host))
 				continue
 			}
 			ident := allocateIdent("svc_"+svc.Name, usedIdents)
@@ -658,9 +670,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 		}
 	}
-	// Reject pairs where Rut's host-rank-first selection (exact > wildcard > none)
-	// would pick a route that Kong's traditional router ranks below an overlapping
-	// broader-host route (e.g. exact-host all-method "/" vs wildcard-host "GET /").
+	// Reject pairs where Rut's selection (host rank exact > wildcard > none, then
+	// deeper canonical path terminal) picks a route that Kong's traditional router
+	// ranks below an overlapping route (e.g. exact-host all-method "/" vs
+	// wildcard-host "GET /", or same-host all-method "/public/" vs "GET /").
 	for i, rs := range routeSpecs {
 		hasHdrA := hasHeaderPredicate(rs.route.Headers)
 		for j, other := range routeSpecs {
@@ -682,9 +695,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						if reported {
 							break
 						}
+						canonA := canonicalRoutePath(pA)
 						for _, hB := range expandRouteHosts(other.route) {
 							rankB := kongHostRank(hB)
-							if rankA <= rankB || !hostsOverlap(hA, hB) {
+							if rankA < rankB || !hostsOverlap(hA, hB) {
 								continue
 							}
 							for _, mB := range expandRouteMethods(other) {
@@ -695,13 +709,22 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 									if !pathsOverlap(pA, pB) {
 										continue
 									}
+									canonB := canonicalRoutePath(pB)
 									moreSpecificMethod := mB != "" && mA == ""
-									longerPath := len(canonicalRoutePath(pB)) > len(canonicalRoutePath(pA))
+									longerPath := len(canonB) > len(canonA)
 									moreCriteria := kongCriteriaCount(hB, mB, pB, hasHdrB) > kongCriteriaCount(hA, mA, pA, hasHdrA)
 									extraHeaders := hasHdrB && !hasHdrA
-									if moreSpecificMethod || longerPath || moreCriteria || extraHeaders {
-										addDiag(rs.routeLoc, "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
-											fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut host-scope selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
+									if rankA > rankB {
+										if moreSpecificMethod || longerPath || moreCriteria || extraHeaders {
+											addDiag(rs.routeLoc, "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+												fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut host-scope selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
+													rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
+											reported = true
+											break
+										}
+									} else if len(canonA) > len(canonB) && (moreSpecificMethod || moreCriteria) {
+										addDiag(rs.routeLoc, "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
+											fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut deeper-path selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
 												rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
 										reported = true
 										break
@@ -1800,30 +1823,29 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 	if status == 0 {
 		status = 403
 	}
+	msg := cfg.Message
+	if msg == "" {
+		msg = "Your IP address is not allowed"
+	}
+	bodyBytes, _ := json.Marshal(struct {
+		Message string `json:"message"`
+	}{Message: msg})
+	respExpr := fmt.Sprintf("response(%d, body: %s, headers: { \"Content-Type\": \"application/json; charset=utf-8\" })",
+		status, formatRutByteLiteral(string(bodyBytes)))
 	if len(cfg.Allow) > 0 {
 		var conds []string
 		for _, raw := range cfg.Allow {
 			cidr, _ := normalizeCIDR(raw)
 			conds = append(conds, fmt.Sprintf("ipInCidr(req.remoteAddr, %q)", cidr))
 		}
-		if cfg.Message != "" {
-			b.WriteString(fmt.Sprintf("    guard %s else { return response(%d, body: %s) }\n",
-				strings.Join(conds, " || "), status, formatRutByteLiteral(cfg.Message)))
-		} else {
-			b.WriteString(fmt.Sprintf("    guard %s else { return %d }\n",
-				strings.Join(conds, " || "), status))
-		}
+		b.WriteString(fmt.Sprintf("    guard %s else { return %s }\n",
+			strings.Join(conds, " || "), respExpr))
 	}
 	if len(cfg.Deny) > 0 {
 		for _, raw := range cfg.Deny {
 			cidr, _ := normalizeCIDR(raw)
-			if cfg.Message != "" {
-				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return response(%d, body: %s) }\n",
-					cidr, status, formatRutByteLiteral(cfg.Message)))
-			} else {
-				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return %d }\n",
-					cidr, status))
-			}
+			b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return %s }\n",
+				cidr, respExpr))
 		}
 	}
 }

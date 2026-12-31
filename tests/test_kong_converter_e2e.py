@@ -627,10 +627,12 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             assert st == 426, f"expected 426 for HTTPS-only route over plaintext HTTP, got {st}"
             results.append("https-only route rejects plaintext HTTP (426): OK")
 
-            # 7. ip-restriction deny
-            st, _, body = http_req(listen_port, "GET", "/api/denied-ip")
-            assert st == 403 and body == "ip blocked", f"ip-restriction deny failed: {st} {body}"
-            results.append("ip-restriction deny (403): OK")
+            # 7. ip-restriction deny returns JSON error response with application/json Content-Type
+            st, hdrs, body = http_req(listen_port, "GET", "/api/denied-ip", headers={"Accept": "application/json"})
+            lower_hdrs = {k.lower(): v for k, v in hdrs.items()}
+            assert st == 403 and json.loads(body) == {"message": "ip blocked"}, f"ip-restriction deny failed: {st} {body!r}"
+            assert "application/json" in lower_hdrs.get("content-type", ""), f"ip-restriction content-type failed: {lower_hdrs}"
+            results.append('ip-restriction deny (403 JSON {"message":"ip blocked"}, application/json): OK')
 
             # 8. rate-limiting (minute: 3 -> 3x 200 then 429)
             rl_statuses = [http_req(listen_port, "GET", "/api/limited")[0] for _ in range(4)]
