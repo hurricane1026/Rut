@@ -1369,6 +1369,70 @@ func TestLiveControllerBoundedDebounceUnderContinuousTraffic(t *testing.T) {
 	<-runErrCh
 }
 
+func TestLiveControllerInvalidIngressDoesNotPoisonValidHTTPRoute(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"valid-api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	// Invalid Ingress referencing a named Service port without a matching Service port definition.
+	k8sSrv.setList("/apis/networking.k8s.io/v1/ingresses",
+		`{"apiVersion":"networking.k8s.io/v1","kind":"Ingress","metadata":{"name":"bad-ing","namespace":"default","resourceVersion":"4"},"spec":{"ingressClassName":"rut","rules":[{"host":"bad.example.com","http":{"paths":[{"path":"/bad","pathType":"Prefix","backend":{"service":{"name":"missing-svc","port":{"name":"http-unknown"}}}}]}}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.10.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	// Valid HTTPRoute + EndpointSlice must still push gen=1 to UDS and report Accepted=True, Programmed=True.
+	waitUntil(t, 5*time.Second, "valid HTTPRoute UDS push gen 1 and status patches despite invalid Ingress", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1 && len(k8sSrv.recordedPatches()) == 2
+	})
+
+	var sawHR bool
+	for _, p := range k8sSrv.recordedPatches() {
+		if p.Path == "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/valid-api/status" {
+			sawHR = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode valid-api status: %v", err)
+			}
+			assertCondition(t, body.Status.Parents[0].Conditions, "Accepted", "True", 1)
+			assertCondition(t, body.Status.Parents[0].Conditions, "Programmed", "True", 1)
+		}
+	}
+	if !sawHR {
+		t.Fatal("valid-api HTTPRoute status patch not recorded")
+	}
+
+	cancel()
+	<-runErrCh
+}
+
 func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus string, wantGen int64) {
 	t.Helper()
 	for _, c := range conds {

@@ -1171,25 +1171,43 @@ func (c *LiveController) reconcileNow(ctx context.Context) error {
 		}
 	}
 
-	// Isolate unsupported/invalid HTTPRoutes so a single offending route cannot
-	// block reconciliation or EndpointSlice UDS pushes for valid routes.
-	if len(view.snapshot.HTTPRoutes) > 0 {
+	// Isolate unsupported/invalid HTTPRoutes and Ingresses independently so a
+	// single offending route or Ingress cannot poison valid routes or block
+	// EndpointSlice UDS pushes.
+	if len(view.snapshot.HTTPRoutes) > 0 || len(view.snapshot.Ingresses) > 0 {
 		if _, trErr := translator.Translate(&view.snapshot); trErr != nil {
-			validRoutes := make([]model.HTTPRoute, 0, len(view.snapshot.HTTPRoutes))
-			for _, hr := range view.snapshot.HTTPRoutes {
-				probe := view.snapshot
-				probe.HTTPRoutes = []model.HTTPRoute{hr}
-				if _, hrErr := translator.Translate(&probe); hrErr != nil {
-					c.logf("isolating unsupported HTTPRoute %s/%s: %v", defaultNS(hr.Metadata.Namespace), hr.Metadata.Name, hrErr)
-					view.rejectedRoutes = append(view.rejectedRoutes, rejectedHTTPRoute{
-						route:  hr,
-						errMsg: hrErr.Error(),
-					})
-					continue
+			if len(view.snapshot.HTTPRoutes) > 0 {
+				validRoutes := make([]model.HTTPRoute, 0, len(view.snapshot.HTTPRoutes))
+				for _, hr := range view.snapshot.HTTPRoutes {
+					probe := view.snapshot
+					probe.HTTPRoutes = []model.HTTPRoute{hr}
+					probe.Ingresses = nil
+					if _, hrErr := translator.Translate(&probe); hrErr != nil {
+						c.logf("isolating unsupported HTTPRoute %s/%s: %v", defaultNS(hr.Metadata.Namespace), hr.Metadata.Name, hrErr)
+						view.rejectedRoutes = append(view.rejectedRoutes, rejectedHTTPRoute{
+							route:  hr,
+							errMsg: hrErr.Error(),
+						})
+						continue
+					}
+					validRoutes = append(validRoutes, hr)
 				}
-				validRoutes = append(validRoutes, hr)
+				view.snapshot.HTTPRoutes = validRoutes
 			}
-			view.snapshot.HTTPRoutes = validRoutes
+			if len(view.snapshot.Ingresses) > 0 {
+				validIngresses := make([]model.Ingress, 0, len(view.snapshot.Ingresses))
+				for _, ing := range view.snapshot.Ingresses {
+					probe := view.snapshot
+					probe.HTTPRoutes = nil
+					probe.Ingresses = []model.Ingress{ing}
+					if _, ingErr := translator.Translate(&probe); ingErr != nil {
+						c.logf("isolating unsupported Ingress %s/%s: %v", defaultNS(ing.Metadata.Namespace), ing.Metadata.Name, ingErr)
+						continue
+					}
+					validIngresses = append(validIngresses, ing)
+				}
+				view.snapshot.Ingresses = validIngresses
+			}
 		}
 	}
 
