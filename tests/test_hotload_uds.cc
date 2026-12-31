@@ -1437,6 +1437,240 @@ TEST(hotload_uds, program_hotload_prepare_commit_rollback_partial_and_epoch_drai
     [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
 }
 
+namespace {
+
+struct EndpointBarrierControlContext {
+    HotloadUdsServer server{};
+    EndpointTableStore store{};
+    Shard<ProgramTestLoop>* shards = nullptr;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> barrier_armed{false};
+    std::atomic<u64> poll_ticks{0};
+    std::atomic<u64> reclaim_count{0};
+};
+
+[[nodiscard]] void* endpoint_barrier_server_main(void* arg) {
+    auto* ctx = reinterpret_cast<EndpointBarrierControlContext*>(arg);
+    bool endpoint_adopting = false;
+    while (!ctx->stop.load(std::memory_order_acquire)) {
+        if (endpoint_adopting) {
+            const bool kPending0 =
+                ctx->shards[0].control.tls_barrier_pending.load(std::memory_order_acquire);
+            const bool kPending1 =
+                ctx->shards[1].control.tls_barrier_pending.load(std::memory_order_acquire);
+            if (!kPending0 && !kPending1) {
+                ctx->store.reclaim_retired();
+                endpoint_adopting = false;
+                ctx->barrier_armed.store(false, std::memory_order_release);
+                ctx->reclaim_count.fetch_add(1u, std::memory_order_release);
+            }
+        }
+        [[maybe_unused]] const i64 kServed = ctx->server.poll_and_serve(&ctx->store, 10);
+        if (ctx->store.has_retired() && !endpoint_adopting) {
+            ctx->shards[0].control.tls_barrier_pending.store(true, std::memory_order_release);
+            ctx->shards[1].control.tls_barrier_pending.store(true, std::memory_order_release);
+            endpoint_adopting = true;
+            ctx->barrier_armed.store(true, std::memory_order_release);
+        }
+        ctx->poll_ticks.fetch_add(1u, std::memory_order_release);
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+TEST(hotload_uds, endpoint_snapshot_live_shard_rcu_barrier_and_reclamation) {
+    char dir_tmpl[] = "/tmp/rut_uds_ep_rcu_XXXXXX";
+    char* tmp_dir = mkdtemp(dir_tmpl);
+    REQUIRE(tmp_dir != nullptr);
+
+    char sock_path[256]{};
+    snprintf(sock_path, sizeof(sock_path), "%s/ep_rcu.sock", tmp_dir);
+
+    static Shard<ProgramTestLoop> shards[2];
+    auto first = create_listen_socket(0);
+    auto second = create_listen_socket(0);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE(shards[0].init(0, first.value()).has_value());
+    REQUIRE(shards[1].init(1, second.value()).has_value());
+
+    {
+        auto ctx = make_mapped<EndpointBarrierControlContext>();
+        REQUIRE(ctx != nullptr);
+        ctx->shards = shards;
+        shards[0].endpoint_table_store = &ctx->store;
+        shards[1].endpoint_table_store = &ctx->store;
+        REQUIRE(ctx->server.bind_and_listen(sock_path).has_value());
+
+        CHECK(shards[0].active_endpoint_table() == nullptr);
+        CHECK(shards[1].active_endpoint_table() == nullptr);
+
+        pthread_t server_thread{};
+        REQUIRE_EQ(pthread_create(&server_thread, nullptr, endpoint_barrier_server_main, ctx.get()),
+                   0);
+
+        // 1. Valid gen 1 RUTE v1 snapshot -> ACK, both shards observe gen 1 via
+        //    Shard::active_endpoint_table().
+        u8 snap1_buf[512]{};
+        i64 snap1_len = 0;
+        REQUIRE(make_dual_stack_snapshot_bytes(
+            1u, 18081u, 18441u, snap1_buf, sizeof(snap1_buf), &snap1_len));
+
+        auto ack1 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplyEndpointSnapshot, 1u, snap1_buf, snap1_len, 2000);
+        REQUIRE(ack1.has_value());
+        CHECK_EQ(std::to_underlying(ack1.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack1.value().generation, 1u);
+        CHECK_EQ(ack1.value().status_code, std::to_underlying(HotloadUdsStatus::Ok));
+
+        const EndpointTableSnapshot* s0_g1 = shards[0].active_endpoint_table();
+        const EndpointTableSnapshot* s1_g1 = shards[1].active_endpoint_table();
+        REQUIRE(s0_g1 != nullptr && s1_g1 != nullptr);
+        CHECK_EQ(s0_g1->generation, 1u);
+        CHECK_EQ(s1_g1->generation, 1u);
+        const EndpointAddr* eps = nullptr;
+        i64 ep_count = 0;
+        REQUIRE(s0_g1->find_group(77, &eps, &ep_count));
+        CHECK_EQ(ep_count, 2);
+        CHECK_EQ(eps[0].port, 18081u);
+        CHECK_EQ(eps[1].port, 18441u);
+        CHECK(!ctx->store.has_retired());
+
+        // 2. Truncated RUTE v1 payload -> NACK (InvalidSnapshot), active table stays on gen 1.
+        {
+            const i64 kTruncLen = kEndpointSnapshotHeaderBytes - 1;
+            auto nack_trunc = send_hotload_uds_frame(
+                sock_path, HotloadControlOp::ApplyEndpointSnapshot, 2u, snap1_buf, kTruncLen, 2000);
+            REQUIRE(nack_trunc.has_value());
+            CHECK_EQ(std::to_underlying(nack_trunc.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_trunc.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+            REQUIRE(shards[0].active_endpoint_table() != nullptr);
+            CHECK_EQ(shards[0].active_endpoint_table()->generation, 1u);
+        }
+
+        // 3. Corrupt RUTE v1 payload -> NACK (InvalidSnapshot), active table stays on gen 1.
+        {
+            u8 corrupt_buf[512]{};
+            range_int<1, 512> copy_len{};
+            REQUIRE(copy_len.try_set(snap1_len));
+            __builtin_memcpy(corrupt_buf, snap1_buf, copy_len.to_u64());
+            corrupt_buf[32] ^= 0xffu;
+
+            auto nack_corrupt = send_hotload_uds_frame(sock_path,
+                                                       HotloadControlOp::ApplyEndpointSnapshot,
+                                                       2u,
+                                                       corrupt_buf,
+                                                       snap1_len,
+                                                       2000);
+            REQUIRE(nack_corrupt.has_value());
+            CHECK_EQ(std::to_underlying(nack_corrupt.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_corrupt.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+            CHECK_EQ(shards[0].active_endpoint_table()->generation, 1u);
+        }
+
+        // 4. Monotonic generation rejection (gen 1 again) -> NACK (NonMonotonicGeneration).
+        {
+            auto nack_mono = send_hotload_uds_frame(
+                sock_path, HotloadControlOp::ApplyEndpointSnapshot, 1u, snap1_buf, snap1_len, 2000);
+            REQUIRE(nack_mono.has_value());
+            CHECK_EQ(std::to_underlying(nack_mono.value().op),
+                     std::to_underlying(HotloadControlOp::Nack));
+            CHECK_EQ(nack_mono.value().status_code,
+                     std::to_underlying(HotloadUdsStatus::NonMonotonicGeneration));
+            CHECK_EQ(shards[0].active_endpoint_table()->generation, 1u);
+        }
+
+        // 5. Publish gen 2 -> ACK, control plane arms shard RCU barrier.
+        u8 snap2_buf[512]{};
+        i64 snap2_len = 0;
+        REQUIRE(make_dual_stack_snapshot_bytes(
+            2u, 19082u, 19442u, snap2_buf, sizeof(snap2_buf), &snap2_len));
+
+        auto ack2 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplyEndpointSnapshot, 2u, snap2_buf, snap2_len, 2000);
+        REQUIRE(ack2.has_value());
+        CHECK_EQ(std::to_underlying(ack2.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack2.value().generation, 2u);
+        CHECK_EQ(shards[0].active_endpoint_table()->generation, 2u);
+        CHECK_EQ(shards[1].active_endpoint_table()->generation, 2u);
+
+        while (!ctx->barrier_armed.load(std::memory_order_acquire)) {
+            sched_yield();
+        }
+        CHECK(shards[0].control.tls_barrier_pending.load(std::memory_order_acquire));
+        CHECK(shards[1].control.tls_barrier_pending.load(std::memory_order_acquire));
+
+        // 6. Only shard 0 acknowledges via poll_command(); shard 1 still pending ->
+        //    retired gen 1 MUST NOT be reclaimed yet, and gen 3 fails closed with BusyRetiredFull.
+        shards[0].loop->poll_command();
+        CHECK(!shards[0].control.tls_barrier_pending.load(std::memory_order_acquire));
+        CHECK(shards[1].control.tls_barrier_pending.load(std::memory_order_acquire));
+
+        const u64 kTicksBefore = ctx->poll_ticks.load(std::memory_order_acquire);
+        while (ctx->poll_ticks.load(std::memory_order_acquire) == kTicksBefore) {
+            sched_yield();
+        }
+        CHECK_EQ(ctx->reclaim_count.load(std::memory_order_acquire), 0u);
+        CHECK(ctx->store.has_retired());
+
+        u8 snap3_buf[512]{};
+        i64 snap3_len = 0;
+        REQUIRE(make_dual_stack_snapshot_bytes(
+            3u, 20083u, 20443u, snap3_buf, sizeof(snap3_buf), &snap3_len));
+
+        auto nack_busy = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplyEndpointSnapshot, 3u, snap3_buf, snap3_len, 2000);
+        REQUIRE(nack_busy.has_value());
+        CHECK_EQ(std::to_underlying(nack_busy.value().op),
+                 std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack_busy.value().status_code,
+                 std::to_underlying(HotloadUdsStatus::BusyRetiredFull));
+        CHECK_EQ(shards[0].active_endpoint_table()->generation, 2u);
+
+        // 7. Shard 1 acknowledges via poll_command() -> barrier completes and retired gen 1 is
+        //    reclaimed cleanly.
+        shards[1].loop->poll_command();
+        CHECK(!shards[1].control.tls_barrier_pending.load(std::memory_order_acquire));
+
+        while (ctx->reclaim_count.load(std::memory_order_acquire) < 1u) {
+            sched_yield();
+        }
+        CHECK(!ctx->store.has_retired());
+
+        // 8. After barrier reclamation, gen 3 succeeds and both shards observe gen 3.
+        auto ack3 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplyEndpointSnapshot, 3u, snap3_buf, snap3_len, 2000);
+        REQUIRE(ack3.has_value());
+        CHECK_EQ(std::to_underlying(ack3.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack3.value().generation, 3u);
+        CHECK_EQ(shards[0].active_endpoint_table()->generation, 3u);
+        CHECK_EQ(shards[1].active_endpoint_table()->generation, 3u);
+        REQUIRE(shards[1].active_endpoint_table()->find_group(77, &eps, &ep_count));
+        CHECK_EQ(ep_count, 2);
+        CHECK_EQ(eps[0].port, 20083u);
+        CHECK_EQ(eps[1].port, 20443u);
+
+        // 9. Clean shutdown with retired gen 2 still pending: EndpointTableStore destructor
+        //    destroys both active and retired snapshots with zero leaks under ASan+UBSan.
+        ctx->stop.store(true, std::memory_order_release);
+        CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+        ctx->server.close();
+        shards[0].endpoint_table_store = nullptr;
+        shards[1].endpoint_table_store = nullptr;
+    }
+
+    shards[0].shutdown();
+    shards[1].shutdown();
+    close(first.value());
+    close(second.value());
+    [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }

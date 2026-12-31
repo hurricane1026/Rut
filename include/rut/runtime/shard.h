@@ -7,6 +7,7 @@
 #include "rut/runtime/access_log_live_producer.h"
 #include "rut/runtime/arena.h"
 #include "rut/runtime/connection_capacity.h"
+#include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/error.h"
 #include "rut/runtime/event_loop.h"
 #include "rut/runtime/io_uring_init_failure.h"
@@ -105,6 +106,14 @@ struct Shard {
 
     // Active JIT code pointer — updated atomically by poll_command().
     OpaqueJitCode* jit_code = nullptr;
+
+    // Read-only dynamic endpoint table store owned by the control plane for the
+    // lifetime of run_shards() (outlives all shard threads).
+    const EndpointTableStore* endpoint_table_store = nullptr;
+
+    [[nodiscard]] const EndpointTableSnapshot* active_endpoint_table() const noexcept {
+        return endpoint_table_store != nullptr ? endpoint_table_store->acquire() : nullptr;
+    }
 
     // Thread
     pthread_t thread = 0;
