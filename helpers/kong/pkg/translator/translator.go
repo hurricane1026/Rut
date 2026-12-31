@@ -524,6 +524,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
 					fmt.Sprintf("route %q uses rate-limiting, but Rut @rateLimit uses continuous GCRA token replenishment instead of Kong calendar-aligned fixed-window counters; pass --allow-gcra-rate-limiting / Options{AllowGcraRateLimiting: true} to opt in", rt.Name))
 			}
+			if eff.rateLimiting != nil {
+				if blocker := rateLimitPreGuardBlocker(rt, eff); blocker != "" {
+					addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_PRE_GUARD_ORDER",
+						fmt.Sprintf("route %q combines rate-limiting with %s; Rut @rateLimit meters requests before handler guards run, whereas Kong evaluates %s before rate-limiting", rt.Name, blocker, blocker))
+				}
+			}
 			if eff.keyAuth != nil && eff.keyAuth.HideCredentials && !opts.AllowHeaderOnlyHideCredentials {
 				addDiag(rloc+".plugins.key-auth.hide_credentials", "UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB",
 					fmt.Sprintf("route %q sets key-auth hide_credentials=true, but Rut cannot scrub redundant query-string credentials (Kong calls clear_query_arg even when key_in_query is false); pass --allow-header-only-hide-credentials / Options{AllowHeaderOnlyHideCredentials: true} to accept header-only scrubbing", rt.Name))
@@ -1241,6 +1247,14 @@ func parseEffectivePlugins(
 					fmt.Sprintf("status_code %d out of range [100, 599]", cfg.StatusCode))
 				continue
 			}
+			if cfg.Body == "" && cfg.Message == "" {
+				if defaultMsg, ok := kongDefaultTerminationMessages[cfg.StatusCode]; ok {
+					cfg.Message = defaultMsg
+					if cfg.ContentType == "" {
+						cfg.ContentType = "application/json; charset=utf-8"
+					}
+				}
+			}
 			eff.requestTermination = &cfg
 
 		case "key-auth":
@@ -1465,6 +1479,19 @@ func parseTransformerHeaders(remove, replace, add, appendSpec *model.HeaderListS
 	if out.add, err = parsePairs(add); err != nil {
 		return nil, err
 	}
+	// Kong's add loop only assigns a header when absent, so the first entry for a
+	// given case-insensitive header name wins and subsequent duplicates are ignored.
+	seenAdd := make(map[string]bool, len(out.add))
+	dedupAdd := make([]headerKV, 0, len(out.add))
+	for _, kv := range out.add {
+		lower := strings.ToLower(kv.name)
+		if seenAdd[lower] {
+			continue
+		}
+		seenAdd[lower] = true
+		dedupAdd = append(dedupAdd, kv)
+	}
+	out.add = dedupAdd
 	if out.append, err = parsePairs(appendSpec); err != nil {
 		return nil, err
 	}
@@ -1700,6 +1727,32 @@ func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {
 		}
 	}
 	return true
+}
+
+var kongDefaultTerminationMessages = map[int]string{
+	401: "Unauthorized",
+	404: "Not found",
+	405: "Method not allowed",
+	500: "An unexpected error occurred",
+	502: "An invalid response was received from the upstream server",
+	503: "Service unavailable",
+}
+
+func rateLimitPreGuardBlocker(rt model.Route, eff effectivePlugins) string {
+	switch {
+	case eff.keyAuth != nil:
+		return "key-auth"
+	case eff.acl != nil:
+		return "acl"
+	case eff.ipRestriction != nil:
+		return "ip-restriction"
+	case routeProtocolGuard(rt.Protocols) != "":
+		return "route.protocols"
+	case hasHeaderPredicate(rt.Headers):
+		return "route.headers"
+	default:
+		return ""
+	}
 }
 
 func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) {

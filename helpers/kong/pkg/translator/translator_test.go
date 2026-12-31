@@ -86,10 +86,18 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
             {"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false, "hide_credentials": true}},
             {"name": "acl", "config": {"allow": ["orders"]}},
             {"name": "ip-restriction", "config": {"allow": ["127.0.0.0/8"]}},
-            {"name": "rate-limiting", "config": {"minute": 60, "policy": "local", "limit_by": "ip"}},
             {"name": "cors", "config": {"origins": ["https://app.example.com"], "methods": ["GET", "POST"], "credentials": true, "max_age": 600}},
             {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
             {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": false}}
+          ]
+        },
+        {
+          "name": "orders-limited",
+          "paths": ["/api/limited"],
+          "methods": ["GET"],
+          "strip_path": false,
+          "plugins": [
+            {"name": "rate-limiting", "config": {"minute": 60, "policy": "local", "limit_by": "ip"}}
           ]
         },
         {
@@ -876,6 +884,85 @@ func TestReviewFixesBehavior(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("request-termination applies Kong default JSON messages", func(t *testing.T) {
+		cases := []struct {
+			cfg  string
+			want string
+			ct   string
+		}{
+			{`{}`, `return response(503, body: b"{\"message\":\"Service unavailable\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 401}`, `return response(401, body: b"{\"message\":\"Unauthorized\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 404}`, `return response(404, body: b"{\"message\":\"Not found\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 405}`, `return response(405, body: b"{\"message\":\"Method not allowed\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 500}`, `return response(500, body: b"{\"message\":\"An unexpected error occurred\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 502}`, `return response(502, body: b"{\"message\":\"An invalid response was received from the upstream server\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
+			{`{"status_code": 418}`, `return 418`, ``},
+		}
+		for _, tc := range cases {
+			raw := `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"name": "r", "paths": ["/"], "plugins": [{"name": "request-termination", "config": ` + tc.cfg + `}]}]
+				}]
+			}`
+			cfg, err := model.ParseConfig([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseConfig(%s) failed: %v", tc.cfg, err)
+			}
+			res, err := Translate(cfg, Options{})
+			if err != nil {
+				t.Fatalf("Translate(%s) failed: %v", tc.cfg, err)
+			}
+			if !strings.Contains(res.RutSource, tc.want) {
+				t.Errorf("%s missing %q in:\n%s", tc.cfg, tc.want, res.RutSource)
+			}
+			if tc.ct != "" && !strings.Contains(res.RutSource, tc.ct) {
+				t.Errorf("%s missing %q in:\n%s", tc.cfg, tc.ct, res.RutSource)
+			}
+		}
+	})
+
+	t.Run("transformer duplicate add.headers keeps first value", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "request-transformer", "config": {
+							"remove": {"headers": ["x-policy"]},
+							"add": {"headers": ["x-policy:first", "X-Policy:second"]}
+						}},
+						{"name": "response-transformer", "config": {
+							"remove": {"headers": ["x-resp"]},
+							"add": {"headers": ["x-resp:one", "X-Resp:two"]}
+						}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `req.set("x-policy", "first")`) || strings.Contains(res.RutSource, `"second"`) {
+			t.Errorf("request-transformer did not keep first add.headers value:\n%s", res.RutSource)
+		}
+		if !strings.Contains(res.RutSource, `resp.set("x-resp", "one")`) || strings.Contains(res.RutSource, `"two"`) {
+			t.Errorf("response-transformer did not keep first add.headers value:\n%s", res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -1528,6 +1615,39 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_PROXY_CACHE_CONTENT_TYPE_FILTER",
+		},
+		{
+			name: "rate-limiting combined with key-auth rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [
+						{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+						{"name": "rate-limiting", "config": {"minute": 1, "limit_by": "ip"}}
+					]}]
+				}]
+			}`,
+			wantCode:              "UNSUPPORTED_RATE_LIMIT_PRE_GUARD_ORDER",
+			allowGcraRateLimiting: true,
+		},
+		{
+			name: "rate-limiting combined with ip-restriction rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [
+						{"name": "ip-restriction", "config": {"allow": ["127.0.0.0/8"]}},
+						{"name": "rate-limiting", "config": {"minute": 1, "limit_by": "ip"}}
+					]}]
+				}]
+			}`,
+			wantCode:              "UNSUPPORTED_RATE_LIMIT_PRE_GUARD_ORDER",
+			allowGcraRateLimiting: true,
 		},
 	}
 
