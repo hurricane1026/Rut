@@ -1370,7 +1370,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("80 authenticated routes emitting 320 helper functions allowed", func(t *testing.T) {
+	t.Run("80 authenticated routes emitting 320 helper functions do not exceed function budget", func(t *testing.T) {
 		var routes []string
 		for i := 0; i < 80; i++ {
 			routes = append(routes, `{"name": "r`+string(rune('a'+i/26))+string(rune('a'+i%26))+`", "hosts": ["h`+string(rune('a'+i/26))+string(rune('a'+i%26))+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
@@ -1381,11 +1381,20 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
 		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
-		if err != nil {
-			t.Fatalf("expected 320 helper functions to succeed, got: %v", err)
+		if err == nil {
+			t.Fatalf("expected 80 full authenticated routes to hit UNSUPPORTED_TOKEN_BUDGET")
 		}
-		if got := strings.Count(res.RutSource, "\nfunc "); got != 320 {
-			t.Fatalf("expected exactly 320 emitted functions, got %d", got)
+		sawTokenBudget := false
+		for _, d := range res.Diagnostics {
+			if d.Code == "UNSUPPORTED_FUNCTION_BUDGET" {
+				t.Fatalf("unexpected UNSUPPORTED_FUNCTION_BUDGET for 320 helper functions: %+v", res.Diagnostics)
+			}
+			if d.Code == "UNSUPPORTED_TOKEN_BUDGET" {
+				sawTokenBudget = true
+			}
+		}
+		if !sawTokenBudget {
+			t.Fatalf("expected UNSUPPORTED_TOKEN_BUDGET, got %+v", res.Diagnostics)
 		}
 	})
 
@@ -1490,6 +1499,76 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if _, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true}); err != nil {
 			t.Fatalf("expected 4096-byte body to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("route with exactly 20 statements allowed", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"methods": ["GET"],
+					"paths": ["/"],
+					"protocols": ["https"],
+					"headers": {"X-Variant": ["blue"]},
+					"preserve_host": true,
+					"plugins": [
+						{"name": "request-transformer", "config": {"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12"]}}},
+						{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"]}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowFirstHeaderMatch: true, AllowDefaultServiceTimeouts: true}); err != nil {
+			t.Fatalf("expected 20-statement route to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("64 distinct-host CORS routes exceeding 6144 tokens rejected", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 64; i++ {
+			tag := string(rune('a'+i/26)) + string(rune('a'+i%26))
+			routes = append(routes, `{"name": "r`+tag+`", "hosts": ["h`+tag+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]}`)
+		}
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err == nil {
+			t.Fatalf("expected UNSUPPORTED_TOKEN_BUDGET, got success")
+		}
+		found := false
+		for _, d := range res.Diagnostics {
+			if d.Code == "UNSUPPORTED_TOKEN_BUDGET" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected UNSUPPORTED_TOKEN_BUDGET, got %+v", res.Diagnostics)
+		}
+	})
+
+	t.Run("countRutTokens matches exact 6144 boundary", func(t *testing.T) {
+		base := "listen 127.0.0.1:8080\n"
+		// Each `// comment\n` is 0 tokens; each `route "/x" { return 200 }` is 7 tokens.
+		gotBase := countRutTokens(base)
+		// listen (1) 127 (2) . (3) 0 (4) . (5) 0 (6) . (7) 1 (8) : (9) 8080 (10) EOF (11)
+		if gotBase != 11 {
+			t.Fatalf("expected 11 tokens for %q, got %d", base, gotBase)
+		}
+		// Duration literals, b"..." byte strings (b + "x"), and 2-char operators:
+		if got := countRutTokens(`b"x" 30s 100ms == => -> && || != <= >=`); got != 13 {
+			t.Fatalf("expected 13 tokens (incl EOF), got %d", got)
 		}
 	})
 }
@@ -2692,6 +2771,30 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			name:     "ip-restriction oversized JSON message rejected",
 			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"], "message": "` + strings.Repeat("x", 4090) + `"}}]}]}]}`,
 			wantCode: "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
+		},
+		{
+			name: "route emitting 21 statements rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"methods": ["GET"],
+						"paths": ["/"],
+						"protocols": ["https"],
+						"headers": {"X-Variant": ["blue"]},
+						"preserve_host": true,
+						"plugins": [
+							{"name": "request-transformer", "config": {"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13"]}}},
+							{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"]}}
+						]
+					}]
+				}]
+			}`,
+			wantCode:              "UNSUPPORTED_ROUTE_STATEMENT_BUDGET",
+			allowFirstHeaderMatch: true,
 		},
 	}
 

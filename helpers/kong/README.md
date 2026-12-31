@@ -8,6 +8,8 @@ idiomatic `.rut` source code.
 - **Fail-closed semantics**: unknown JSON fields, unsupported plugins,
   conflicting allow/deny lists, invalid CIDRs/weights, colliding route keys,
   local response bodies exceeding 4096 bytes (`UNSUPPORTED_RESPONSE_BODY_TOO_LARGE`),
+  routes exceeding 20 statements (`UNSUPPORTED_ROUTE_STATEMENT_BUDGET`),
+  modules exceeding 6144 lexed tokens (`UNSUPPORTED_TOKEN_BUDGET`),
   or modules exceeding 320 emitted helper functions (`UNSUPPORTED_FUNCTION_BUDGET`)
   produce explicit diagnostics instead of silent no-ops.
 - **Kong plugin scope precedence**: `route` > `service` > `global`. Disabled

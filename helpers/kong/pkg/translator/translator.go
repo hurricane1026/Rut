@@ -43,6 +43,12 @@ const (
 	// MaxLocalResponseBodyBytes matches Rut's kMaxStrictLocalResponseBodyLen
 	// limit on decoded local response body bytes (include/rut/common/strict_local_response.h).
 	MaxLocalResponseBodyBytes = 4096
+	// MaxRouteStatements matches Rut's AstLimits::max_route_statements limit
+	// on top-level statements inside a single route body (include/rut/compiler/ast.h).
+	MaxRouteStatements = 20
+	// MaxModuleTokens matches Rut's LexedTokens::kMaxTokens limit on total
+	// lexed tokens per .rut module including the trailing EOF token (include/rut/compiler/lexer.h).
+	MaxModuleTokens = 6144
 )
 
 // Options controls translation output details.
@@ -1208,6 +1214,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					b.WriteString(" {\n")
 					routeLocals := 0
 					routeGuards := 0
+					routeStatements := 0
 					checkRouteBudgets := func() {
 						if routeLocals > MaxRouteLocals {
 							addDiag(rs.routeLoc, "UNSUPPORTED_ROUTE_LOCAL_BUDGET",
@@ -1219,12 +1226,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 								fmt.Sprintf("route %q requires %d top-level guards (max %d = HirRoute::kMaxGuards) across path/protocol/header/ip/auth/correlation guards",
 									rs.route.Name, routeGuards, MaxRouteGuards))
 						}
+						if routeStatements > MaxRouteStatements {
+							addDiag(rs.routeLoc, "UNSUPPORTED_ROUTE_STATEMENT_BUDGET",
+								fmt.Sprintf("route %q emits %d top-level statements (max %d = AstLimits::max_route_statements)",
+									rs.route.Name, routeStatements, MaxRouteStatements))
+						}
 					}
 
 					// 1. Read any headers needed before mutations/guards.
 					if rs.plugins.keyAuth != nil {
 						emitKeyAuthExtract(&b, rs.plugins.keyAuth, routeKeyAuthHelpers[idx].resolveUserFn)
 						routeLocals++
+						routeStatements++
 					}
 
 					// 2. Emit all pre-guard req.remove() and req.set() mutations (Rut compiler rule).
@@ -1248,16 +1261,19 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						if !rs.preserveHost && !overwritten["host"] {
 							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %s)\n", formatRutStringLiteral(rs.serviceHostHeader)))
 							routeLocals++
+							routeStatements++
 						}
 						if rs.plugins.keyAuth != nil {
 							if rs.plugins.keyAuth.HideCredentials {
 								for _, kn := range rs.plugins.keyAuth.KeyNames {
 									b.WriteString(fmt.Sprintf("    req.remove(%s)\n", formatRutStringLiteral(kn)))
 									routeLocals++
+									routeStatements++
 								}
 							}
 							b.WriteString("    req.set(\"X-Consumer-Username\", auth_user)\n")
 							routeLocals++
+							routeStatements++
 							if routeKeyAuthHelpers[idx].resolveCustomFn != "" {
 								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Custom-ID\", %s(auth_user))\n",
 									routeKeyAuthHelpers[idx].resolveCustomFn))
@@ -1265,11 +1281,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 								b.WriteString("    req.remove(\"X-Consumer-Custom-ID\")\n")
 							}
 							routeLocals++
+							routeStatements++
 							b.WriteString("    req.remove(\"X-Consumer-ID\")\n")
 							b.WriteString("    req.remove(\"X-Credential-Identifier\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous-Consumer\")\n")
 							routeLocals += 4
+							routeStatements += 4
 							if routeKeyAuthHelpers[idx].resolveGroupsFn != "" {
 								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Groups\", %s(auth_user))\n",
 									routeKeyAuthHelpers[idx].resolveGroupsFn))
@@ -1277,6 +1295,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 								b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 							}
 							routeLocals++
+							routeStatements++
 						}
 						// When correlation-id is present, emit unrelated request-transformer
 						// ops here and defer only ops targeting correlation-id.header_name to
@@ -1287,7 +1306,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						// unrelated transformer ops here avoids the match arm limit as well.
 						if otherRequestOps != nil {
 							emitRequestTransformerOps(&b, "    ", otherRequestOps, overwritten)
-							routeLocals += countRequestTransformerEffects(otherRequestOps, overwritten)
+							rtCount := countRequestTransformerEffects(otherRequestOps, overwritten)
+							routeLocals += rtCount
+							routeStatements += rtCount
 						}
 					}
 
@@ -1297,11 +1318,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
 					routeLocals++
 					routeGuards += 2
+					routeStatements += 2
 
 					// 4. Transport protocol restriction (route.protocols).
 					if protocolGuard != "" {
 						b.WriteString("    " + protocolGuard + "\n")
 						routeGuards++
+						routeStatements++
 					}
 
 					// 5. Header match conditions (route.headers, case-insensitive value matching per Kong).
@@ -1322,27 +1345,35 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString(fmt.Sprintf("    guard let %s = %s else { return 503 }\n", valIdent, pendingIdent))
 							routeLocals += 2
 							routeGuards++
+							routeStatements += 2
 							var conds []string
 							for _, v := range vals {
 								conds = append(conds, fmt.Sprintf("%s == %s", valIdent, formatRutStringLiteral(strings.ToLower(v))))
 							}
 							b.WriteString(fmt.Sprintf("    guard %s else { return 404 }\n", strings.Join(conds, " || ")))
 							routeGuards++
+							routeStatements++
 						}
 					}
 
 					// 5. Access-phase guards in Kong descending priority order:
 					// key-auth (1250) -> ip-restriction (990) -> acl (950).
 					if rs.plugins.keyAuth != nil {
-						routeGuards += emitKeyAuthGuard(&b, rs.plugins.keyAuth)
+						kg := emitKeyAuthGuard(&b, rs.plugins.keyAuth)
+						routeGuards += kg
+						routeStatements += kg
 					}
 					if rs.plugins.ipRestriction != nil {
-						routeGuards += emitIPRestriction(&b, rs.plugins.ipRestriction)
+						ig := emitIPRestriction(&b, rs.plugins.ipRestriction)
+						routeGuards += ig
+						routeStatements += ig
 					}
 					if rs.plugins.acl != nil {
 						ag, terminated := emitACLGuard(&b, rs.plugins.acl, consumers)
 						routeGuards += ag
+						routeStatements += ag
 						if terminated {
+							routeStatements++
 							checkRouteBudgets()
 							b.WriteString("}\n\n")
 							routesEmitted++
@@ -1353,6 +1384,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// 6. Request-Termination (short-circuit).
 					if rs.plugins.requestTermination != nil {
 						emitRequestTermination(&b, rs.plugins.requestTermination)
+						routeStatements++
 						checkRouteBudgets()
 						b.WriteString("}\n\n")
 						routesEmitted++
@@ -1366,6 +1398,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						// inside match arms (Rut rejects 2-level nested if inside match arms).
 						b.WriteString(fmt.Sprintf("    let kong_hash_key = kongPickNonEmpty(req.header(%s).or(\"\"), \" \")\n", formatRutStringLiteral(rs.upstream.hashOnHeader)))
 						routeLocals++
+						routeStatements++
 					}
 					if routeKeyAuthHelpers[idx].isAnonFn != "" {
 						keyExpr := keyAuthExtractExpr(rs.plugins.keyAuth)
@@ -1379,6 +1412,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
 						b.WriteString("        }\n")
 						b.WriteString("    }\n")
+						routeStatements++
 					} else if rs.plugins.correlationID != nil {
 						hdr := rs.plugins.correlationID.HeaderName
 						if hdr == "" {
@@ -1388,6 +1422,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    guard let generated_cid = pending_cid else { return 503 }\n")
 						routeLocals += 2
 						routeGuards++
+						routeStatements += 3
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
 						b.WriteString(fmt.Sprintf("            req.set(%s, kongPickNonEmpty(req.header(%s).or(\"\"), generated_cid))\n", formatRutStringLiteral(hdr), formatRutStringLiteral(hdr)))
@@ -1400,6 +1435,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    }\n")
 					} else {
 						emitForwardIndented(&b, "    ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
+						routeStatements++
 					}
 
 					checkRouteBudgets()
@@ -1419,12 +1455,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			fmt.Sprintf("emitted %d helper functions (max %d = HirModule::kMaxFunctions)", functionsEmitted, MaxFunctions))
 	}
 
+	rutSource := b.String()
+	if tokenCount := countRutTokens(rutSource); tokenCount > MaxModuleTokens {
+		addDiag("module", "UNSUPPORTED_TOKEN_BUDGET",
+			fmt.Sprintf("emitted %d lexer tokens (max %d = LexedTokens::kMaxTokens including EOF)", tokenCount, MaxModuleTokens))
+	}
+
 	if len(diags) > 0 {
 		res.Diagnostics = diags
 		return res, diags[0]
 	}
 
-	res.RutSource = b.String()
+	res.RutSource = rutSource
 	res.RoutesEmitted = routesEmitted
 	for name := range pluginsUsedSet {
 		res.PluginsUsed = append(res.PluginsUsed, name)
@@ -2224,6 +2266,119 @@ func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConf
 	} else {
 		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
 	}
+}
+
+// countRutTokens mirrors src/compiler/lexer.cc token counting, including the
+// trailing EOF token stored in LexedTokens (kMaxTokens = 6144).
+func countRutTokens(src string) int {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	isIdentStart := func(c byte) bool { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+	isIdentCont := func(c byte) bool { return isIdentStart(c) || isDigit(c) }
+
+	n := len(src)
+	pos := 0
+	count := 0
+	for pos < n {
+		c := src[pos]
+		if isSpace(c) {
+			pos++
+			continue
+		}
+		if c == '/' && pos+1 < n && src[pos+1] == '/' {
+			pos += 2
+			for pos < n && src[pos] != '\n' {
+				pos++
+			}
+			continue
+		}
+		if c == 'r' && pos+2 < n && src[pos+1] == 'e' && src[pos+2] == '"' {
+			pos += 3
+			for pos < n {
+				cur := src[pos]
+				if cur == '"' {
+					pos++
+					break
+				}
+				if cur == '\\' && pos+1 < n {
+					pos += 2
+					continue
+				}
+				pos++
+			}
+			count++
+			continue
+		}
+		if isIdentStart(c) {
+			pos++
+			for pos < n && isIdentCont(src[pos]) {
+				pos++
+			}
+			count++
+			continue
+		}
+		if isDigit(c) {
+			zeroByteSuffix := c == '0' && pos+1 < n && src[pos+1] == 'b' && (pos+2 >= n || !isIdentCont(src[pos+2]))
+			if !zeroByteSuffix && c == '0' && pos+1 < n && (src[pos+1] == 'b' || src[pos+1] == 'o' || src[pos+1] == 'x') {
+				pos += 2
+				for pos < n && isIdentCont(src[pos]) {
+					pos++
+				}
+				count++
+				continue
+			}
+			pos++
+			for pos < n && (isDigit(src[pos]) || src[pos] == '_') {
+				pos++
+			}
+			isBoundary := func(idx int) bool { return idx >= n || !isIdentCont(src[idx]) }
+			if pos+1 < n && src[pos] == 'm' && src[pos+1] == 's' && isBoundary(pos+2) {
+				pos += 2
+			} else if pos < n && isBoundary(pos+1) && (src[pos] == 's' || src[pos] == 'm' || src[pos] == 'h') {
+				pos++
+			}
+			count++
+			continue
+		}
+		if c == '"' {
+			pos++
+			for pos < n {
+				cur := src[pos]
+				if cur == '"' {
+					pos++
+					break
+				}
+				if cur == '\\' && pos+1 < n {
+					pos += 2
+					continue
+				}
+				pos++
+			}
+			count++
+			continue
+		}
+		if c == '.' && pos+2 < n && src[pos+1] == '.' && (src[pos+2] == '<' || src[pos+2] == '.') {
+			pos += 3
+			count++
+			continue
+		}
+		if pos+1 < n {
+			next := src[pos+1]
+			two := (c == '=' && (next == '=' || next == '>')) ||
+				(c == '-' && next == '>') ||
+				(c == '&' && (next == '+' || next == '-' || next == '*' || next == '&')) ||
+				(c == '|' && next == '|') ||
+				((c == '!' || c == '<' || c == '>') && next == '=')
+			if two {
+				pos += 2
+				count++
+				continue
+			}
+		}
+		pos++
+		count++
+	}
+	return count + 1 // trailing EOF token
 }
 
 // formatRutStringLiteral encodes s using Rut's Swift string-literal escape grammar

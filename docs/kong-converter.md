@@ -36,6 +36,10 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   routes exceeding 8 top-level `guard` / `guard let` statements
   (`UNSUPPORTED_ROUTE_GUARD_BUDGET`, matching `HirRoute::kMaxGuards`;
   `ip-restriction` `deny` CIDRs are combined into a single guard),
+  routes exceeding 20 top-level statements (`UNSUPPORTED_ROUTE_STATEMENT_BUDGET`,
+  matching `AstLimits::max_route_statements`),
+  modules exceeding 6144 lexed tokens including EOF (`UNSUPPORTED_TOKEN_BUDGET`,
+  matching `LexedTokens::kMaxTokens`),
   transformer or `correlation-id` mutations targeting Rut-reserved or invalid
   header names (`Content-Length`, `Transfer-Encoding`, `Connection`, non-token
   names, or control chars; `UNSUPPORTED_RESERVED_HEADER_MUTATION`),
