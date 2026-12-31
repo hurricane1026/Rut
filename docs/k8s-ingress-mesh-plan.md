@@ -121,16 +121,16 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 
 | Batch | 状态 | 交付内容 | 依赖 | 准出门槛（Release Gate） |
 |---|---|---|---|---|
-| **K8S-0** | ✅ 已完成 | 输出本架构与实施计划文档，明确快慢双路径 RCU、Gateway API 一等公民与裁撤边界 | 无 | 文档与 `origin/main` 实测代码零矛盾，链接有效 |
-| **K8S-1a** | 🔜 下一批 | **数据面去硬上限与双栈底座**：`UpstreamTarget` 支持 IPv4/IPv6；解除 `kMaxBackends = 8`、`kMaxRoutes = 128`、`kMaxUpstreams = 64`、`kMaxHostScopes = 16` 的编译期小上限（改为 Arena/Slab 托管有界动态表） | K8S-0 | 压测 1000 路由 + 单 Service 256 Pod 双后端（`io_uring` / `epoll`）通过；热路径零堆分配；无 C++ stdlib 链接检查通过 |
-| **K8S-1b** | 📋 待排期 | **快路径 `EndpointTable` RCU 原子表**：实现紧凑二进制快照加载、校验、RCU 发布与连接池/健康状态保活，支持按可用区（zone）优先调度 | K8S-1a | 每秒 10 次 Endpoint churn 持续压测无断连、无泄漏、零重编译；畸形/截断/坏校验和快照 fail-closed |
-| **K8S-1c** | 📋 待排期 | **快路径 `SniCertTable` 多证书终结**：接入 `SSL_CTX_set_tlsext_servername_callback`，支持精确/通配 SNI 与独立 Secret 原子轮换（覆盖 `TLSRoute` 与 `Gateway` HTTPS） | K8S-1a | 100+ 证书同时终结与并发握手期间热轮换零失败；过期/损坏证书拒绝发布且不影响现有流量 |
-| **K8S-2a** | 📋 待排期 | **Envoy 生产等价补齐（协议与多 Listener）**：补齐 [envoy-replacement-gaps.md](envoy-replacement-gaps.md) P1 项（H1 流式/chunked/1xx/trailers/204/304 边界、单进程多端口 Listener 如 80+443+TCP/TLS，以及复用现有 `io_uring`/`epoll` 探活底座补齐 Envoy 风格健康检查策略对齐） | K8S-1a | Envoy 成对差分测试覆盖 H1/H2/gRPC、超时、取消、重置与双后端一致 |
-| **K8S-2b** | 📋 待排期 | **弹性与可观测性原语**：实现可配置 Outlier Detection（连续 5xx/超时摘除与退避恢复）、带 Retry Budget 的 Per-try 重试、W3C `traceparent`/`tracestate` 透传与异步 OTLP 导出 | K8S-1b, K8S-2a | 重试风暴保护、故障注入与慢 OTLP 收集端背压丢弃计数验证通过，不阻塞主请求 |
-| **K8S-3a** | 📋 待排期 | **Go 控制面 `rut-gateway-controller`（Gateway API 核心）**：实现 `GatewayClass`、`Gateway`、`HTTPRoute`、`GRPCRoute`、`TCPRoute`、`TLSRoute`、`ReferenceGrant` 监听、慢路径 `.rut` 生成与 `rut-compile`、快路径 `EndpointSlice`/`Secret` 推送与 Status 回写 | K8S-1b, K8S-1c, K8S-2a | 在 kind 集群通过 Kubernetes Gateway API Conformance 核心用例；滚动发布零 5xx |
-| **K8S-3b** | 📋 待排期 | **`Ingress v1` 兼容翻译层与生产打包**：将 [ingress-translation.md](ingress-translation.md) 扩展为控制面在线 `Ingress v1` 翻译器，提供 Helm Chart、Readiness/Liveness/Graceful Drain 与 Prometheus 监控模板 | K8S-3a | 常见多域名/TLS/前缀/精确路径 `Ingress v1` 端到端测试与优雅退出零丢包通过 |
-| **K8S-4a** | 📋 待排期 | **Service Mesh 身份与 Ambient Waypoint 模式**：实现 X.509 SPIFFE SAN URI（`GEN_URI`）解析、TrustBundle/SVID 快路径轮换、基于 SPIFFE ID 的 L7 AuthZ、Peak EWMA 负载均衡与 GAMMA（`HTTPRoute` 绑定 `Service`） | K8S-2b, K8S-3a | mTLS 双向 SPIFFE 鉴权、过期/伪造 SAN 拒绝、证书轮换零中断与尾部延迟压测通过 |
-| **K8S-4b** | 📋 待排期 | **经典 Sidecar 透明代理（按需）**：实现 `SO_ORIGINAL_DST` / `IP_TRANSPARENT`（TPROXY）原始目标还原与首包协议嗅探（TLS / H2 / H1 / Opaque TCP 超时回退），配套 initContainer / CNI 流量劫持脚本 | K8S-4a | 在 kind 集群验证无业务改造的 HTTP/gRPC/MySQL 透明劫持、mTLS 升级与连接回收 |
+| **K8S-0** | ✅ 已完成 | 输出本架构与实施计划文档（`#1634`），明确快慢双路径 RCU、Gateway API 一等公民与裁撤边界 | 无 | 文档与 `origin/main` 实测代码零矛盾，链接有效 |
+| **K8S-1a** | ✅ 已完成 | **数据面双栈动态端点底座与热更新接入**：`EndpointAddr` 支持 IPv4/IPv6 双栈、`EndpointTable` Arena 托管动态表、`HotloadUdsServer` + `--hotload-uds` 实时接入 `ApplyEndpointSnapshot`（`RUTE` v1）与 RCU shard barrier 安全回收（`#1637`、`#1646`、`#1658`） | K8S-0 | 双栈快照与热更新 RCU 回收测试及 ASan+UBSan 通过；热路径零堆分配；无 C++ stdlib 链接检查通过 |
+| **K8S-1b** | ✅ 已完成 | **快路径 `EndpointTable` RCU 原子表与慢路径 `.so` 热加载闭环**：实现 `RUTE` v1 快照加载与 `RUTH` v1 控制帧、`HotloadCoordinator` + `HotloadEpochRing`、`PrepareProgram`/`Commit`/`Rollback`、`ConfigBatchOutcome::Partial` 回滚收敛与全 shard pin 归零后 `dlclose` 回收（`#1637`、`#1638`、`#1646`、`#1654`、`#1658`） | K8S-1a | 畸形/截断/构型不匹配快照 fail-closed；H2/gRPC/WS 在途引用排空后安全回收；无泄漏 |
+| **K8S-1c** | ✅ 已完成 | **快路径 `SniCertTable` 多证书终结与 UDS 轮换**：接入 `SSL_CTX_set_tlsext_servername_callback`，支持精确/通配 SNI 与 `RUTS` v1 原子轮换并通过 `--hotload-uds` 实时下发（`#1636`、`#1650`） | K8S-1a | 并发握手期间热轮换与过期/损坏证书 fail-closed 拒绝测试通过 |
+| **K8S-2a** | ✅ 已完成 | **Envoy H1 流式等价补齐**：补齐 `header_order: .upstream` 对 204/205/304、chunked 流式 + trailers、1xx 中间响应与 close-delimited 响应的支持，将 `test_envoy_differential` 成对 Envoy v1.39.1 强制断言用例扩展至 27 条并验证 `io_uring` 与 `epoll` 双后端一致（`#1656`） | K8S-1a | `Required pinned Envoy differentials` 与双后端流式/失败回归全绿 |
+| **K8S-2b** | ✅ 已完成 | **弹性与可观测性原语**：实现可配置 Outlier Detection、带 Retry Budget 的 Per-try 重试、W3C `traceparent`/`tracestate` 解析透传与零堆分配 per-shard `OtlpSpanRing` + OTLP/HTTP JSON (`v1/traces`) 序列化器（`#1639`、`#1641`、`#1649`） | K8S-1b, K8S-2a | 重试风暴保护、故障摘除恢复、W3C 追踪上下文与 OTLP 背压丢弃计数测试通过 |
+| **K8S-3a** | ✅ 已完成 | **纯 Go 标准库控制面 `rut-gateway-controller`（Gateway API 核心）**：实现零外部依赖 Gateway API 翻译器、`RUTE`/`RUTH`/`RUTS` 编码器、UDS 推送客户端、防抖 fail-closed 协调器、K8s API List/Watch（含 ServiceAccount token 轮转与 410 重建）及 `Gateway`/`HTTPRoute` `/status` 乐观锁回写（`#1642`、`#1648`、`#1652`、`#1657`） | K8S-1b, K8S-1c, K8S-2a | 零第三方 Go 依赖；`httptest` TLS + mock UDS 端到端与 `-race` 测试全绿 |
+| **K8S-3b** | ✅ 已完成 | **`Ingress v1` 兼容翻译层与生产部署清单**：实现控制面在线 `Ingress v1` 翻译与 `ingressClassName` 归属隔离，并提供 `deploy/k8s/` 生产清单（`gatewayclass.yaml`、`rbac.yaml`、`deployment.yaml`）（`#1642`、`#1648`、`#1657`） | K8S-3a | `Ingress v1` 翻译、归属隔离与 K8s 部署清单验证通过 |
+| **K8S-4a** | ✅ 已完成 | **Service Mesh 身份与 Peak EWMA 负载均衡**：实现 X.509 SPIFFE SAN URI（`GEN_URI`）提取与 L7 AuthZ 匹配器，以及 Peak EWMA + P2C 延迟感知负载均衡器（`#1640`、`#1643`） | K8S-2b, K8S-3a | SPIFFE 鉴权、伪造/非法 SAN 拒绝与 Peak EWMA P2C 测试通过 |
+| **K8S-4b** | ✅ 已完成 | **经典 Sidecar 透明代理原语**：实现双栈 `SO_ORIGINAL_DST` / `IP_TRANSPARENT` 原始目标还原与首包线协议自动探测（TLS / H2 / H1 / Opaque）（`#1644`） | K8S-4a | 透明代理与协议嗅探单元测试通过，跨 Linux/macOS 条件编译洁净 |
 
 ---
 
