@@ -689,6 +689,16 @@ bool ascii_istarts_with(Str text, Str prefix) {
     return true;
 }
 
+bool safe_rut_literal_ok(Str text) {
+    if (text.len == 0u) return true;
+    if (text.ptr == nullptr) return false;
+    for (const char *p = text.ptr, *end = p + text.len.value(); p != end; ++p) {
+        const auto b = byte_value(*p);
+        if (b < 0x20u || b > 0x7eu || *p == '\'' || *p == '"' || *p == '\\') return false;
+    }
+    return true;
+}
+
 bool is_hcm_mutated_header(Str name) {
     if (name.len.value() > kMaxEnvoyNameLen) return true;
     if (ascii_istarts_with(name, lit_str("x-envoy-"))) return true;
@@ -1638,6 +1648,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 const HeaderMatcher& hm = match.headers[hi.index()];
                 if (hm.name.len == 0u || hm.name.ptr == nullptr)
                     return invalid(hm.span, lit_str("header matcher name must be non-empty"));
+                if (!safe_rut_literal_ok(hm.name))
+                    return unsupported(hm.span,
+                                       lit_str("header matcher name contains unsupported bytes"));
                 if (is_hcm_mutated_header(hm.name))
                     return unsupported(
                         hm.span,
@@ -1663,8 +1676,14 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 const QueryParamMatcher& qm = match.query_parameters[qi.index()];
                 if (qm.name.len == 0u || qm.name.ptr == nullptr)
                     return invalid(qm.span, lit_str("query matcher name must be non-empty"));
+                if (!safe_rut_literal_ok(qm.name))
+                    return unsupported(qm.span,
+                                       lit_str("query matcher name contains unsupported bytes"));
                 if (qm.kind != ValueMatchKind::Exact && qm.kind != ValueMatchKind::Present)
                     return invalid(qm.span, lit_str("query matcher kind is not recognized"));
+                if (qm.kind == ValueMatchKind::Exact && !safe_rut_literal_ok(qm.exact_value))
+                    return unsupported(qm.span,
+                                       lit_str("query matcher value contains unsupported bytes"));
             }
 
             const RouteAction& action = vh.routes[ri.index()].action;

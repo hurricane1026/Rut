@@ -4038,6 +4038,45 @@ TEST(envoy_convert, e2_codex_round7_boundary_checks) {
         CHECK_FALSE(report.value().convertible);
         CHECK_EQ(report.value().redirect_count, 1);
     }
+    // 7. Public-API forged query/header matcher literals with control chars or
+    // backslashes fail closed cleanly.
+    {
+        const std::string text = milestone_s_json();
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+
+        for (const Str bad_val : {lit_str("a\nb"), lit_str("a\\b")}) {
+            envoy::Bootstrap forged = parsed.value();
+            envoy::QueryParamMatcher qm{};
+            qm.name = lit_str("env");
+            qm.kind = envoy::ValueMatchKind::Exact;
+            qm.exact_value = bad_val;
+            forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0]
+                .match.query_parameters = &qm;
+            forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0]
+                .match.query_parameters_len = 1;
+            auto* lowered = lower_heap(forged);
+            REQUIRE_FALSE(*lowered);
+            CHECK(to_string(lowered->error().detail).find("unsupported bytes") !=
+                  std::string::npos);
+        }
+        {
+            envoy::Bootstrap forged = parsed.value();
+            envoy::HeaderMatcher hm{};
+            hm.name = lit_str("X-Bad\nName");
+            hm.kind = envoy::ValueMatchKind::Present;
+            hm.present_expected = true;
+            forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0].match.headers =
+                &hm;
+            forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0].match.headers_len =
+                1;
+            auto* lowered = lower_heap(forged);
+            REQUIRE_FALSE(*lowered);
+            CHECK(to_string(lowered->error().detail).find("unsupported bytes") !=
+                  std::string::npos);
+        }
+    }
 }
 
 TEST(envoy_convert, e2_compatibility_report_api_and_cli) {
