@@ -788,11 +788,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		b.WriteString("\n")
 	}
 
-	// Emit helper functions for correlation-id / multi-key key-auth if needed.
+	// Emit helper functions for correlation-id / consistent-hashing / multi-key key-auth if needed.
 	needsPickHelper := false
 	needsPickPresentHelper := false
 	for _, rs := range routeSpecs {
-		if rs.plugins.correlationID != nil {
+		if rs.plugins.correlationID != nil ||
+			(rs.plugins.requestTermination == nil && rs.upstream != nil && rs.upstream.algorithm == "consistent-hashing" && rs.upstream.hashOn == "header") {
 			needsPickHelper = true
 		}
 		if ka := rs.plugins.keyAuth; ka != nil && (ka.KeyInHeader == nil || *ka.KeyInHeader) && len(ka.KeyNames) > 1 {
@@ -1190,7 +1191,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						continue
 					}
 
-					// 7. Anonymous marker restoration (key-auth), Correlation ID + Request-Transformer (when paired), and Forward statement.
+					// 7. Consistent-hash key binding, Anonymous marker restoration (key-auth), Correlation ID + Request-Transformer (when paired), and Forward statement.
+					if rs.upstream != nil && rs.upstream.algorithm == "consistent-hashing" && rs.upstream.hashOn == "header" {
+						// Bind once via kongPickNonEmpty so empty/absent headers use the
+						// non-colliding " " sentinel without adding nested if branches
+						// inside match arms (Rut rejects 2-level nested if inside match arms).
+						b.WriteString(fmt.Sprintf("    let kong_hash_key = kongPickNonEmpty(req.header(%q).or(\"\"), \" \")\n", rs.upstream.hashOnHeader))
+					}
 					if routeKeyAuthHelpers[idx].isAnonFn != "" {
 						keyExpr := keyAuthExtractExpr(rs.plugins.keyAuth)
 						b.WriteString(fmt.Sprintf("    match %s(%s) {\n", routeKeyAuthHelpers[idx].isAnonFn, keyExpr))
@@ -1981,10 +1988,12 @@ func emitForwardIndented(
 
 	if up.algorithm == "consistent-hashing" {
 		args = append(args, "load_balance: .consistentHash")
-		if up.hashOn != "header" {
+		if up.hashOn == "header" {
+			args = append(args, "hash_key: kong_hash_key")
+		} else {
 			args = append(args, "hash_key: req.remoteAddr")
-			args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
 		}
+		args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
 	} else {
 		args = append(args, "load_balance: .roundRobin")
 	}
@@ -1993,27 +2002,6 @@ func emitForwardIndented(
 	_ = preserveHost
 
 	emitForwardCall := func(callIndent string, extraArgs ...string) {
-		if up.algorithm == "consistent-hashing" && up.hashOn == "header" {
-			hdrRead := fmt.Sprintf("req.header(%q).or(\"\")", up.hashOnHeader)
-			nonEmptyArgs := append(append([]string{}, up.ident,
-				"load_balance: .consistentHash",
-				fmt.Sprintf("hash_key: %s", hdrRead),
-				fmt.Sprintf("hash_seed: %q", hashSeed)), extraArgs...)
-			// Rut's consistent_hash_digest rejects empty hash keys with 400; use a
-			// single ASCII space (" ") sentinel, which RFC 9110 OWS trimming guarantees
-			// cannot match any HTTP header value, so absent and empty headers both
-			// forward and hash consistently to a single backend like Kong 3.9.1.
-			emptyArgs := append(append([]string{}, up.ident,
-				"load_balance: .consistentHash",
-				`hash_key: " "`,
-				fmt.Sprintf("hash_seed: %q", hashSeed)), extraArgs...)
-			b.WriteString(fmt.Sprintf("%sif %s != \"\" {\n", callIndent, hdrRead))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", callIndent, strings.Join(nonEmptyArgs, ", ")))
-			b.WriteString(fmt.Sprintf("%s} else {\n", callIndent))
-			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", callIndent, strings.Join(emptyArgs, ", ")))
-			b.WriteString(fmt.Sprintf("%s}\n", callIndent))
-			return
-		}
 		callArgs := append(append([]string{}, args...), extraArgs...)
 		b.WriteString(fmt.Sprintf("%sreturn forward(%s)\n", callIndent, strings.Join(callArgs, ", ")))
 	}

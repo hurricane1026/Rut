@@ -185,9 +185,8 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`@host("tenants.example.test")`,
 		`let kong_hdr_pending_0 = req.header("X-Variant").or("").lower()`,
 		`guard kong_hdr_val_0 == "blue" else { return 404 }`,
-		`if req.header("X-Tenant-ID").or("") != "" {`,
-		`load_balance: .consistentHash, hash_key: req.header("X-Tenant-ID").or("")`,
-		`load_balance: .consistentHash, hash_key: " "`,
+		`let kong_hash_key = kongPickNonEmpty(req.header("X-Tenant-ID").or(""), " ")`,
+		`load_balance: .consistentHash, hash_key: kong_hash_key`,
 		`target_transform: { strip_prefix: "/api/orders/", replace_prefix: "/", mode: .rawPrefix }`,
 	}
 	for _, needle := range mustContain {
