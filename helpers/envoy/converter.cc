@@ -448,12 +448,10 @@ bool put_direct_response_call(Writer& w, const DirectResponse& dr) {
 
 bool put_redirect_call(Writer& w, const Redirect& redir, Str vhost_domain) {
     const u16 code = redir.response_code == 0u ? 301u : redir.response_code;
-    const Str target_path = redir.path_redirect.len > 0u    ? redir.path_redirect
-                            : redir.prefix_rewrite.len > 0u ? redir.prefix_rewrite
-                                                            : lit_str("/");
+    const Str target_path = redir.path_redirect;
     const char* reason = redirect_reason_phrase(code);
 
-    // Profile 1: RequestHost preserving HTTP redirect (300..399).
+    // Profile 1: RequestHost preserving HTTP redirect (300..399), preserves raw query.
     if (!redir.https_redirect && redir.host_redirect.len == 0u && !redir.strip_query &&
         is_redirect_target_path_safe(target_path)) {
         return w.put_cstr(
@@ -469,9 +467,9 @@ bool put_redirect_call(Writer& w, const Redirect& redir, Str vhost_domain) {
                w.put_escaped(target_path) && w.put_cstr("\", body: b\"\"\n    })\n");
     }
 
-    // Profile 2: Static DNS authority HTTP 301/302 redirect.
-    if (!redir.https_redirect && redir.host_redirect.len > 0u && (code == 301u || code == 302u) &&
-        is_safe_static_dns_authority(redir.host_redirect) &&
+    // Profile 2: Static DNS authority HTTP 301/302 redirect (strip_query == true required).
+    if (!redir.https_redirect && redir.host_redirect.len > 0u && redir.strip_query &&
+        (code == 301u || code == 302u) && is_safe_static_dns_authority(redir.host_redirect) &&
         is_redirect_target_path_safe(target_path)) {
         return w.put_cstr(
                    "    return redirect({\n"
@@ -487,8 +485,8 @@ bool put_redirect_call(Writer& w, const Redirect& redir, Str vhost_domain) {
                w.put_escaped(target_path) && w.put_cstr("\", body: b\"\"\n    })\n");
     }
 
-    // Profile 3: Explicit Location header response (handles https_redirect,
-    // 303/307/308 with host_redirect, strip_query, etc.).
+    // Profile 3: Explicit Location header response (strip_query == true validated
+    // upstream for host_redirect / https_redirect).
     const Str host = redir.host_redirect.len > 0u ? redir.host_redirect : vhost_domain;
     if (!w.put_cstr("    return response(") || !w.put_u16(code) ||
         !w.put_cstr(", headers: { \"Location\": \""))
@@ -850,10 +848,38 @@ bool has_exact_arm(const RouteArms& arms, Str text) {
     return false;
 }
 
+bool gcd_positive_i64(i64 a, i64 b, i64* out) {
+    if (a <= 0 || b <= 0) return false;
+    while (b != 0) {
+        i64 rem = 0;
+        if (!try_signed_remainder(a, b, &rem)) return false;
+        a = b;
+        b = rem;
+    }
+    *out = a;
+    return true;
+}
+
+bool lcm_positive_i64(i64 a, i64 b, i64* out) {
+    i64 g = 0;
+    if (!gcd_positive_i64(a, b, &g)) return false;
+    i64 q = 0;
+    if (!try_signed_divide(a, g, &q)) return false;
+    i64 prod = 0;
+    if (mul_overflow(q, b, &prod) || prod <= 0) return false;
+    *out = prod;
+    return true;
+}
+
 FrontendResult<i64> register_weighted_upstream(const RouteAction& action,
                                                const Bootstrap& model,
                                                WeightedUpstreamTable* table) {
-    WeightedUpstreamEntry entry{};
+    // Pass 1: compute total endpoint weight E_i for each participating cluster
+    // and L = lcm(E_1, ..., E_k) so flattening endpoints preserves exact
+    // cluster-level traffic shares regardless of differing endpoint counts or
+    // per-endpoint weights.
+    i64 cluster_ep_weight_sums[kMaxEnvoyWeightedClusters]{};
+    i64 lcm_ep_sums = 1;
     for (::safecpp::range_int<0, kMaxEnvoyWeightedClusters + 1> wi;
          wi < action.weighted_clusters_len;
          ++wi) {
@@ -862,37 +888,101 @@ FrontendResult<i64> register_weighted_upstream(const RouteAction& action,
         const i64 cidx = cluster_index_of(model, wc.name);
         if (cidx >= model.clusters.len)
             return invalid(wc.name_span,
-                           lit_str("weighted cluster does not name a declared "
-                                   "cluster"));
+                           lit_str("weighted cluster does not name a declared cluster"));
         const Cluster& cluster = model.clusters[cidx];
         const Endpoint* eps = nullptr;
         i64 ep_len = 0;
         cluster_endpoints(cluster, &eps, &ep_len);
+        i64 ep_sum = 0;
+        for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> ei; ei < ep_len; ++ei) {
+            const i64 ew =
+                eps[ei.index()].weight == 0u ? 1 : static_cast<i64>(eps[ei.index()].weight);
+            if (!try_add_to(&ep_sum, ew))
+                return unsupported(action.weighted_clusters_span,
+                                   lit_str("weighted_clusters endpoint weight sum overflow"));
+        }
+        if (ep_sum <= 0)
+            return invalid(action.weighted_clusters_span,
+                           lit_str("weighted_clusters cluster has no positive-weight endpoints"));
+        cluster_ep_weight_sums[wi.index()] = ep_sum;
+        if (!lcm_positive_i64(lcm_ep_sums, ep_sum, &lcm_ep_sums))
+            return unsupported(action.weighted_clusters_span,
+                               lit_str("weighted_clusters weight scaling overflow"));
+    }
+
+    // Pass 2: compute unreduced scaled endpoint weights
+    //   raw_w = wc_i.weight * ep.weight * (L / E_i)
+    // and track their overall GCD so final weights are minimal.
+    SocketAddress addrs[kMaxEnvoyEndpointsPerCluster]{};
+    i64 raw_weights[kMaxEnvoyEndpointsPerCluster]{};
+    i64 total_eps = 0;
+    i64 overall_gcd = 0;
+    for (::safecpp::range_int<0, kMaxEnvoyWeightedClusters + 1> wi;
+         wi < action.weighted_clusters_len;
+         ++wi) {
+        const WeightedClusterEntry& wc = action.weighted_clusters[wi.index()];
+        if (wc.weight == 0u) continue;
+        const i64 cidx = cluster_index_of(model, wc.name);
+        const Cluster& cluster = model.clusters[cidx];
+        const Endpoint* eps = nullptr;
+        i64 ep_len = 0;
+        cluster_endpoints(cluster, &eps, &ep_len);
+        i64 scale = 0;
+        if (!try_signed_divide(lcm_ep_sums, cluster_ep_weight_sums[wi.index()], &scale))
+            return unsupported(action.weighted_clusters_span,
+                               lit_str("weighted_clusters weight scaling overflow"));
         for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> ei; ei < ep_len; ++ei) {
             const Endpoint& ep = eps[ei.index()];
             for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> existing;
-                 existing < entry.endpoints.len;
+                 existing < total_eps;
                  ++existing) {
-                if (socket_address_eq(entry.endpoints[existing.index()].address, ep.address))
+                if (socket_address_eq(addrs[existing.index()], ep.address))
                     return unsupported(
                         action.weighted_clusters_span,
                         lit_str("weighted_clusters sharing an identical endpoint address are "
                                 "unsupported"));
             }
-            if (entry.endpoints.full())
+            if (total_eps >= kMaxEnvoyEndpointsPerCluster)
                 return unsupported(
                     action.weighted_clusters_span,
                     lit_str("weighted_clusters total endpoint count exceeds 16 backends"));
-            WeightedEndpointEntry we{};
-            we.address = ep.address;
-            we.weight = wc.weight;
-            entry.endpoints.push(we);
+            const i64 ew = ep.weight == 0u ? 1 : static_cast<i64>(ep.weight);
+            i64 scaled = 0;
+            if (mul_overflow(static_cast<i64>(wc.weight), ew, &scaled) ||
+                mul_overflow(scaled, scale, &scaled) || scaled <= 0)
+                return unsupported(action.weighted_clusters_span,
+                                   lit_str("weighted_clusters effective weight overflow"));
+            addrs[static_cast<size_t>(total_eps)] = ep.address;
+            raw_weights[static_cast<size_t>(total_eps)] = scaled;
+            if (overall_gcd == 0) {
+                overall_gcd = scaled;
+            } else if (!gcd_positive_i64(overall_gcd, scaled, &overall_gcd)) {
+                return unsupported(action.weighted_clusters_span,
+                                   lit_str("weighted_clusters weight reduction overflow"));
+            }
+            if (!try_add_to(&total_eps, 1))
+                return unsupported(action.weighted_clusters_span,
+                                   lit_str("weighted_clusters endpoint count overflow"));
         }
     }
-    if (entry.endpoints.len == 0u)
-        return invalid(action.weighted_clusters_span,
-                       lit_str("weighted_clusters must have at least one positive-weight "
-                               "endpoint"));
+    if (total_eps == 0 || overall_gcd <= 0)
+        return invalid(
+            action.weighted_clusters_span,
+            lit_str("weighted_clusters must have at least one positive-weight endpoint"));
+
+    WeightedUpstreamEntry entry{};
+    for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> i; i < total_eps; ++i) {
+        i64 reduced = 0;
+        if (!try_signed_divide(raw_weights[i.index()], overall_gcd, &reduced) || reduced <= 0 ||
+            reduced > 65535)
+            return unsupported(
+                action.weighted_clusters_span,
+                lit_str("weighted_clusters reduced endpoint weight exceeds Rut's 65535 limit"));
+        WeightedEndpointEntry we{};
+        we.address = addrs[i.index()];
+        we.weight = static_cast<u16>(reduced);
+        entry.endpoints.push(we);
+    }
     const i64 id = static_cast<i64>(table->entries.len);
     if (!table->entries.push(entry))
         return out_of_memory(action.weighted_clusters_span,
@@ -1061,12 +1151,17 @@ FrontendResult<NodePlanResult> build_node_plan(
     const auto arms = range_int{result.arms.len};
     if (arms == 0) return unsupported(last_span, lit_str("missing terminal route arm"));
     const auto tail = arms.max(range_constant<1>()) - range_constant<1>();
-    if (result.arms[tail.index()].route != nullptr &&
-        route_has_extra_matchers(result.arms[tail.index()].route->match)) {
+    const RouteArm& tail_arm = result.arms[tail.index()];
+    // Prove descendant coverage before making the trailing arm unconditional:
+    // an unconditional own-prefix arm must have been placed AND must be the
+    // trailing arm (not an exact-path or header/query-guarded arm), AND an
+    // earlier unconditional exact arm must already cover the bare literal N.
+    if (!saw_own_prefix || tail_arm.exact_match || !tail_arm.has_path_cond ||
+        (tail_arm.route != nullptr && route_has_extra_matchers(tail_arm.route->match))) {
         return unsupported(
             last_span,
-            lit_str("BLOCKED_BY_RUT: a no-route 404 inside a header/query-matched route branch "
-                    "has no RUT form; add a fallback route"));
+            lit_str("BLOCKED_BY_RUT: a no-route 404 inside a route branch has no RUT form; "
+                    "add an unconditional fallback route"));
     }
     result.arms[tail.index()].is_terminal = true;
     if (saw_own_exact) return result;
@@ -1094,11 +1189,19 @@ bool put_arm_condition(Writer& w, const RouteArm& arm) {
                 if (!w.put_cstr("req.header(\"") || !w.put_escaped(hm.name) ||
                     !w.put_cstr(expect_present ? "\") != nil" : "\") == nil"))
                     return false;
+            } else if (hm.invert_match) {
+                // Inverted exact header match: absent OR value != exact_value.
+                if (!w.put_cstr("(req.header(\"") || !w.put_escaped(hm.name) ||
+                    !w.put_cstr("\") == nil || req.header(\"") || !w.put_escaped(hm.name) ||
+                    !w.put_cstr("\").or(\"\") != \"") || !w.put_escaped(hm.exact_value) ||
+                    !w.put_cstr("\")"))
+                    return false;
             } else {
-                if (!w.put_cstr("req.header(\"") || !w.put_escaped(hm.name) ||
-                    !w.put_cstr("\").or(\"\") ") ||
-                    !w.put_cstr(hm.invert_match ? "!= \"" : "== \"") ||
-                    !w.put_escaped(hm.exact_value) || !w.put_cstr("\""))
+                // Exact header match: present AND value == exact_value (absent never matches "").
+                if (!w.put_cstr("(req.header(\"") || !w.put_escaped(hm.name) ||
+                    !w.put_cstr("\") != nil && req.header(\"") || !w.put_escaped(hm.name) ||
+                    !w.put_cstr("\").or(\"\") == \"") || !w.put_escaped(hm.exact_value) ||
+                    !w.put_cstr("\")"))
                     return false;
             }
             wrote_any = true;
@@ -1112,9 +1215,11 @@ bool put_arm_condition(Writer& w, const RouteArm& arm) {
                     !w.put_cstr(qm.present_expected ? "\") != nil" : "\") == nil"))
                     return false;
             } else {
-                if (!w.put_cstr("req.query(\"") || !w.put_escaped(qm.name) ||
+                // Exact query match: present AND value == exact_value (absent never matches "").
+                if (!w.put_cstr("(req.query(\"") || !w.put_escaped(qm.name) ||
+                    !w.put_cstr("\") != nil && req.query(\"") || !w.put_escaped(qm.name) ||
                     !w.put_cstr("\").or(\"\") == \"") || !w.put_escaped(qm.exact_value) ||
-                    !w.put_cstr("\""))
+                    !w.put_cstr("\")"))
                     return false;
             }
             wrote_any = true;
@@ -1351,6 +1456,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         if (cluster.endpoint.address.port == 0u)
             return invalid(cluster.endpoint.address.span,
                            lit_str("endpoint port must be non-zero"));
+        if (cluster.endpoint.address.is_ipv6)
+            return unsupported(
+                cluster.endpoint.address.address_span,
+                lit_str("BLOCKED_BY_RUT: IPv6 upstream endpoints are not yet supported by Rut "
+                        "static upstream declarations"));
         if (cluster.endpoints_len < 0 || cluster.endpoints_len > kMaxEnvoyEndpointsPerCluster)
             return invalid(cluster.span, lit_str("endpoint count exceeds the bounded capacity"));
         if (cluster.endpoints_len > 0 && cluster.endpoints == nullptr)
@@ -1361,6 +1471,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             if (cluster.endpoints[ei.index()].address.port == 0u)
                 return invalid(cluster.endpoints[ei.index()].address.span,
                                lit_str("endpoint port must be non-zero"));
+            if (cluster.endpoints[ei.index()].address.is_ipv6)
+                return unsupported(
+                    cluster.endpoints[ei.index()].address.address_span,
+                    lit_str("BLOCKED_BY_RUT: IPv6 upstream endpoints are not yet supported by Rut "
+                            "static upstream declarations"));
         }
         // `parse_cluster` (src/envoy/parser.cc) guarantees every parsed
         // cluster name is backed, non-empty, and at most `kMaxEnvoyNameLen`
@@ -1472,271 +1587,191 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // `owner_node`'s candidate loop, once `validate` succeeds, rely on that
     // same earlier bound.)
 
-    // direct_response / redirect actions are modeled (RouteActionKind) but
-    // not lowered yet (PR 9/10 lower them). Reject precisely, before the
-    // capability checks below, so a model that would also hit a
-    // BLOCKED_BY_RUT row gets the more specific diagnostic. Route lists with
-    // multiple routes, multiple clusters, `match.path`, and non-root
-    // `match.prefix` are lowered by `build_lowering_plan` below.
-    for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < virtual_host.routes.len; ++i) {
-        const RouteMatch& match = virtual_host.routes[i.index()].match;
-        // Codex round-6 review, ported: the public hand-built-model overload
-        // does not go through the parser, whose `parse_route_match` only
-        // ever produces one of the two declared `RouteMatchKind`
-        // enumerators. Without this explicit check, a forged `match.kind`
-        // outside {Prefix, Path} would skip both branches below (neither
-        // `if` nor `else if` matches it) and reach `build_lowering_plan`
-        // unvalidated, which treats every non-`Path` kind as a `Prefix`
-        // using the untouched (possibly default-empty) `match.prefix`.
-        if (match.kind != RouteMatchKind::Prefix && match.kind != RouteMatchKind::Path)
-            return invalid(match.span, lit_str("match kind is not recognized"));
-        // The JSON parser (`prefix_shape_ok` / `path_shape_ok`,
-        // src/envoy/parser.cc) guarantees every parsed prefix is either "/"
-        // or at least 2 bytes starting and ending with '/', and every parsed
-        // path starts with '/'. A hand-built `Bootstrap` bypasses the parser
-        // entirely: an empty or malformed prefix reaching
-        // `strip_trailing_slash` in `build_lowering_plan` below would
-        // underflow `prefix.len.value() - 1u` into a huge slice length instead of
-        // producing a diagnostic. Revalidate the same shape here so every
-        // caller of the public `Bootstrap` overload fails closed.
-        if (match.kind == RouteMatchKind::Prefix) {
-            const Str prefix = match.prefix;
-            // A length-1 prefix must actually BE "/" (content, not just
-            // length): `strip_trailing_slash` below classifies by length
-            // alone and returns the literal "/" for every length-1 input
-            // (see its own comment for why -- immunity to a caller mutating
-            // the JSON source buffer after parsing but before lowering), so
-            // a hand-built `Bootstrap` with e.g. prefix "x" (`Str{"x", 1}`)
-            // would otherwise be silently accepted and routed as root
-            // instead of failing closed (Codex P2 on PR #695 round 4); a
-            // direct-model `Str{nullptr, 1}` would additionally dereference
-            // `ptr[0]` in the byte-validation loop below without the
-            // `ptr != nullptr` guard here. Content IS still compared for
-            // this one case -- unlike `strip_trailing_slash`'s
-            // length-only return, which only ever needs to produce the
-            // literal "/" once shape_ok has already confirmed the content.
-            const bool shape_ok =
-                (prefix.len.value() == 1u && prefix.ptr != nullptr && prefix.ptr[0] == '/') ||
-                (prefix.len.value() >= 2u && prefix.ptr != nullptr && prefix.ptr[0] == '/' &&
-                 prefix.ptr[(prefix.len - ::rut::range_constant<1>())
-                                .max(::rut::range_constant<0>())
-                                .index()] == '/');
-            if (!shape_ok)
-                return invalid(match.span,
-                               lit_str("route match prefix must be \"/\" or start and end with "
-                                       "\"/\""));
-        } else if (match.kind == RouteMatchKind::Path) {
-            const Str path = match.path;
-            if (path.len == 0u || path.ptr == nullptr || path.ptr[0] != '/')
-                return invalid(match.span, lit_str("route match path must start with \"/\""));
-        } else {
-            // The JSON parser only ever produces `Prefix` or `Path`. A
-            // hand-built `Bootstrap` can set `match.kind` to a value outside
-            // that two-member enum; without this branch it silently falls
-            // through both checks above with no shape validation, and
-            // `build_node_plan` below treats every non-`Path` kind as a
-            // prefix using the untouched (possibly default-empty)
-            // `match.prefix` — reaching `strip_trailing_slash`, underflowing
-            // `prefix.len.value() - 1u`, and producing a huge out-of-bounds view
-            // instead of a diagnostic. Fail closed on the unknown
-            // discriminator here instead.
-            return invalid(match.span, lit_str("route match kind is not recognized"));
-        }
-        const Str text = match.kind == RouteMatchKind::Prefix ? match.prefix : match.path;
-        // `validate_route_match_bytes` (src/envoy/parser.cc) is a private
-        // `Parser` method, so a hand-built `Bootstrap` never goes through
-        // it. Reapply the same byte-set and length bound here so a
-        // caller-supplied prefix/path like "/ok\n..." (or one over 64
-        // bytes) cannot reach `put_escaped`/node-text emission below, which
-        // only escapes `\` and `"`, and produce syntactically invalid --or
-        // merely unintended-- RUT. `kMaxRouteMatchLen` is shared with the
-        // parser via `include/rut/envoy/parser.h` so the two bounds can't
-        // drift apart.
-        if (text.len > kMaxRouteMatchLen)
-            return unsupported(match.span, lit_str("route match value exceeds 64 bytes"));
-        const char* const end = text.ptr + text.len.value();
-        for (const char* p = text.ptr; p != end; ++p) {
-            const auto b = byte_value(*p);
-            // `"` and `\` are additionally excluded here (beyond the parser's
-            // own `route_match_byte_ok`, src/envoy/parser.cc): `put_escaped`
-            // below inserts a `\` before either byte so the emitted RUT
-            // string literal cannot break out early, but the RUT lexer
-            // (src/compiler/lexer.cc) never decodes that escape -- it only
-            // skips `\`+next-byte pairs while scanning for the closing
-            // quote, and keeps BOTH bytes verbatim in `Token::text`, which
-            // `parse_primary`'s `StrLit` case and `parse_route_entry`'s
-            // `item.route.path` assignment then copy unchanged. A path like
-            // `/a"b` would therefore round-trip through this converter as
-            // the five-byte runtime string `/a\"b`, not the original four
-            // bytes, so `req.pathOnly == "..."` / `route "..."` comparisons
-            // would never match the real request (Codex P2 on PR #695 round
-            // 4). The JSON-parsed path already can't carry these bytes --
-            // `plain_string` rejects any escaped JSON string outright -- so
-            // this only ever fires for a hand-built `Bootstrap` caller.
-            const bool byte_ok = b >= 0x21u && b <= 0x7eu && *p != '?' && *p != '#' && *p != '%' &&
-                                 *p != '"' && *p != '\\';
-            if (!byte_ok)
-                return unsupported(match.span,
-                                   lit_str("route match value must be printable ASCII excluding "
-                                           "?, #, %, \", and \\"));
-        }
-        // Codex sweep-11 review (P2): `parse_route_match` (src/envoy/
-        // parser.cc) additionally rejects any match whose EFFECTIVE,
-        // per-kind length exceeds `kMaxDispatchableMatchLen` (62 bytes,
-        // stricter than the 64-byte outer ceiling just checked above) --
-        // see that constant's doc comment in include/rut/envoy/parser.h for
-        // why a longer node/exact-path text lets a crafted over-length
-        // request's dispatch-time truncation collide with this node's own
-        // literal. A hand-built or mutated `Bootstrap` never goes through
-        // `parse_route_match`, so without this the public overload would
-        // accept a 63-byte exact path or a 64-byte slash-terminated prefix
-        // that the JSON-parsing overload always rejects, breaking the
-        // documented fail-closed guarantee. `dispatchable_match_len` is the
-        // same shared helper the parser calls, so the two bounds can never
-        // drift apart.
-        if (dispatchable_match_len(match) > kMaxDispatchableMatchLen)
-            return unsupported(
-                match.span,
-                match.kind == RouteMatchKind::Prefix
-                    ? lit_str("prefix exceeds the dispatchable node length (62 bytes after the "
-                              "trailing slash is stripped); the runtime's request-path buffer "
-                              "cannot distinguish a longer request from this node's own literal")
-                    : lit_str("path exceeds the dispatchable node length (62 bytes); the "
-                              "runtime's request-path buffer cannot distinguish a longer request "
-                              "from this literal"));
-        // Only a `prefix` match's text ever becomes a RUT route declaration
-        // (`route "<node_text>" { ... }`, via `strip_trailing_slash` in
-        // `build_lowering_plan` below): an exact `path` match is never
-        // emitted as a route declaration -- `build_node_plan` only ever
-        // compares it as a string literal (`req.pathOnly == "..."`) or
-        // drops it entirely behind an ancestor's terminal arm -- so it
-        // carries neither of the two risks below and must not be rejected
-        // for them.
-        if (match.kind == RouteMatchKind::Prefix) {
-            // Envoy treats every byte of a `prefix` literally, but a
-            // generated RUT node interprets any segment beginning with ':'
-            // as a route parameter (include/rut/runtime/route_trie.h): a
-            // prefix like "/:tenant/" would emit `route "/:tenant"`, which
-            // then captures and forwards `/anything/x` where Envoy finds no
-            // matching route at all. Reject rather than silently change the
-            // match semantics.
-            for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
-                if (*p == '/' && p[1] == ':')
+    // Validate every route in a virtual host (shared across vhost 0 and all
+    // extra virtual hosts so literal-prefix, dispatch-length, redirect, and
+    // action invariants are enforced identically for every virtual host).
+    auto validate_vhost_routes = [&](const VhostView& vh) -> FrontendResult<bool> {
+        for (::safecpp::range_int<0, kMaxEnvoyRoutes + 1> ri; ri < vh.routes_len; ++ri) {
+            const RouteMatch& match = vh.routes[ri.index()].match;
+            if (match.kind != RouteMatchKind::Prefix && match.kind != RouteMatchKind::Path)
+                return invalid(match.span, lit_str("match kind is not recognized"));
+            if (match.kind == RouteMatchKind::Prefix) {
+                const Str prefix = match.prefix;
+                const bool shape_ok =
+                    (prefix.len.value() == 1u && prefix.ptr != nullptr && prefix.ptr[0] == '/') ||
+                    (prefix.len.value() >= 2u && prefix.ptr != nullptr && prefix.ptr[0] == '/' &&
+                     prefix.ptr[(prefix.len - ::rut::range_constant<1>())
+                                    .max(::rut::range_constant<0>())
+                                    .index()] == '/');
+                if (!shape_ok)
+                    return invalid(
+                        match.span,
+                        lit_str("route match prefix must be \"/\" or start and end with \"/\""));
+            } else {
+                const Str path = match.path;
+                if (path.len == 0u || path.ptr == nullptr || path.ptr[0] != '/')
+                    return invalid(match.span, lit_str("route match path must start with \"/\""));
+            }
+            const Str text = match.kind == RouteMatchKind::Prefix ? match.prefix : match.path;
+            if (text.len > kMaxRouteMatchLen)
+                return unsupported(match.span, lit_str("route match value exceeds 64 bytes"));
+            const char* const end = text.ptr + text.len.value();
+            for (const char* p = text.ptr; p != end; ++p) {
+                const auto b = byte_value(*p);
+                const bool byte_ok = b >= 0x21u && b <= 0x7eu && *p != '?' && *p != '#' &&
+                                     *p != '%' && *p != '"' && *p != '\\';
+                if (!byte_ok)
                     return unsupported(
                         match.span,
-                        lit_str("route match segments beginning with \":\" would become a RUT "
-                                "route parameter, not a literal match; not lowered"));
+                        lit_str("route match value must be printable ASCII excluding "
+                                "?, #, %, \", and \\"));
             }
-            // A prefix containing an internal "//" collapses, in Rut's
-            // route trie (route_trie.h: "empty segments are dropped, so
-            // \"/api//v1\" == \"/api/v1\""), to the same node text as its
-            // single-slash form, but this converter treats the two Str
-            // values as distinct declared nodes. A bootstrap that ever
-            // declared both forms would therefore emit two RUT route
-            // declarations the runtime resolves as one (build order decides
-            // which wins), silently dropping one route. Reject the
-            // directly-detectable case -- the configured text itself
-            // containing "//" -- here; a request path reaching an
-            // already-distinct declared node via slash collapsing (no
-            // "//" in any declared text) is the separate, broader
-            // divergence already recorded as NOT_IMPLEMENTED in
-            // docs/envoy-compatibility.md ("Path normalization").
-            for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
-                if (*p == '/' && p[1] == '/')
-                    return unsupported(
-                        match.span,
-                        lit_str("route match prefix contains \"//\", which Rut's route trie "
-                                "collapses; not lowered"));
-            }
-        }
-
-        const RouteAction& action = virtual_host.routes[i.index()].action;
-        if (action.kind == RouteActionKind::DirectResponse) {
-            if (action.direct_response.status < 200u || action.direct_response.status > 599u)
-                return invalid(action.direct_response.span,
-                               lit_str("direct_response status must be in 200..599"));
-            if (action.direct_response.has_body && action.direct_response.inline_string.len > 4096u)
-                return unsupported(action.direct_response.span,
-                                   lit_str("inline_string exceeds 4096 bytes"));
-            continue;
-        }
-        if (action.kind == RouteActionKind::Redirect) {
-            const u16 code =
-                action.redirect.response_code == 0u ? 301u : action.redirect.response_code;
-            if (code != 301u && code != 302u && code != 303u && code != 307u && code != 308u)
-                return invalid(action.redirect.span,
-                               lit_str("redirect response_code must be 301, 302, 303, 307, or "
-                                       "308"));
-            if (action.redirect.https_redirect && action.redirect.host_redirect.len == 0u) {
-                const Str* doms = nullptr;
-                i64 dlen = 0;
-                VhostView vh0{virtual_host.name,
-                              virtual_host.name_span,
-                              virtual_host.domains,
-                              virtual_host.domains_len,
-                              virtual_host.domains_span,
-                              virtual_host.routes.data,
-                              virtual_host.routes.len,
-                              virtual_host.span};
-                vhost_domains(vh0, &doms, &dlen);
-                for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen; ++di) {
-                    if (!is_concrete_domain(doms[di.index()]))
+            if (dispatchable_match_len(match) > kMaxDispatchableMatchLen)
+                return unsupported(
+                    match.span,
+                    match.kind == RouteMatchKind::Prefix
+                        ? lit_str("prefix exceeds the dispatchable node length (62 bytes after "
+                                  "the trailing slash is stripped); the runtime's request-path "
+                                  "buffer cannot distinguish a longer request from this node's "
+                                  "own literal")
+                        : lit_str("path exceeds the dispatchable node length (62 bytes); the "
+                                  "runtime's request-path buffer cannot distinguish a longer "
+                                  "request from this literal"));
+            if (match.kind == RouteMatchKind::Prefix) {
+                for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
+                    if (*p == '/' && p[1] == ':')
                         return unsupported(
-                            action.redirect.span,
-                            lit_str("https_redirect without host_redirect on a wildcard virtual "
-                                    "host has no static Location target"));
+                            match.span,
+                            lit_str("route match segments beginning with \":\" would become a "
+                                    "RUT route parameter, not a literal match; not lowered"));
+                }
+                for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
+                    if (*p == '/' && p[1] == '/')
+                        return unsupported(
+                            match.span,
+                            lit_str("route match prefix contains \"//\", which Rut's route trie "
+                                    "collapses; not lowered"));
                 }
             }
-            continue;
-        }
-        if (action.kind != RouteActionKind::Forward)
-            return invalid(action.span, lit_str("route action kind is not recognized"));
-        if (action.prefix_rewrite.len > 0u && action.host_rewrite_literal.len > 0u)
-            return unsupported(
-                action.span,
-                lit_str("combining prefix_rewrite and host_rewrite_literal on one route is not "
-                        "supported"));
-        if (action.weighted_clusters_len > 0) {
-            if (action.weighted_clusters == nullptr ||
-                action.weighted_clusters_len > kMaxEnvoyWeightedClusters)
-                return invalid(action.weighted_clusters_span,
-                               lit_str("invalid weighted_clusters list"));
-            for (::safecpp::range_int<0, kMaxEnvoyWeightedClusters + 1> wi;
-                 wi < action.weighted_clusters_len;
-                 ++wi) {
-                const WeightedClusterEntry& wc = action.weighted_clusters[wi.index()];
-                if (wc.name.len == 0u || wc.name.ptr == nullptr)
-                    return invalid(wc.name_span,
-                                   lit_str("weighted cluster name must be a non-empty string"));
-                bool declared = false;
-                for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < model.clusters.len; ++j) {
-                    if (wc.name.eq(model.clusters[j.index()].name)) {
-                        declared = true;
-                        break;
+
+            const RouteAction& action = vh.routes[ri.index()].action;
+            if (action.kind == RouteActionKind::DirectResponse) {
+                if (action.direct_response.status < 200u || action.direct_response.status > 599u)
+                    return invalid(action.direct_response.span,
+                                   lit_str("direct_response status must be in 200..599"));
+                if (action.direct_response.has_body &&
+                    action.direct_response.inline_string.len > 4096u)
+                    return unsupported(action.direct_response.span,
+                                       lit_str("inline_string exceeds 4096 bytes"));
+                continue;
+            }
+            if (action.kind == RouteActionKind::Redirect) {
+                const Redirect& redir = action.redirect;
+                const u16 code = redir.response_code == 0u ? 301u : redir.response_code;
+                if (code != 301u && code != 302u && code != 303u && code != 307u && code != 308u)
+                    return invalid(
+                        redir.span,
+                        lit_str("redirect response_code must be 301, 302, 303, 307, or 308"));
+                if (redir.prefix_rewrite.len > 0u)
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: redirect prefix_rewrite requires preserving the "
+                                "unmatched request path suffix, which static Rut redirects cannot "
+                                "express"));
+                if (redir.path_redirect.len == 0u)
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: redirect without path_redirect must preserve the "
+                                "original request path, which static Rut redirects cannot "
+                                "express"));
+                if (redir.host_redirect.len > 0u && !redir.strip_query)
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: host_redirect without strip_query: true must "
+                                "preserve the request query string, which static Rut host "
+                                "redirects cannot express"));
+                if (redir.https_redirect && !redir.strip_query)
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: https_redirect without strip_query: true must "
+                                "preserve the request query string, which static Rut redirects "
+                                "cannot express"));
+                if (redir.https_redirect && redir.host_redirect.len == 0u) {
+                    const Str* doms = nullptr;
+                    i64 dlen = 0;
+                    vhost_domains(vh, &doms, &dlen);
+                    for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen;
+                         ++di) {
+                        if (!is_concrete_domain(doms[di.index()]))
+                            return unsupported(
+                                redir.span,
+                                lit_str("https_redirect without host_redirect on a wildcard "
+                                        "virtual host has no static Location target"));
                     }
                 }
-                if (!declared)
-                    return invalid(wc.name_span,
-                                   lit_str("weighted cluster does not name a declared cluster"));
+                continue;
             }
-            continue;
-        }
-        if (action.cluster.len == 0u || action.cluster.ptr == nullptr)
-            return invalid(action.cluster_span,
-                           lit_str("route cluster must be a non-empty string"));
-        if (action.cluster.len > kMaxEnvoyNameLen)
-            return unsupported(action.cluster_span, lit_str("name exceeds the bounded length"));
-        bool declared = false;
-        for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < model.clusters.len; ++j) {
-            if (action.cluster.eq(model.clusters[j.index()].name)) {
-                declared = true;
-                break;
+            if (action.kind != RouteActionKind::Forward)
+                return invalid(action.span, lit_str("route action kind is not recognized"));
+            if (action.prefix_rewrite.len > 0u && action.host_rewrite_literal.len > 0u)
+                return unsupported(
+                    action.span,
+                    lit_str("combining prefix_rewrite and host_rewrite_literal on one route is "
+                            "not supported"));
+            if (action.weighted_clusters_len > 0) {
+                if (action.weighted_clusters == nullptr ||
+                    action.weighted_clusters_len > kMaxEnvoyWeightedClusters)
+                    return invalid(action.weighted_clusters_span,
+                                   lit_str("invalid weighted_clusters list"));
+                for (::safecpp::range_int<0, kMaxEnvoyWeightedClusters + 1> wi;
+                     wi < action.weighted_clusters_len;
+                     ++wi) {
+                    const WeightedClusterEntry& wc = action.weighted_clusters[wi.index()];
+                    if (wc.name.len == 0u || wc.name.ptr == nullptr)
+                        return invalid(wc.name_span,
+                                       lit_str("weighted cluster name must be a non-empty string"));
+                    bool declared = false;
+                    for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < model.clusters.len; ++j) {
+                        if (wc.name.eq(model.clusters[j.index()].name)) {
+                            declared = true;
+                            break;
+                        }
+                    }
+                    if (!declared)
+                        return invalid(wc.name_span,
+                                       lit_str("weighted cluster does not name a declared "
+                                               "cluster"));
+                }
+                continue;
             }
+            if (action.cluster.len == 0u || action.cluster.ptr == nullptr)
+                return invalid(action.cluster_span,
+                               lit_str("route cluster must be a non-empty string"));
+            if (action.cluster.len > kMaxEnvoyNameLen)
+                return unsupported(action.cluster_span, lit_str("name exceeds the bounded length"));
+            bool declared = false;
+            for (::safecpp::range_int<0, UINT32_MAX + 1LL> j; j < model.clusters.len; ++j) {
+                if (action.cluster.eq(model.clusters[j.index()].name)) {
+                    declared = true;
+                    break;
+                }
+            }
+            if (!declared)
+                return invalid(action.cluster_span,
+                               lit_str("route cluster does not name a declared cluster"));
         }
-        if (!declared)
-            return invalid(action.cluster_span,
-                           lit_str("route cluster does not name a declared cluster"));
-    }
+        return true;
+    };
+
+    const VhostView primary_vh{virtual_host.name,
+                               virtual_host.name_span,
+                               virtual_host.domains,
+                               virtual_host.domains_len,
+                               virtual_host.domains_span,
+                               virtual_host.routes.data,
+                               virtual_host.routes.len,
+                               virtual_host.span};
+    if (auto r = validate_vhost_routes(primary_vh); !r) return r;
     // PR #692 round-9 review, ported to the route-list model: validation
     // never checked that parsing established `domains: ["*"]` on the
     // virtual host. A hand-built `Bootstrap`, or a parsed copy with
@@ -1869,16 +1904,10 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     if (rc.extra_virtual_hosts_len > 0 && rc.extra_virtual_hosts == nullptr)
         return invalid(rc.span, lit_str("extra_virtual_hosts pointer is null"));
 
-    // Collect all virtual host views for unified domain uniqueness and timeout checks.
+    // Collect all virtual host views and run the full route-match/action
+    // validator on every extra virtual host too.
     FixedVec<VhostView, kMaxEnvoyVirtualHosts> vhosts{};
-    vhosts.push(VhostView{virtual_host.name,
-                          virtual_host.name_span,
-                          virtual_host.domains,
-                          virtual_host.domains_len,
-                          virtual_host.domains_span,
-                          virtual_host.routes.data,
-                          virtual_host.routes.len,
-                          virtual_host.span});
+    vhosts.push(primary_vh);
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < rc.extra_virtual_hosts_len;
          ++vi) {
         const ExtraVirtualHost& evh = rc.extra_virtual_hosts[vi.index()];
@@ -1890,63 +1919,22 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             return invalid(evh.span, lit_str("virtual host domains is required"));
         if (evh.routes_len <= 0 || evh.routes_len > kMaxEnvoyRoutes || evh.routes == nullptr)
             return invalid(evh.span, lit_str("virtual host routes is invalid"));
-        for (::safecpp::range_int<0, kMaxEnvoyRoutes + 1> ri; ri < evh.routes_len; ++ri) {
-            const Route& r = evh.routes[ri.index()];
-            if (r.action.kind == RouteActionKind::Forward) {
-                if (r.action.prefix_rewrite.len > 0u && r.action.host_rewrite_literal.len > 0u)
-                    return unsupported(
-                        r.action.span,
-                        lit_str("combining prefix_rewrite and host_rewrite_literal on one route "
-                                "is not supported"));
-                if (r.action.weighted_clusters_len > 0) {
-                    if (r.action.weighted_clusters == nullptr)
-                        return invalid(r.action.weighted_clusters_span,
-                                       lit_str("invalid weighted_clusters list"));
-                } else {
-                    if (r.action.cluster.len == 0u || r.action.cluster.ptr == nullptr)
-                        return invalid(r.action.cluster_span,
-                                       lit_str("route cluster must be a non-empty string"));
-                    if (cluster_index_of(model, r.action.cluster) >= model.clusters.len)
-                        return invalid(r.action.cluster_span,
-                                       lit_str("route cluster does not name a declared cluster"));
-                }
-            } else if (r.action.kind == RouteActionKind::Redirect) {
-                if (r.action.redirect.https_redirect && r.action.redirect.host_redirect.len == 0u) {
-                    const Str* doms = nullptr;
-                    i64 dlen = 0;
-                    VhostView ev{evh.name,
-                                 evh.name_span,
-                                 evh.domains,
-                                 evh.domains_len,
-                                 evh.domains_span,
-                                 evh.routes,
-                                 evh.routes_len,
-                                 evh.span};
-                    vhost_domains(ev, &doms, &dlen);
-                    for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen;
-                         ++di) {
-                        if (!is_concrete_domain(doms[di.index()]))
-                            return unsupported(
-                                r.action.redirect.span,
-                                lit_str("https_redirect without host_redirect on a wildcard "
-                                        "virtual host has no static Location target"));
-                    }
-                }
-            } else if (r.action.kind != RouteActionKind::DirectResponse) {
-                return invalid(r.action.span, lit_str("route action kind is not recognized"));
-            }
-        }
-        vhosts.push(VhostView{evh.name,
-                              evh.name_span,
-                              evh.domains,
-                              evh.domains_len,
-                              evh.domains_span,
-                              evh.routes,
-                              evh.routes_len,
-                              evh.span});
+        const VhostView ev{evh.name,
+                           evh.name_span,
+                           evh.domains,
+                           evh.domains_len,
+                           evh.domains_span,
+                           evh.routes,
+                           evh.routes_len,
+                           evh.span};
+        if (auto r = validate_vhost_routes(ev); !r) return r;
+        vhosts.push(ev);
     }
 
-    // Check duplicate domains across all virtual hosts.
+    // Check duplicate domains across all virtual hosts and bound total emitted
+    // non-wildcard @host scopes by RouteConfig::kMaxHostScopes (16).
+    constexpr i64 kMaxRutHostScopes = 16;
+    i64 emitted_host_scopes = 0;
     FixedVec<Str, kMaxEnvoyVirtualHosts * kMaxEnvoyDomainsPerVhost> seen_domains{};
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
         const Str* doms = nullptr;
@@ -1963,6 +1951,13 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             if (!seen_domains.push(doms[di.index()]))
                 return unsupported(vhosts[vi.index()].domains_span,
                                    lit_str("too many virtual host domains"));
+            if (!doms[di.index()].eq(lit_str("*"))) {
+                if (!try_add_to(&emitted_host_scopes, 1) || emitted_host_scopes > kMaxRutHostScopes)
+                    return unsupported(
+                        vhosts[vi.index()].domains_span,
+                        lit_str("BLOCKED_BY_RUT: more than 16 distinct non-wildcard @host scopes "
+                                "exceed Rut's RouteConfig::kMaxHostScopes limit"));
+            }
         }
     }
 
@@ -2222,7 +2217,18 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
         if (!writer.put_cstr("]\n}\n")) return fail_overflow();
     }
 
-    if (!put_unmatched(writer)) return fail_overflow();
+    const bool has_any_upstream = model.clusters.len > 0u || weighted_table.entries.len > 0u;
+    if (has_any_upstream && !put_unmatched(writer)) return fail_overflow();
+
+    bool has_wildcard_vhost = false;
+    for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
+        const Str* doms = nullptr;
+        i64 dlen = 0;
+        vhost_domains(vhosts[vi.index()], &doms, &dlen);
+        for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen; ++di) {
+            if (doms[di.index()].eq(lit_str("*"))) has_wildcard_vhost = true;
+        }
+    }
 
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
         const VhostView& vh = vhosts[vi.index()];
@@ -2235,6 +2241,8 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
         vhost_domains(vh, &doms, &dlen);
         for (::safecpp::range_int<0, kMaxEnvoyDomainsPerVhost + 1> di; di < dlen; ++di) {
             const Str domain = doms[di.index()];
+            const bool is_wildcard = domain.eq(lit_str("*"));
+            bool emitted_root = false;
             for (::safecpp::range_int<0, kMaxEnvoyRoutes + 2> ni; ni < nodes.emit_nodes.len; ++ni) {
                 const Str node_text = nodes.emit_nodes[ni.index()];
                 const bool is_root = node_text.eq(lit_str("/"));
@@ -2242,6 +2250,7 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                     node_text, is_root, vh, nodes.node_candidates, model, &weighted_routes);
                 if (!planned) return core::make_unexpected(planned.error());
                 if (planned.value().omit) continue;
+                if (is_root) emitted_root = true;
                 const RouteArms& arms = planned.value().arms;
                 if (planned.value().needs_exact_fallback && !put_route_exact_404(writer, node_text))
                     return fail_overflow();
@@ -2252,8 +2261,17 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
                 if (!put_route_node(writer, node_text, arms, model, domain, "", 0u))
                     return fail_overflow();
             }
+            // Prevent path misses on a non-wildcard virtual host from falling
+            // through to a wildcard "*" virtual host in RouteConfig::match_canonical.
+            if (!is_wildcard && has_wildcard_vhost && !emitted_root) {
+                if (!writer.put_cstr("@host(\"") || !writer.put_escaped(domain) ||
+                    !writer.put_cstr("\")\nroute \"/\" {\n    return response(404)\n}\n"))
+                    return fail_overflow();
+            }
         }
     }
+
+    if (!has_any_upstream && !put_unmatched(writer)) return fail_overflow();
 
     return output;
 }
@@ -2599,9 +2617,10 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                         Span{});
     if (report.ipv6_endpoint_count > 0)
         add_report_item(&report,
-                        CompatibilityStatus::Supported,
+                        CompatibilityStatus::Unsupported,
                         lit_str("ipv6_endpoints"),
-                        lit_str("dual-stack bracketed IPv6 upstream targets"),
+                        lit_str("IPv6 upstream endpoints are not yet supported by Rut static "
+                                "upstream declarations"),
                         Span{});
 
     // Authoritative check: run the full parser + lowering pipeline so

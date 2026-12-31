@@ -3397,7 +3397,8 @@ TEST(envoy_convert, e2_multi_endpoint_ipv4_and_ipv6_dual_stack) {
               std::string::npos);
         CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
     }
-    // IPv6 dual-stack cluster emits bracketed [::1]:8080 alongside IPv4.
+    // IPv6 dual-stack cluster parses cleanly, fails closed in static .rut
+    // emission, and is classified as unsupported (convertible: false) in --report.
     {
         const std::string clusters = R"([{
 "name": "dual",
@@ -3417,12 +3418,15 @@ TEST(envoy_convert, e2_multi_endpoint_ipv4_and_ipv6_dual_stack) {
         auto parsed = envoy::parse_bootstrap_json(str(text), doc);
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
-        REQUIRE(*lowered);
-        const std::string emitted = to_string(lowered->value().view());
-        CHECK(emitted.find("listen :8080\n") != std::string::npos);
-        CHECK(emitted.find(
-                  "backends: [\"[::1]:8080\", \"127.0.0.1:8081\", \"[2001:db8::1]:8443\"]") !=
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("IPv6 upstream endpoints") !=
               std::string::npos);
+
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+        CHECK_EQ(report.value().ipv6_endpoint_count, 2);
+        CHECK_GE(report.value().unsupported_count, 1);
     }
 }
 
@@ -3432,8 +3436,8 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     const std::string routes = R"([
 {"match": {"path": "/health"}, "direct_response": {"status": 200, "body": {"inline_string": "healthy"}}},
 {"match": {"path": "/old"}, "redirect": {"path_redirect": "/new", "response_code": "MOVED_PERMANENTLY"}},
-{"match": {"path": "/ext"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "/guide", "response_code": "FOUND"}},
-{"match": {"path": "/tls"}, "redirect": {"host_redirect": "secure.example.com", "prefix_rewrite": "/login", "https_redirect": true, "response_code": "TEMPORARY_REDIRECT"}},
+{"match": {"path": "/ext"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "/guide", "strip_query": true, "response_code": "FOUND"}},
+{"match": {"path": "/tls"}, "redirect": {"host_redirect": "secure.example.com", "path_redirect": "/login", "https_redirect": true, "strip_query": true, "response_code": "TEMPORARY_REDIRECT"}},
 {"match": {"prefix": "/api/"}, "route": {"cluster": "v1", "prefix_rewrite": "/v1/", "timeout": "0s"}},
 {"match": {"prefix": "/host/"}, "route": {"cluster": "v2", "host_rewrite_literal": "origin.internal", "timeout": "0s"}},
 {"match": {"prefix": "/"}, "route": {"weighted_clusters": {"clusters": [{"name": "v1", "weight": 80}, {"name": "v2", "weight": 20}]}, "timeout": "0s"}}
@@ -3446,6 +3450,8 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     REQUIRE(*lowered);
     const std::string emitted = to_string(lowered->value().view());
     CHECK(emitted.find("upstream envoy_weighted_0") != std::string::npos);
+    CHECK(emitted.find("backends: [\"127.0.0.1:9201\": 4, \"127.0.0.1:9202\": 1]") !=
+          std::string::npos);
     CHECK(emitted.find("return response(200, body: \"healthy\")") != std::string::npos);
     CHECK(emitted.find("target_path: \"/new\"") != std::string::npos);
     CHECK(emitted.find("static_authority: \"docs.example.com\"") != std::string::npos);
@@ -3518,7 +3524,8 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
     REQUIRE(*lowered);
     const std::string emitted = to_string(lowered->value().view());
     CHECK(emitted.find("@host(\"api.example.com\")") != std::string::npos);
-    CHECK(emitted.find("req.header(\"X-Canary\").or(\"\") == \"true\"") != std::string::npos);
+    CHECK(emitted.find("(req.header(\"X-Canary\") != nil && req.header(\"X-Canary\").or(\"\") == "
+                       "\"true\")") != std::string::npos);
     CHECK(emitted.find("req.query(\"debug\") != nil") != std::string::npos);
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
@@ -3542,7 +3549,7 @@ TEST(envoy_convert, e2_invalid_combinations_fail_closed) {
     {
         const std::string clusters = "[" + cluster_json("c1", 9401) + "]";
         const std::string routes =
-            R"([{"match": {"prefix": "/"}, "redirect": {"https_redirect": true}}])";
+            R"([{"match": {"prefix": "/"}, "redirect": {"path_redirect": "/login", "https_redirect": true, "strip_query": true}}])";
         const std::string text = route_list_json(routes, clusters);
         static envoy::JsonDocument doc;
         auto parsed = envoy::parse_bootstrap_json(str(text), doc);
@@ -3551,6 +3558,252 @@ TEST(envoy_convert, e2_invalid_combinations_fail_closed) {
         REQUIRE_FALSE(*lowered);
         CHECK(to_string(lowered->error().detail).find("https_redirect without host_redirect") !=
               std::string::npos);
+    }
+}
+
+TEST(envoy_convert, e2_codex_review_weighted_lcm_scaling) {
+    // 50/50 split between cluster A (2 endpoints, weights 1,1) and cluster B
+    // (1 endpoint, weight 1) must produce reduced weights 1, 1, 2 (50% A, 50% B).
+    const std::string clusters = R"([
+{"name": "a", "type": "STATIC", "connect_timeout": "5s",
+ "load_assignment": {"cluster_name": "a", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9501}}}},
+   {"endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9502}}}}
+ ]}]}},
+{"name": "b", "type": "STATIC", "connect_timeout": "5s",
+ "load_assignment": {"cluster_name": "b", "endpoints": [{"lb_endpoints": [
+   {"endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9503}}}}
+ ]}]}}
+])";
+    const std::string routes = R"([
+{"match": {"prefix": "/"}, "route": {"weighted_clusters": {"clusters": [
+  {"name": "a", "weight": 50}, {"name": "b", "weight": 50}
+]}, "timeout": "0s"}}
+])";
+    const std::string text = route_list_json(routes, clusters);
+    static envoy::JsonDocument doc;
+    auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+    REQUIRE(parsed);
+    auto* lowered = lower_heap(parsed.value());
+    REQUIRE(*lowered);
+    const std::string emitted = to_string(lowered->value().view());
+    CHECK(emitted.find(
+              "backends: [\"127.0.0.1:9501\": 1, \"127.0.0.1:9502\": 1, \"127.0.0.1:9503\": 2]") !=
+          std::string::npos);
+    CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+}
+
+TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validation) {
+    // Non-wildcard vhost without a root "/" catch-all coexisting with "*"
+    // must emit a host-scoped root 404 barrier so path misses don't fall
+    // through to the wildcard vhost.
+    {
+        const std::string text = R"({
+"static_resources": {
+"listeners": [{
+  "name": "ingress",
+  "address": {"socket_address": {"address": "0.0.0.0", "port_value": 8080}},
+  "filter_chains": [{"filters": [{
+    "name": "envoy.filters.network.http_connection_manager",
+    "typed_config": {
+      "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+      "stat_prefix": "ingress",
+      "codec_type": "HTTP1",
+      "generate_request_id": false,
+      "route_config": {
+        "name": "multi",
+        "virtual_hosts": [
+          {"name": "api", "domains": ["api.example.com"], "routes": [
+            {"match": {"path": "/api"}, "direct_response": {"status": 200}},
+            {"match": {"prefix": "/api/"}, "direct_response": {"status": 200}}
+          ]},
+          {"name": "wild", "domains": ["*"], "routes": [
+            {"match": {"prefix": "/"}, "direct_response": {"status": 201}}
+          ]}
+        ]
+      },
+      "http_filters": [{
+        "name": "envoy.filters.http.router",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+          "suppress_envoy_headers": true
+        }
+      }]
+    }
+  }]}]
+}]
+}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE(*lowered);
+        const std::string emitted = to_string(lowered->value().view());
+        CHECK(emitted.find(
+                  "@host(\"api.example.com\")\nroute \"/\" {\n    return response(404)\n}") !=
+              std::string::npos);
+        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+    }
+    // Extra virtual host #1 with parameter-like prefix "/:tenant/" must fail closed.
+    {
+        const std::string text = R"({
+"static_resources": {
+"listeners": [{
+  "name": "ingress",
+  "address": {"socket_address": {"address": "0.0.0.0", "port_value": 8080}},
+  "filter_chains": [{"filters": [{
+    "name": "envoy.filters.network.http_connection_manager",
+    "typed_config": {
+      "@type": "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",
+      "stat_prefix": "ingress",
+      "codec_type": "HTTP1",
+      "generate_request_id": false,
+      "route_config": {
+        "name": "multi",
+        "virtual_hosts": [
+          {"name": "v0", "domains": ["a.example.com"], "routes": [
+            {"match": {"prefix": "/"}, "direct_response": {"status": 200}}
+          ]},
+          {"name": "v1", "domains": ["b.example.com"], "routes": [
+            {"match": {"prefix": "/:tenant/"}, "direct_response": {"status": 200}},
+            {"match": {"prefix": "/"}, "direct_response": {"status": 404}}
+          ]}
+        ]
+      },
+      "http_filters": [{
+        "name": "envoy.filters.http.router",
+        "typed_config": {
+          "@type": "type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",
+          "suppress_envoy_headers": true
+        }
+      }]
+    }
+  }]}]
+}]
+}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("route parameter") != std::string::npos);
+    }
+    // 17 distinct non-wildcard @host scopes exceed RouteConfig::kMaxHostScopes (16).
+    {
+        std::string vhosts = "[";
+        for (int i = 0; i < 3; ++i) {
+            if (i > 0) vhosts += ",";
+            vhosts += "{\"name\": \"vh" + std::to_string(i) + "\", \"domains\": [";
+            const int count = (i < 2) ? 6 : 5;  // 6 + 6 + 5 = 17 distinct domains
+            for (int d = 0; d < count; ++d) {
+                if (d > 0) vhosts += ",";
+                vhosts += "\"h" + std::to_string(i * 6 + d) + ".example.com\"";
+            }
+            vhosts +=
+                "], \"routes\": [{\"match\": {\"prefix\": \"/\"}, \"direct_response\": "
+                "{\"status\": 200}}]}";
+        }
+        vhosts += "]";
+        const std::string text =
+            R"({"static_resources":{"listeners":[{"name":"ingress",)"
+            R"("address":{"socket_address":{"address":"0.0.0.0","port_value":8080}},)"
+            R"("filter_chains":[{"filters":[{"name":"envoy.filters.network.http_connection_manager",)"
+            R"("typed_config":{"@type":"type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager",)"
+            R"("stat_prefix":"ingress","codec_type":"HTTP1","generate_request_id":false,)"
+            R"("route_config":{"name":"m","virtual_hosts":)" +
+            vhosts +
+            R"(},"http_filters":[{"name":"envoy.filters.http.router","typed_config":{)"
+            R"("@type":"type.googleapis.com/envoy.extensions.filters.http.router.v3.Router",)"
+            R"("suppress_envoy_headers":true}}]}}]}]}]}})";
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("kMaxHostScopes") != std::string::npos);
+
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+    }
+}
+
+TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_coverage) {
+    // Redirect with prefix_rewrite fails closed (cannot preserve dynamic path suffix).
+    {
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "redirect": {"prefix_rewrite": "/v2/", "host_redirect": "docs.example.com", "strip_query": true}}])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("redirect prefix_rewrite") !=
+              std::string::npos);
+    }
+    // Redirect omitting path_redirect fails closed (cannot preserve original request path).
+    {
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "redirect": {"host_redirect": "docs.example.com", "strip_query": true}}])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("without path_redirect") !=
+              std::string::npos);
+    }
+    // host_redirect without strip_query: true fails closed (cannot preserve query).
+    {
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "/guide"}}])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("host_redirect without strip_query") !=
+              std::string::npos);
+    }
+    // Exact empty header matcher and inverted exact header matcher preserve
+    // presence semantics and compile cleanly through rut_compiler.
+    {
+        const std::string routes = R"([
+{"match": {"prefix": "/", "headers": [{"name": "X-Empty", "exact_match": ""}]}, "direct_response": {"status": 200}},
+{"match": {"prefix": "/", "headers": [{"name": "X-Role", "exact_match": "admin", "invert_match": true}]}, "direct_response": {"status": 403}},
+{"match": {"prefix": "/"}, "direct_response": {"status": 204}}
+])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE(*lowered);
+        const std::string emitted = to_string(lowered->value().view());
+        CHECK(emitted.find("(req.header(\"X-Empty\") != nil && req.header(\"X-Empty\").or(\"\") "
+                           "== \"\")") != std::string::npos);
+        CHECK(emitted.find("(req.header(\"X-Role\") == nil || req.header(\"X-Role\").or(\"\") != "
+                           "\"admin\")") != std::string::npos);
+        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+    }
+    // Trailing exact arm without an unconditional covering prefix must fail closed
+    // (cannot turn an exact-path arm into the unconditional else branch).
+    {
+        const std::string routes = R"([
+{"match": {"path": "/api"}, "direct_response": {"status": 200}},
+{"match": {"prefix": "/api/", "headers": [{"name": "X-Flag", "present_match": true}]}, "direct_response": {"status": 201}},
+{"match": {"path": "/api/only"}, "direct_response": {"status": 202}}
+])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("BLOCKED_BY_RUT") != std::string::npos);
     }
 }
 
