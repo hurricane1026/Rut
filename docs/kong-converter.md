@@ -21,13 +21,15 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `preserve_host: false` combined with `proxy-cache`, explicit `proxy-cache`
   filters (`request_method`, `response_code`, `content_type`), multi-origin
   `cors`, `cors` `credentials: true` with wildcard `"*"` or omitted `origins`,
+  `cors` on routes accepting `OPTIONS` (`UNSUPPORTED_CORS_WITH_OPTIONS_METHOD`),
   any non-root route path (`p != "/"`, including trailing-slash paths) unless
   `--allow-segment-prefix-paths` / `Options{AllowSegmentPrefixPaths: true}` is
   passed (Rut normalizes trailing slashes and uses segment-prefix rather than
   Kong byte-prefix matching), `request-transformer` `$(...)` template
   expressions (`UNSUPPORTED_TRANSFORMER_TEMPLATE`), conditional transformer
   `replace.headers` or `add.headers` without matching `remove.headers`,
-  `consistent-hashing` `hash_fallback`, and explicit service transport settings
+  `consistent-hashing` `hash_fallback`, mutating `hash_on_header`
+  (`UNSUPPORTED_MUTATED_HASH_HEADER`), and explicit service transport settings
   (`connect_timeout`, `read_timeout`, `write_timeout`, `retries`) fail closed
   with structured diagnostics rather than being silently dropped.
 - Every translated route emits fail-closed path normalization guards
@@ -42,15 +44,15 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | Kong Capability | Rut Lowering | Live E2E Status (`epoll` & `io_uring`) |
 |---|---|---|
 | Weighted `upstreams` + weight `0` disablement | `upstream { backends: ["ip:port": w, ...] }` + `.roundRobin` | Verified (`3:1:0` -> `6:2:0` across 8 requests) |
-| `consistent-hashing` (`hash_on: header` / `ip`) | `forward(..., load_balance: .consistentHash, hash_key: hash_key \| req.remoteAddr, hash_seed:)` (`hash_fallback` fails closed) | Verified (6/6 sticky to same backend for `header`; unit-verified for `ip`) |
-| Host / Method / Header / Path / Protocol routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, `req.header(...)` (rejects overlapping broader fallback routes), non-root paths gated by `--allow-segment-prefix-paths`, `target_transform: { ..., mode: .rawPrefix }` (branches on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items` -> `/`, `/v1/items?a=1` -> `/?a=1`, `/v1/items/sku-9` -> `/sku-9`, `/api/orders/../other` & `/api/orders//item` -> `400`, `protocols: ["https"]` -> `426` on plaintext HTTP, `Host` preserved or rewritten) |
+| `consistent-hashing` (`hash_on: header` / `ip`) | `forward(..., load_balance: .consistentHash, hash_key: hash_key \| req.remoteAddr, hash_seed:)` (`hash_fallback` and mutated `hash_on_header` fail closed) | Verified (6/6 sticky to same backend for `header`; unit-verified for `ip`) |
+| Host / Method / Header / Path / Protocol routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (rejects overlapping broader fallback routes), non-root paths gated by `--allow-segment-prefix-paths`, `target_transform: { ..., mode: .rawPrefix }` (branches on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items` -> `/`, `/v1/items?a=1` -> `/?a=1`, `/v1/items/sku-9` -> `/sku-9`, `X-Variant: BLUE`, `/api/orders/../other` & `/api/orders//item` -> `400`, `protocols: ["https"]` -> `426` on plaintext HTTP, `Host` preserved or rewritten) |
 | `request-transformer` (global / service / route override, `append`) | Pre-guard `req.remove(...)` / `req.set(...)` / `req.add(...)` (`$(...)` templates, `replace`, or `add` without matching `remove` fail closed) | Verified (`global` < `service` < `route`, spoofed headers stripped) |
 | `response-transformer` (`remove`, `add`+`remove`, `append`) | `chain ... { after ... }` (`resp.remove`, `resp.set`, `resp.add`; `replace` or `add` without matching `remove` fails closed) | Verified (`X-Internal` stripped, `X-Powered-By` added, multiple `Set-Cookie` appends preserved) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `Content-Type` when `content_type` is set | Verified (`403 {"message":"denied"}` with `Content-Type: application/json`, zero upstream hits) |
-| `key-auth` + `consumers` + `acl` | Top-level lookup funcs across all `key_names` (`key_in_query: false` required) + `guard` (401/403) + `hide_credentials` + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` + scrubs `X-Consumer-ID`, `X-Credential-Identifier`, `X-Anonymous`, `X-Consumer-Groups` | Verified (missing/bad key -> 401, secondary `X-API-Key` -> 200 & stripped, spoofed identity headers scrubbed, unauthorized group -> 403, authorized -> 200) |
+| `key-auth` + `consumers` + `acl` | Top-level lookup funcs across all `key_names` (`key_in_query: false` required) + `guard` (401/403) + `hide_credentials` + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` + scrubs `X-Consumer-ID`, `X-Credential-Identifier`, `X-Anonymous`, `X-Anonymous-Consumer`, `X-Consumer-Groups` | Verified (missing/bad key -> 401, secondary `X-API-Key` -> 200 & stripped, spoofed identity headers scrubbed, unauthorized group -> 403, authorized -> 200) |
 | `ip-restriction` (`allow` / `deny` IPv4/CIDR) | `ipInCidr(req.remoteAddr, "...")` guards | Verified (`allow` admits loopback, `deny` returns 403) |
 | `rate-limiting` (`local`, `second`/`minute`/`hour`, `limit_by: ip`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (`limit_by: "consumer"` and multi-route/inherited scopes fail closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
-| `cors` | Explicit `OPTIONS` preflight (`204`, deduplicated when `methods` includes `OPTIONS`) + `chain after` CORS headers (multi-origin and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + `Access-Control-*` headers) |
+| `cors` | Explicit `OPTIONS` preflight (`204` only when `Origin` + `Access-Control-Request-Method` present, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` is omitted; multi-origin and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + reflected `Access-Control-Allow-Headers` + non-preflight `404`) |
 | `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (`request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
 | `correlation-id` (`uuid`, `echo_downstream`) | `uuid()` + `req.set(...)` + `chain after` echo | Verified (generates 36-char UUID to upstream; preserves & echoes client-supplied ID) |
 

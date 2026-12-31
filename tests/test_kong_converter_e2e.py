@@ -58,6 +58,7 @@ class MockOrigin(http.server.BaseHTTPRequestHandler):
             "consumer_id_seen": self.headers.get("X-Consumer-ID", ""),
             "credential_id_seen": self.headers.get("X-Credential-Identifier", ""),
             "anonymous_seen": self.headers.get("X-Anonymous", ""),
+            "anonymous_consumer_seen": self.headers.get("X-Anonymous-Consumer", ""),
             "consumer_groups_seen": self.headers.get("X-Consumer-Groups", ""),
             "apikey_seen": self.headers.get("apikey", ""),
             "x_api_key_seen": self.headers.get("X-API-Key", ""),
@@ -470,6 +471,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                         "X-Consumer-ID": "spoofed-id",
                         "X-Credential-Identifier": "spoofed-cred",
                         "X-Anonymous": "true",
+                        "X-Anonymous-Consumer": "true",
                         "X-Consumer-Groups": "admins",
                     },
                 )
@@ -484,6 +486,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 assert data["consumer_id_seen"] == "", f"X-Consumer-ID not scrubbed: {data['consumer_id_seen']}"
                 assert data["credential_id_seen"] == "", f"X-Credential-Identifier not scrubbed: {data['credential_id_seen']}"
                 assert data["anonymous_seen"] == "", f"X-Anonymous not scrubbed: {data['anonymous_seen']}"
+                assert data["anonymous_consumer_seen"] == "", f"X-Anonymous-Consumer not scrubbed: {data['anonymous_consumer_seen']}"
                 assert data["consumer_groups_seen"] == "", f"X-Consumer-Groups not scrubbed: {data['consumer_groups_seen']}"
                 assert data["apikey_seen"] == "", f"hide_credentials failed: {data['apikey_seen']}"
                 assert len(data["corr_id"]) == 36, f"correlation-id UUID not generated: {data['corr_id']}"
@@ -511,14 +514,26 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             assert origin_counts == {"w1": 6, "w2": 2, "w3": 0}, f"weighted LB mismatch: {origin_counts}"
             results.append(f"weighted LB (3:1:0) + multi key_names + strip_path + preserve_host + auth/acl + transformers + correlation-id: OK ({origin_counts})")
 
-            # 4. CORS preflight OPTIONS
-            st, hdrs, _ = http_req(listen_port, "OPTIONS", "/api/orders/")
+            # 4. CORS preflight OPTIONS (valid preflight reflects Access-Control-Request-Headers; non-preflight OPTIONS -> 404)
+            st, hdrs, _ = http_req(
+                listen_port,
+                "OPTIONS",
+                "/api/orders/",
+                headers={
+                    "Origin": "https://app.example.com",
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "Authorization, X-API-Key",
+                },
+            )
             lower_hdrs = {k.lower(): v for k, v in hdrs.items()}
             assert st == 204, f"expected 204 CORS preflight, got {st}"
             assert lower_hdrs.get("access-control-allow-origin") == "https://app.example.com"
             assert lower_hdrs.get("access-control-allow-credentials") == "true"
             assert lower_hdrs.get("access-control-max-age") == "600"
-            results.append("cors OPTIONS preflight: OK")
+            assert lower_hdrs.get("access-control-allow-headers") == "Authorization, X-API-Key", f"CORS Allow-Headers reflection failed: {lower_hdrs}"
+            st_plain_opt, _, _ = http_req(listen_port, "OPTIONS", "/api/orders/")
+            assert st_plain_opt == 404, f"expected 404 for non-preflight OPTIONS, got {st_plain_opt}"
+            results.append("cors OPTIONS preflight (reflects headers, non-preflight -> 404): OK")
 
             # 5. Plugin scope precedence: global vs service vs route override + preserve_host=false
             st, _, body = http_req(listen_port, "GET", "/api/override", headers={"X-Policy": "spoofed"})
@@ -582,7 +597,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             assert origins["cache"].hits == 2, f"proxy-cache POST fallback mismatch: hits={origins['cache'].hits}"
             results.append("proxy-cache (2 GETs -> 1 hit, POST uncached fallback): OK")
 
-            # 10. @host + headers condition + strip_path exact/query/descendant + consistent-hashing upstream
+            # 10. @host + case-insensitive headers condition + strip_path exact/query/descendant + consistent-hashing upstream
             st, _, _ = http_req(
                 listen_port,
                 "GET",
@@ -591,19 +606,19 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             )
             assert st == 404, f"expected 404 for wrong X-Variant, got {st}"
             sticky = set()
-            for req_path, want_path in (
-                ("/v1/items", "/"),
-                ("/v1/items?a=1", "/?a=1"),
-                ("/v1/items/sku-9", "/sku-9"),
-                ("/v1/items/sku-9", "/sku-9"),
-                ("/v1/items", "/"),
-                ("/v1/items?a=1", "/?a=1"),
+            for req_path, want_path, variant_val in (
+                ("/v1/items", "/", "blue"),
+                ("/v1/items?a=1", "/?a=1", "BLUE"),
+                ("/v1/items/sku-9", "/sku-9", "Blue"),
+                ("/v1/items/sku-9", "/sku-9", "blue"),
+                ("/v1/items", "/", "BLUE"),
+                ("/v1/items?a=1", "/?a=1", "blue"),
             ):
                 st, _, body = http_req(
                     listen_port,
                     "GET",
                     req_path,
-                    headers={"Host": "tenants.example.test", "X-Variant": "blue", "X-Tenant-ID": "acme"},
+                    headers={"Host": "tenants.example.test", "X-Variant": variant_val, "X-Tenant-ID": "acme"},
                 )
                 assert st == 200, f"expected 200 for tenant route {req_path}, got {st}: {body}"
                 tdata = json.loads(body)

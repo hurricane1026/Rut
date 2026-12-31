@@ -484,6 +484,16 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".preserve_host", "UNSUPPORTED_PRESERVE_HOST",
 					fmt.Sprintf("route %q sets preserve_host=false (default) with proxy-cache, which would emit req.set(\"Host\", ...) and bypass Rut @cache; set preserve_host: true", rt.Name))
 			}
+			if up.algorithm == "consistent-hashing" && up.hashOn == "header" && eff.requestTermination == nil {
+				if source := mutatedHashHeaderSource(up.hashOnHeader, eff, preserveHost); source != "" {
+					addDiag(rloc, "UNSUPPORTED_MUTATED_HASH_HEADER",
+						fmt.Sprintf("route %q mutates upstream hash_on_header %q via %s; Rut consistentHash reads the original incoming header before mutations", rt.Name, up.hashOnHeader, source))
+				}
+			}
+			if eff.cors != nil && routeAcceptsOptions(rt) {
+				addDiag(rloc+".plugins.cors", "UNSUPPORTED_CORS_WITH_OPTIONS_METHOD",
+					fmt.Sprintf("route %q enables cors while accepting OPTIONS requests; ordinary non-preflight OPTIONS handling cannot be preserved alongside preflight short-circuiting", rt.Name))
+			}
 
 			routeSpecs = append(routeSpecs, routeSpec{
 				serviceName:       svc.Name,
@@ -767,18 +777,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		hosts := expandRouteHosts(rs.route)
 		methods := expandRouteMethods(rs)
 
-		// If CORS is enabled, also emit an explicit OPTIONS preflight route per (host, path)
-		// if not already covered, and avoid colliding with an explicit OPTIONS entry on the
-		// same route.
+		// If CORS is enabled, emit an explicit OPTIONS preflight route per (host, path)
+		// gated on Origin + Access-Control-Request-Method.
 		protocolGuard := routeProtocolGuard(rs.route.Protocols)
-		selfPreflight := make(map[routeKey]bool)
 		if rs.plugins.cors != nil {
 			for _, h := range hosts {
 				for _, p := range paths {
 					rk := routeKey{host: h, method: "OPTIONS", path: canonicalRoutePath(p)}
 					if _, exists := seenRouteKeys[rk]; !exists {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
-						selfPreflight[rk] = true
 						if h != "" {
 							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
 						}
@@ -788,6 +795,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						if protocolGuard != "" {
 							b.WriteString("    " + protocolGuard + "\n")
 						}
+						b.WriteString("    guard req.header(\"Origin\").or(\"\") != \"\" && req.header(\"Access-Control-Request-Method\").or(\"\") != \"\" else { return 404 }\n")
 						b.WriteString("    return 204\n}\n\n")
 						routesEmitted++
 					}
@@ -805,9 +813,6 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						continue
 					}
 					rk := routeKey{host: h, method: methodUpper, path: canonicalRoutePath(p)}
-					if methodUpper == "OPTIONS" && selfPreflight[rk] {
-						continue
-					}
 					if prev, exists := seenRouteKeys[rk]; exists {
 						addDiag(rs.routeLoc, "DUPLICATE_ROUTE_KEY",
 							fmt.Sprintf("route %q collides with %q on (host=%q, method=%q, path=%q)",
@@ -880,6 +885,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString("    req.remove(\"X-Consumer-ID\")\n")
 							b.WriteString("    req.remove(\"X-Credential-Identifier\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous\")\n")
+							b.WriteString("    req.remove(\"X-Anonymous-Consumer\")\n")
 							b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 						}
 						if rs.plugins.requestTransformer != nil {
@@ -902,21 +908,25 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    " + protocolGuard + "\n")
 					}
 
-					// 5. Header match conditions (route.headers).
+					// 5. Header match conditions (route.headers, case-insensitive value matching per Kong).
 					if len(rs.route.Headers) > 0 {
 						hdrNames := make([]string, 0, len(rs.route.Headers))
 						for hn := range rs.route.Headers {
 							hdrNames = append(hdrNames, hn)
 						}
 						sort.Strings(hdrNames)
-						for _, hn := range hdrNames {
+						for hi, hn := range hdrNames {
 							vals := rs.route.Headers[hn]
 							if len(vals) == 0 {
 								continue
 							}
+							pendingIdent := fmt.Sprintf("kong_hdr_pending_%d", hi)
+							valIdent := fmt.Sprintf("kong_hdr_val_%d", hi)
+							b.WriteString(fmt.Sprintf("    let %s = req.header(%q).or(\"\").lower()\n", pendingIdent, hn))
+							b.WriteString(fmt.Sprintf("    guard let %s = %s else { return 503 }\n", valIdent, pendingIdent))
 							var conds []string
 							for _, v := range vals {
-								conds = append(conds, fmt.Sprintf("req.header(%q).or(\"\") == %q", hn, v))
+								conds = append(conds, fmt.Sprintf("%s == %q", valIdent, strings.ToLower(v)))
 							}
 							b.WriteString(fmt.Sprintf("    guard %s else { return 404 }\n", strings.Join(conds, " || ")))
 						}
@@ -1313,6 +1323,8 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Methods\", %q)\n", methods))
 	if len(cfg.Headers) > 0 {
 		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Allow-Headers\", %q)\n", strings.Join(cfg.Headers, ", ")))
+	} else {
+		b.WriteString("    resp.set(\"Access-Control-Allow-Headers\", req.header(\"Access-Control-Request-Headers\"))\n")
 	}
 	if len(cfg.ExposedHeaders) > 0 {
 		b.WriteString(fmt.Sprintf("    resp.set(\"Access-Control-Expose-Headers\", %q)\n", strings.Join(cfg.ExposedHeaders, ", ")))
@@ -1767,6 +1779,76 @@ func hasHeaderPredicate(headers map[string][]string) bool {
 		}
 	}
 	return false
+}
+
+func routeAcceptsOptions(rt model.Route) bool {
+	if len(rt.Methods) == 0 {
+		return true
+	}
+	for _, m := range rt.Methods {
+		if strings.EqualFold(m, "OPTIONS") {
+			return true
+		}
+	}
+	return false
+}
+
+func mutatedHashHeaderSource(hashHeader string, eff effectivePlugins, preserveHost bool) string {
+	target := strings.ToLower(hashHeader)
+	if !preserveHost && target == "host" {
+		return "preserve_host=false"
+	}
+	if eff.requestTransformer != nil {
+		for _, h := range eff.requestTransformer.remove {
+			if strings.ToLower(h) == target {
+				return "request-transformer remove.headers"
+			}
+		}
+		for _, kv := range eff.requestTransformer.replace {
+			if strings.ToLower(kv.name) == target {
+				return "request-transformer replace.headers"
+			}
+		}
+		for _, kv := range eff.requestTransformer.add {
+			if strings.ToLower(kv.name) == target {
+				return "request-transformer add.headers"
+			}
+		}
+		for _, kv := range eff.requestTransformer.append {
+			if strings.ToLower(kv.name) == target {
+				return "request-transformer append.headers"
+			}
+		}
+	}
+	if eff.keyAuth != nil {
+		if eff.keyAuth.HideCredentials {
+			for _, kn := range eff.keyAuth.KeyNames {
+				if strings.ToLower(kn) == target {
+					return "key-auth hide_credentials"
+				}
+			}
+		}
+		switch target {
+		case "x-consumer-username",
+			"x-consumer-custom-id",
+			"x-consumer-id",
+			"x-credential-identifier",
+			"x-anonymous",
+			"x-anonymous-consumer",
+			"x-consumer-groups":
+			return "key-auth identity header"
+		}
+	}
+	if eff.correlationID != nil {
+		hdr := eff.correlationID.HeaderName
+		if hdr == "" {
+			hdr = "Kong-Request-ID"
+		}
+		if strings.ToLower(hdr) == target {
+			return "correlation-id"
+		}
+	}
+	return ""
 }
 
 func routeProtocolGuard(protocols []string) string {

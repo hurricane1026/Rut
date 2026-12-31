@@ -158,6 +158,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`req.remove("X-Consumer-ID")`,
 		`req.remove("X-Credential-Identifier")`,
 		`req.remove("X-Anonymous")`,
+		`req.remove("X-Anonymous-Consumer")`,
 		`req.remove("X-Consumer-Groups")`,
 		`guard auth_user == "alice" else { return response(403, body: "You cannot consume this service") }`,
 		`req.set("X-Policy", "service")`,
@@ -165,7 +166,8 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`req.set("Host", "orders-pool")`,
 		`return response(403, body: b"blocked")`,
 		`@host("tenants.example.test")`,
-		`guard req.header("X-Variant").or("") == "blue" else { return 404 }`,
+		`let kong_hdr_pending_0 = req.header("X-Variant").or("").lower()`,
+		`guard kong_hdr_val_0 == "blue" else { return 404 }`,
 		`load_balance: .consistentHash, hash_key: hash_key`,
 		`target_transform: { strip_prefix: "/api/orders/", replace_prefix: "/", mode: .rawPrefix }`,
 	}
@@ -303,7 +305,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("cors route with explicit OPTIONS emits preflight once", func(t *testing.T) {
+	t.Run("cors omits headers reflects Access-Control-Request-Headers", func(t *testing.T) {
 		raw := `{
 			"_format_version": "3.0",
 			"services": [{
@@ -312,9 +314,9 @@ func TestReviewFixesBehavior(t *testing.T) {
 				"routes": [{
 					"name": "r",
 					"paths": ["/cors"],
-					"methods": ["GET", "OPTIONS"],
+					"methods": ["GET"],
 					"preserve_host": true,
-					"plugins": [{"name": "cors", "config": {"origins": ["https://a.example"], "methods": ["GET", "OPTIONS"]}}]
+					"plugins": [{"name": "cors", "config": {"origins": ["https://a.example"], "methods": ["GET"]}}]
 				}]
 			}]
 		}`
@@ -326,8 +328,13 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		if got := strings.Count(res.RutSource, `route OPTIONS "/cors"`); got != 1 {
-			t.Fatalf("expected exactly 1 OPTIONS route, got %d:\n%s", got, res.RutSource)
+		for _, want := range []string{
+			`guard req.header("Origin").or("") != "" && req.header("Access-Control-Request-Method").or("") != "" else { return 404 }`,
+			`resp.set("Access-Control-Allow-Headers", req.header("Access-Control-Request-Headers"))`,
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
 		}
 	})
 
@@ -940,6 +947,56 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_TRANSFORMER_TEMPLATE",
+		},
+		{
+			name: "consistent-hashing mutated hash_on_header rejected",
+			json: `{
+				"_format_version": "3.0",
+				"upstreams": [{"name": "u", "algorithm": "consistent-hashing", "hash_on": "header", "hash_on_header": "X-Tenant", "targets": [{"target": "127.0.0.1:9001"}]}],
+				"services": [{
+					"name": "s",
+					"host": "u",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [{"name": "request-transformer", "config": {
+							"remove": {"headers": ["X-Tenant"]},
+							"add": {"headers": ["X-Tenant:fixed"]}
+						}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_MUTATED_HASH_HEADER",
+		},
+		{
+			name: "cors route with explicit OPTIONS rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"methods": ["GET", "OPTIONS"],
+						"plugins": [{"name": "cors", "config": {"origins": ["https://a.example"], "methods": ["GET", "OPTIONS"]}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORS_WITH_OPTIONS_METHOD",
+		},
+		{
+			name: "cors route with omitted methods rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [{"name": "cors", "config": {"origins": ["https://a.example"]}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORS_WITH_OPTIONS_METHOD",
 		},
 	}
 
