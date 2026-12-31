@@ -104,15 +104,25 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     return cost;
 }
 
-[[nodiscard]] inline bool consistent_hash_score(const u8 (&digest)[32],
-                                                const sockaddr_in& address,
-                                                ConsistentHashCost& cost) {
-    u8 endpoint[7] = {4};
-    __builtin_memcpy(endpoint + 1, &address.sin_addr.s_addr, 4);
-    __builtin_memcpy(endpoint + 5, &address.sin_port, 2);
+[[nodiscard]] inline bool consistent_hash_score_addr(const u8 (&digest)[32],
+                                                     u8 family_byte,
+                                                     const u8* addr,
+                                                     i64 addr_len,
+                                                     u16 port_network_order,
+                                                     ConsistentHashCost& cost) {
+    if (!addr || (family_byte == 4 ? addr_len != 4 : (family_byte != 6 || addr_len != 16)) ||
+        port_network_order == 0)
+        return false;
+    u8 endpoint[19]{};
+    endpoint[0] = family_byte;
+    const size_t kAddrBytes = family_byte == 4 ? 4u : 16u;
+    const i64 kPortOffset = family_byte == 4 ? 5 : 17;
+    __builtin_memcpy(endpoint + 1, addr, kAddrBytes);
+    __builtin_memcpy(endpoint + kPortOffset, &port_network_order, 2u);
+    const i64 kEndpointLen = family_byte == 4 ? 7 : 19;
     const Str parts[] = {{"rut-lb-hrw-v1", 13},
                          {reinterpret_cast<const char*>(digest), 32},
-                         {reinterpret_cast<const char*>(endpoint), 7}};
+                         {reinterpret_cast<const char*>(endpoint), kEndpointLen}};
     u8 output[32];
     u32 length = 0;
     if (!hash_digest_parts(HashAlgorithm::Sha256, parts, 3, {}, false, output, 32, length) ||
@@ -125,6 +135,15 @@ using ConsistentHashCost = range_int<1, range_constant<65>().scaled_by<4'294'967
     } while (i.try_set((i + range_constant<1>()).value()));
     cost = consistent_hash_cost(hash.bits());
     return true;
+}
+
+[[nodiscard]] inline bool consistent_hash_score(const u8 (&digest)[32],
+                                                const sockaddr_in& address,
+                                                ConsistentHashCost& cost) {
+    u8 addr[4]{};
+    static_assert(sizeof(address.sin_addr.s_addr) == sizeof(addr));
+    __builtin_memcpy(addr, &address.sin_addr.s_addr, sizeof(addr));
+    return consistent_hash_score_addr(digest, 4u, addr, 4, address.sin_port, cost);
 }
 
 inline bool consistent_hash_endpoint_less(const sockaddr_in& a, const sockaddr_in& b) {

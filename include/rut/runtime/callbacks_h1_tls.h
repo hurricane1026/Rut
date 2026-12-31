@@ -108,7 +108,8 @@ template <typename Loop>
             owner.request_policy_id != 0 || owner.response_policy_id != 0 ||
             owner.failure_policy_suppress_body ||
             owner.response_read_deadline_state != ResponseReadDeadlineState::None ||
-            owner.connect_retry_pending)
+            owner.connect_retry_pending || owner.dynamic_endpoint_addr_len != 0 ||
+            owner.dynamic_endpoint_pinned())
             return false;
         const auto& target = cfg->upstreams[owner.upstream_idx];
         return !loop->upstream->disabled_upstreams[owner.upstream_idx] && target.tls.enabled &&

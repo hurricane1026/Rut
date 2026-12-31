@@ -378,6 +378,7 @@ static_assert(sizeof(SliceSends) == 2);
 struct RUT_POOLED_OBJECT ConnectionBase {
     static constexpr u16 kMetricsClientFlag = 1u;
     static constexpr u16 kLiveDnsPinnedFlag = 2u;
+    static constexpr u16 kDynamicEndpointPinnedFlag = 4u;
     static constexpr u32 kMaxReqPathLen = 64;
     static constexpr u32 kMaxUpstreamNameLen = 24;
     static constexpr u16 kMaxPipelineDepth = 16;
@@ -439,6 +440,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
                                                  Callback recv) {
         const i64 proven_id = permit.consume();
         if (proven_id != range_int{id}.value()) RUT_TRAP("KeepAlivePermit connection id mismatch");
+        clear_dynamic_endpoint();
         state = ConnState::ReadingHeader;
         set_slots(recv, nullptr, nullptr, nullptr);
     }
@@ -483,6 +485,20 @@ struct RUT_POOLED_OBJECT ConnectionBase {
             flags |= kLiveDnsPinnedFlag;
         else
             flags &= range_constant<0xffffu ^ kLiveDnsPinnedFlag>().to<u16>();
+    }
+    [[nodiscard]] bool dynamic_endpoint_pinned() const {
+        return (flags & kDynamicEndpointPinnedFlag) != 0;
+    }
+    void set_dynamic_endpoint_pinned(bool pinned) {
+        if (pinned)
+            flags |= kDynamicEndpointPinnedFlag;
+        else
+            flags &= range_constant<0xffffu ^ kDynamicEndpointPinnedFlag>().to<u16>();
+    }
+    void clear_dynamic_endpoint() noexcept {
+        dynamic_endpoint_addr = {};
+        dynamic_endpoint_addr_len = 0;
+        set_dynamic_endpoint_pinned(false);
     }
     u16 timer_slot;
     // Idle-buffer trim mark (io_uring sweep only; see IoUringEventLoop::
@@ -2209,6 +2225,8 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     // Proxy timing/name for access log.
     u32 upstream_us;
     sockaddr_in live_dns_address{};
+    sockaddr_storage dynamic_endpoint_addr{};
+    i64 dynamic_endpoint_addr_len = 0;
     char upstream_name[kMaxUpstreamNameLen];
     // Independent of downstream pauses, including during simultaneous drains.
     IoPauseGeneration upstream_recv_pause_generation = 0;
@@ -2553,6 +2571,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         upstream_idx = 0;
         live_dns_address = {};
         set_live_dns_pinned(false);
+        clear_dynamic_endpoint();
         upstream_attempts = 0;
         connect_timeout_episode = 0;
         connect_retry_pending = false;
