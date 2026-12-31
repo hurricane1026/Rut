@@ -17198,7 +17198,7 @@ inline constexpr u32 kEnvoyInlineResponseHeaderCount =
 // purpose fails closed here too so the response-read-deadline and buffering
 // profiles (which assume the fixed-order `Synthesized` layout) can never
 // observe this serializer even if their own admission checks are bypassed.
-inline bool connection_uses_upstream_header_order(const Connection& conn) {
+[[nodiscard]] inline bool connection_uses_upstream_header_order(const Connection& conn) {
     const RouteConfig* cfg = conn.request_config.config_ptr();
     if (!cfg || conn.response_policy_id == 0 ||
         conn.response_policy_id > cfg->response_policy_count)

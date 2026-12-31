@@ -808,7 +808,7 @@ ReadResult read_http_message(int fd,
         if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
         const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) return {buf, false, {}};
-        buf.append(chunk, static_cast<size_t>(n));
+        buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
     }
     const std::string headers = buf.substr(0, header_end);
     std::string cl_value;
@@ -13217,13 +13217,15 @@ int scan_chunked_wire_complete(const std::string& buf, size_t body_offset, size_
             size_t digit = 0;
             if (c >= '0' && c <= '9') {
                 if (safecpp::sub_overflow(c, '0', &raw_digit) || raw_digit < 0) return -1;
-                digit = static_cast<size_t>(raw_digit);
+                digit = rut::test::checked_test_integer<size_t>(raw_digit);
             } else if (c >= 'a' && c <= 'f') {
                 if (safecpp::sub_overflow(c, 'a', &raw_digit) || raw_digit < 0) return -1;
-                digit = rut::test::checked_test_sum<size_t>(static_cast<size_t>(raw_digit), 10u);
+                digit = rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_integer<size_t>(raw_digit), 10u);
             } else if (c >= 'A' && c <= 'F') {
                 if (safecpp::sub_overflow(c, 'A', &raw_digit) || raw_digit < 0) return -1;
-                digit = rut::test::checked_test_sum<size_t>(static_cast<size_t>(raw_digit), 10u);
+                digit = rut::test::checked_test_sum<size_t>(
+                    rut::test::checked_test_integer<size_t>(raw_digit), 10u);
             } else {
                 return -1;
             }
@@ -13277,7 +13279,7 @@ ReadResult read_http_message_streaming(int fd,
         if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
         const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
         if (n <= 0) return {buf, false, {}};
-        buf.append(chunk, static_cast<size_t>(n));
+        buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
     }
     const std::string headers = buf.substr(0, header_end);
     std::string cl_value;
@@ -13325,7 +13327,7 @@ ReadResult read_http_message_streaming(int fd,
             if (pr == 0) return {buf, true, {}};
             const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
             if (n > 0) {
-                buf.append(chunk, static_cast<size_t>(n));
+                buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
                 return {buf, false, "unexpected trailing bytes on keep-alive"};
             }
             if (n == 0) return {buf, false, kPersistenceMismatchReason};
@@ -13350,14 +13352,14 @@ ReadResult read_http_message_streaming(int fd,
                 return {buf, false, "poll timeout reading chunked body"};
             const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
             if (n <= 0) return {buf, false, "premature EOF reading chunked body"};
-            buf.append(chunk, static_cast<size_t>(n));
+            buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
         }
     }
 
     if (has_cl) {
         char* end = nullptr;
         const long want = strtol(cl_value.c_str(), &end, 10);
-        const size_t content_length = want > 0 ? static_cast<size_t>(want) : 0u;
+        const size_t content_length = want > 0 ? rut::test::checked_test_integer<size_t>(want) : 0u;
         size_t total = 0;
         if (safecpp::add_overflow(body_start, content_length, &total))
             return {buf, false, "content-length overflow"};
@@ -13368,7 +13370,7 @@ ReadResult read_http_message_streaming(int fd,
             if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
             const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
             if (n <= 0) return {buf, false, {}};
-            buf.append(chunk, static_cast<size_t>(n));
+            buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
         }
         return verify_post_body(total);
     }
@@ -13386,7 +13388,7 @@ ReadResult read_http_message_streaming(int fd,
             if (errno == EINTR) continue;
             return {buf, false, "recv error on close-delimited body"};
         }
-        buf.append(chunk, static_cast<size_t>(n));
+        buf.append(chunk, rut::test::checked_test_integer<size_t>(n));
     }
 }
 

@@ -36816,7 +36816,7 @@ TEST(route, forward_response_policy_upstream_order_wire) {
                 rut::test::checked_test_difference<size_t>(sizeof(response), response_len),
                 2000);
             if (n <= 0) break;
-            rut::test::add_test_count(response_len, static_cast<size_t>(n));
+            rut::test::add_test_count(response_len, n);
         }
         close(client);
         CHECK_GT(response_len, 0u);
@@ -36845,7 +36845,7 @@ TEST(route, forward_response_policy_upstream_order_wire) {
         const auto response_read = recv_timeout(client, response, sizeof(response), 2000);
         close(client);
         CHECK_GT(response_read, 0);
-        const auto response_len = static_cast<size_t>(response_read);
+        const auto response_len = rut::test::checked_test_integer<size_t>(response_read);
         CHECK(buf_contains(response, response_len, "502", 3));
         CHECK_FALSE(buf_contains(response, response_len, "hello", 5));
     }

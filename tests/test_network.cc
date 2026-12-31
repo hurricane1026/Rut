@@ -3328,7 +3328,7 @@ TEST(response_policy, upstream_header_order_accepts_204_205_304_bodyless_respons
         ParsedResponse response;
         parser.reset();
         response.reset();
-        const i64 len = static_cast<i64>(__builtin_strlen(raw));
+        const i64 len = test::checked_test_integer<i64>(__builtin_strlen(raw));
         if (parser.parse(reinterpret_cast<const u8*>(raw), len, &response) != ParseStatus::Complete)
             return false;
         if (!build_strict_response_headers(conn, config, response)) return false;
@@ -3407,7 +3407,7 @@ TEST(response_policy, upstream_header_order_accepts_chunked_and_rejects_ambiguou
         ParsedResponse response;
         parser.reset();
         response.reset();
-        const i64 len = static_cast<i64>(__builtin_strlen(raw));
+        const i64 len = test::checked_test_integer<i64>(__builtin_strlen(raw));
         if (parser.parse(reinterpret_cast<const u8*>(raw), len, &response) != ParseStatus::Complete)
             return false;
         if (!build_strict_response_headers(conn, config, response)) return false;
