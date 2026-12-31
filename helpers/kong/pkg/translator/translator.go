@@ -34,6 +34,9 @@ const (
 	// MaxRouteLocals matches Rut's HirRoute::kMaxLocals limit on top-level
 	// bindings and straight-line request header mutations per route.
 	MaxRouteLocals = 16
+	// MaxRouteGuards matches Rut's HirRoute::kMaxGuards limit on top-level
+	// guard / guard let statements per route.
+	MaxRouteGuards = 8
 )
 
 // Options controls translation output details.
@@ -1190,11 +1193,17 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					}
 					b.WriteString(" {\n")
 					routeLocals := 0
-					checkRouteLocals := func() {
+					routeGuards := 0
+					checkRouteBudgets := func() {
 						if routeLocals > MaxRouteLocals {
 							addDiag(rs.routeLoc, "UNSUPPORTED_ROUTE_LOCAL_BUDGET",
 								fmt.Sprintf("route %q requires %d HirLocals (max %d = HirRoute::kMaxLocals) across bindings, path/header guards, and pre-guard request mutations",
 									rs.route.Name, routeLocals, MaxRouteLocals))
+						}
+						if routeGuards > MaxRouteGuards {
+							addDiag(rs.routeLoc, "UNSUPPORTED_ROUTE_GUARD_BUDGET",
+								fmt.Sprintf("route %q requires %d top-level guards (max %d = HirRoute::kMaxGuards) across path/protocol/header/ip/auth/correlation guards",
+									rs.route.Name, routeGuards, MaxRouteGuards))
 						}
 					}
 
@@ -1273,10 +1282,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
 					b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
 					routeLocals++
+					routeGuards += 2
 
 					// 4. Transport protocol restriction (route.protocols).
 					if protocolGuard != "" {
 						b.WriteString("    " + protocolGuard + "\n")
+						routeGuards++
 					}
 
 					// 5. Header match conditions (route.headers, case-insensitive value matching per Kong).
@@ -1296,23 +1307,27 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString(fmt.Sprintf("    let %s = req.header(%q).or(\"\").lower()\n", pendingIdent, hn))
 							b.WriteString(fmt.Sprintf("    guard let %s = %s else { return 503 }\n", valIdent, pendingIdent))
 							routeLocals += 2
+							routeGuards++
 							var conds []string
 							for _, v := range vals {
 								conds = append(conds, fmt.Sprintf("%s == %q", valIdent, strings.ToLower(v)))
 							}
 							b.WriteString(fmt.Sprintf("    guard %s else { return 404 }\n", strings.Join(conds, " || ")))
+							routeGuards++
 						}
 					}
 
 					// 4. IP Restriction.
 					if rs.plugins.ipRestriction != nil {
-						emitIPRestriction(&b, rs.plugins.ipRestriction)
+						routeGuards += emitIPRestriction(&b, rs.plugins.ipRestriction)
 					}
 
 					// 5. Key-Auth + ACL enforcement guards.
 					if rs.plugins.keyAuth != nil {
-						if emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers) {
-							checkRouteLocals()
+						kg, terminated := emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers)
+						routeGuards += kg
+						if terminated {
+							checkRouteBudgets()
 							b.WriteString("}\n\n")
 							routesEmitted++
 							continue
@@ -1322,7 +1337,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// 6. Request-Termination (short-circuit).
 					if rs.plugins.requestTermination != nil {
 						emitRequestTermination(&b, rs.plugins.requestTermination)
-						checkRouteLocals()
+						checkRouteBudgets()
 						b.WriteString("}\n\n")
 						routesEmitted++
 						continue
@@ -1356,6 +1371,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    let pending_cid = uuid()\n")
 						b.WriteString("    guard let generated_cid = pending_cid else { return 503 }\n")
 						routeLocals += 2
+						routeGuards++
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
 						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
@@ -1370,7 +1386,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						emitForwardIndented(&b, "    ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
 					}
 
-					checkRouteLocals()
+					checkRouteBudgets()
 					b.WriteString("}\n\n")
 					routesEmitted++
 				}
@@ -1461,6 +1477,9 @@ func parseEffectivePlugins(
 			if !validateNoHostHeaderTransform(parsed, ploc, addDiag) {
 				continue
 			}
+			if !validateNoReservedOrInvalidHeaders(parsed, ploc, addDiag) {
+				continue
+			}
 			if !validateNoTransformerTemplates(parsed, ploc, addDiag) {
 				continue
 			}
@@ -1478,6 +1497,9 @@ func parseEffectivePlugins(
 			parsed, err := parseTransformerHeaders(cfg.Remove, cfg.Replace, cfg.Add, cfg.Append)
 			if err != nil {
 				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
+				continue
+			}
+			if !validateNoReservedOrInvalidHeaders(parsed, ploc, addDiag) {
 				continue
 			}
 			if !validateUnconditionalTransformer(parsed, ploc, addDiag) {
@@ -1700,6 +1722,15 @@ func parseEffectivePlugins(
 					"correlation-id echo_downstream=true is unsupported because Rut chain after helpers cannot capture gateway-generated uuid() values from the request phase")
 				continue
 			}
+			cidHdr := cfg.HeaderName
+			if cidHdr == "" {
+				cidHdr = "Kong-Request-ID"
+			}
+			if isReservedRutHeaderName(cidHdr) || !isValidRutHeaderName(cidHdr) {
+				addDiag(ploc+".header_name", "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+					fmt.Sprintf("correlation-id header_name %q is reserved or invalid in Rut (Content-Length, Transfer-Encoding, Connection, and non-token names are rejected)", cidHdr))
+				continue
+			}
 			eff.correlationID = &cfg
 		}
 	}
@@ -1818,6 +1849,66 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	if cfg.Credentials {
 		b.WriteString("    resp.set(\"Access-Control-Allow-Credentials\", \"true\")\n")
 	}
+}
+
+func isReservedRutHeaderName(name string) bool {
+	switch strings.ToLower(name) {
+	case "content-length", "transfer-encoding", "connection":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidRutHeaderName(name string) bool {
+	if len(name) == 0 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isTchar := (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0
+		if !isTchar {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidRutHeaderValue(val string) bool {
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c != '\t' && (c < 0x20 || c == 0x7f) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateNoReservedOrInvalidHeaders(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
+	ok := true
+	for _, h := range parsed.remove {
+		if isReservedRutHeaderName(h) || !isValidRutHeaderName(h) {
+			addDiag(ploc+".remove", "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+				fmt.Sprintf("header %q in remove.headers is reserved or invalid in Rut (Content-Length, Transfer-Encoding, Connection, and non-token names are rejected)", h))
+			ok = false
+		}
+	}
+	check := func(field string, kvs []headerKV) {
+		for _, kv := range kvs {
+			if isReservedRutHeaderName(kv.name) || !isValidRutHeaderName(kv.name) || !isValidRutHeaderValue(kv.value) {
+				addDiag(ploc+"."+field, "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+					fmt.Sprintf("header %q in %s.headers is reserved or contains invalid characters in Rut (Content-Length, Transfer-Encoding, Connection, non-token names, and control chars are rejected)", kv.name, field))
+				ok = false
+			}
+		}
+	}
+	check("replace", parsed.replace)
+	check("add", parsed.add)
+	check("append", parsed.append)
+	return ok
 }
 
 func validateNoHostHeaderTransform(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
@@ -1944,7 +2035,8 @@ func emitRateLimitDecorator(b *strings.Builder, rl *model.RateLimitingConfig) {
 		limit, window, limit))
 }
 
-func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
+func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) int {
+	guards := 0
 	status := cfg.Status
 	if status == 0 {
 		status = 403
@@ -1966,14 +2058,19 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 		}
 		b.WriteString(fmt.Sprintf("    guard %s else { return %s }\n",
 			strings.Join(conds, " || "), respExpr))
+		guards++
 	}
 	if len(cfg.Deny) > 0 {
+		var conds []string
 		for _, raw := range cfg.Deny {
 			cidr, _ := normalizeCIDR(raw)
-			b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return %s }\n",
-				cidr, respExpr))
+			conds = append(conds, fmt.Sprintf("!ipInCidr(req.remoteAddr, %q)", cidr))
 		}
+		b.WriteString(fmt.Sprintf("    guard %s else { return %s }\n",
+			strings.Join(conds, " && "), respExpr))
+		guards++
 	}
+	return guards
 }
 
 func keyAuthExtractExpr(ka *model.KeyAuthConfig) string {
@@ -2001,9 +2098,11 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyAuthExtractExpr(ka)))
 }
 
-func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) bool {
+func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) (int, bool) {
+	guards := 0
 	if ka.Anonymous == "" {
 		b.WriteString("    guard auth_user != \"\" else { return response(401, body: b\"{\\\"message\\\":\\\"No API key found in request\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\", \"WWW-Authenticate\": \"Key\" }) }\n")
+		guards++
 	}
 
 	// Enforce ACL after authentication.
@@ -2016,12 +2115,13 @@ func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *m
 		}
 		if len(allowedUsers) == 0 {
 			b.WriteString("    return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" })\n")
-			return true
+			return guards, true
 		}
 		b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" }) }\n",
 			strings.Join(allowedUsers, " || ")))
+		guards++
 	}
-	return false
+	return guards, false
 }
 
 func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {

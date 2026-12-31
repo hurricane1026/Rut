@@ -1337,6 +1337,38 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected 16 route locals to succeed, got: %v", err)
 		}
 	})
+
+	t.Run("ip-restriction 7 deny CIDRs combined into single guard", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [{"name": "ip-restriction", "config": {
+						"deny": ["10.0.0.0/8","10.1.0.0/16","10.2.0.0/16","10.3.0.0/16","10.4.0.0/16","10.5.0.0/16","10.6.0.0/16"]
+					}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if got := strings.Count(res.RutSource, `!ipInCidr(`); got != 7 {
+			t.Fatalf("expected 7 !ipInCidr predicates, got %d in:\n%s", got, res.RutSource)
+		}
+		if got := strings.Count(res.RutSource, `guard !ipInCidr(`); got != 1 {
+			t.Fatalf("expected all 7 deny CIDRs combined into 1 guard, got %d in:\n%s", got, res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -2432,6 +2464,96 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_ROUTE_METHOD",
+		},
+		{
+			name: "route exceeding 8 top-level guards rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"headers": {
+							"X-H1": ["a"], "X-H2": ["b"], "X-H3": ["c"], "X-H4": ["d"]
+						}
+					}]
+				}]
+			}`,
+			wantCode:              "UNSUPPORTED_ROUTE_GUARD_BUDGET",
+			allowFirstHeaderMatch: true,
+		},
+		{
+			name: "request-transformer remove Content-Length rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "request-transformer", "config": {"remove": {"headers": ["Content-Length"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name: "request-transformer remove and add Transfer-Encoding rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "request-transformer", "config": {"remove": {"headers": ["Transfer-Encoding"]}, "add": {"headers": ["Transfer-Encoding:chunked"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name: "request-transformer append Connection rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "request-transformer", "config": {"append": {"headers": ["Connection:close"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name: "response-transformer remove Content-Length rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "response-transformer", "config": {"remove": {"headers": ["Content-Length"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name: "response-transformer remove and add Connection rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "response-transformer", "config": {"remove": {"headers": ["Connection"]}, "add": {"headers": ["Connection:close"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name: "response-transformer append Transfer-Encoding rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "response-transformer", "config": {"append": {"headers": ["Transfer-Encoding:chunked"]}}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
 		},
 	}
 
