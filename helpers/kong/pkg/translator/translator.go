@@ -116,10 +116,11 @@ type effectivePlugins struct {
 }
 
 type consumerEntry struct {
-	username string
-	customID string
-	keys     []string
-	groups   map[string]bool
+	username  string
+	customID  string
+	keys      []string
+	groups    map[string]bool
+	groupList []string
 }
 
 // Translate validates cfg and emits deterministic Rut source code.
@@ -180,7 +181,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(fmt.Sprintf("%s.acls[%d]", loc, j), "EMPTY_GROUP", "ACL group must be non-empty")
 				continue
 			}
-			entry.groups[a.Group] = true
+			if !entry.groups[a.Group] {
+				entry.groups[a.Group] = true
+				entry.groupList = append(entry.groupList, a.Group)
+			}
 		}
 		consumers = append(consumers, entry)
 		consumerByName[c.Username] = entry
@@ -440,6 +444,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					}
 				}
 			}
+			if len(rt.Headers) > 0 {
+				hdrNames := make([]string, 0, len(rt.Headers))
+				for hn := range rt.Headers {
+					hdrNames = append(hdrNames, hn)
+				}
+				sort.Strings(hdrNames)
+				for _, hn := range hdrNames {
+					vals := rt.Headers[hn]
+					if len(vals) == 1 && strings.HasPrefix(vals[0], "~*") {
+						addDiag(rloc+".headers", "UNSUPPORTED_REGEX_HEADER_PREDICATE",
+							fmt.Sprintf("route %q header %q uses Kong regex predicate %q, which is unsupported in Rut route guards", rt.Name, hn, vals[0]))
+					}
+				}
+			}
 			// Merge service + route plugins (route overrides service overrides global).
 			merged := make(map[string]model.Plugin, len(svcPlugins))
 			for k, v := range svcPlugins {
@@ -671,6 +689,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	type keyAuthHelpers struct {
 		resolveUserFn   string
 		resolveCustomFn string
+		resolveGroupsFn string
 	}
 	routeKeyAuthHelpers := make([]keyAuthHelpers, len(routeSpecs))
 	for i, rs := range routeSpecs {
@@ -708,10 +727,32 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 			b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", customFn, cidExpr))
 		}
+		groupsFn := ""
+		if rs.plugins.acl != nil && !rs.plugins.acl.HideGroupsHeader {
+			anyGroups := false
+			for _, c := range consumers {
+				if len(c.groupList) > 0 {
+					anyGroups = true
+					break
+				}
+			}
+			if anyGroups {
+				groupsFn = allocateIdent("kongAuthGroups_"+rs.route.Name, usedIdents)
+				grpExpr := `""`
+				for ci := len(consumers) - 1; ci >= 0; ci-- {
+					c := consumers[ci]
+					if len(c.groupList) > 0 {
+						grpExpr = fmt.Sprintf("if user == %q { %q } else { %s }", c.username, strings.Join(c.groupList, ", "), grpExpr)
+					}
+				}
+				b.WriteString(fmt.Sprintf("func %s(_ user: str) -> str {\n    %s\n}\n", groupsFn, grpExpr))
+			}
+		}
 		b.WriteString("\n")
 		routeKeyAuthHelpers[i] = keyAuthHelpers{
 			resolveUserFn:   userFn,
 			resolveCustomFn: customFn,
+			resolveGroupsFn: groupsFn,
 		}
 	}
 
@@ -864,16 +905,16 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// Mutations have no observable effect if a subsequent guard rejects.
 					// Because Rut's req.set(k, v) replaces any existing header k, skip redundant
 					// req.remove(k) calls when k is immediately overwritten by req.set(k, v).
-					if rs.plugins.requestTermination == nil {
-						overwritten := make(map[string]bool)
-						if rs.plugins.requestTransformer != nil {
-							for _, kv := range rs.plugins.requestTransformer.replace {
-								overwritten[strings.ToLower(kv.name)] = true
-							}
-							for _, kv := range rs.plugins.requestTransformer.add {
-								overwritten[strings.ToLower(kv.name)] = true
-							}
+					overwritten := make(map[string]bool)
+					if rs.plugins.requestTransformer != nil {
+						for _, kv := range rs.plugins.requestTransformer.replace {
+							overwritten[strings.ToLower(kv.name)] = true
 						}
+						for _, kv := range rs.plugins.requestTransformer.add {
+							overwritten[strings.ToLower(kv.name)] = true
+						}
+					}
+					if rs.plugins.requestTermination == nil {
 						if !rs.preserveHost && !overwritten["host"] {
 							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %q)\n", rs.serviceHostHeader))
 						}
@@ -894,15 +935,19 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString("    req.remove(\"X-Credential-Identifier\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous-Consumer\")\n")
-							b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
-						}
-						if rs.plugins.requestTransformer != nil {
-							for _, h := range rs.plugins.requestTransformer.remove {
-								if !overwritten[strings.ToLower(h)] {
-									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", h))
-								}
+							if routeKeyAuthHelpers[idx].resolveGroupsFn != "" {
+								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Groups\", %s(auth_user))\n",
+									routeKeyAuthHelpers[idx].resolveGroupsFn))
+							} else {
+								b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 							}
-							emitRequestTransformerSet(&b, rs.plugins.requestTransformer)
+						}
+						// When correlation-id is present, emit request-transformer inside the
+						// correlation-id match arm after correlation-id sets its header so
+						// Kong's priority order (correlation-id 100001 > request-transformer 801)
+						// is preserved.
+						if rs.plugins.requestTransformer != nil && rs.plugins.correlationID == nil {
+							emitRequestTransformerOps(&b, "    ", rs.plugins.requestTransformer, overwritten)
 						}
 					}
 
@@ -958,7 +1003,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						continue
 					}
 
-					// 7. Correlation ID + Forward statement.
+					// 7. Correlation ID + Request-Transformer (when paired) + Forward statement.
 					if rs.plugins.correlationID != nil {
 						hdr := rs.plugins.correlationID.HeaderName
 						if hdr == "" {
@@ -969,6 +1014,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
 						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
+						if rs.plugins.requestTransformer != nil {
+							emitRequestTransformerOps(&b, "            ", rs.plugins.requestTransformer, overwritten)
+						}
 						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
 						b.WriteString("        }\n")
 						b.WriteString("        _ => { return 500 }\n")
@@ -1575,15 +1623,20 @@ func formatRutByteLiteral(s string) string {
 	return b.String()
 }
 
-func emitRequestTransformerSet(b *strings.Builder, rt *parsedRequestTransformer) {
+func emitRequestTransformerOps(b *strings.Builder, indent string, rt *parsedRequestTransformer, overwritten map[string]bool) {
+	for _, h := range rt.remove {
+		if !overwritten[strings.ToLower(h)] {
+			b.WriteString(fmt.Sprintf("%sreq.remove(%q)\n", indent, h))
+		}
+	}
 	for _, kv := range rt.replace {
-		b.WriteString(fmt.Sprintf("    req.set(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.set(%q, %q)\n", indent, kv.name, kv.value))
 	}
 	for _, kv := range rt.add {
-		b.WriteString(fmt.Sprintf("    req.set(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.set(%q, %q)\n", indent, kv.name, kv.value))
 	}
 	for _, kv := range rt.append {
-		b.WriteString(fmt.Sprintf("    req.add(%q, %q)\n", kv.name, kv.value))
+		b.WriteString(fmt.Sprintf("%sreq.add(%q, %q)\n", indent, kv.name, kv.value))
 	}
 }
 

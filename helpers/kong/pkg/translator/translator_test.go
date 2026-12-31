@@ -159,7 +159,9 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`req.remove("X-Credential-Identifier")`,
 		`req.remove("X-Anonymous")`,
 		`req.remove("X-Anonymous-Consumer")`,
-		`req.remove("X-Consumer-Groups")`,
+		`func kongAuthGroups_orders_api(_ user: str) -> str`,
+		`if user == "alice" { "admins, orders" }`,
+		`req.set("X-Consumer-Groups", kongAuthGroups_orders_api(auth_user))`,
 		`guard auth_user == "alice" else { return response(403, body: "You cannot consume this service") }`,
 		`req.set("X-Policy", "service")`,
 		`req.set("X-Policy", "route")`,
@@ -615,6 +617,123 @@ func TestReviewFixesBehavior(t *testing.T) {
 		want := `return response(403, body: b"line1\n\"quoted\"")`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("literal non-regex route header still translates", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{"name": "r", "paths": ["/"], "headers": {"X-Tenant": ["Acme-42"]}, "preserve_host": true}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `guard kong_hdr_val_0 == "acme-42" else { return 404 }`) {
+			t.Fatalf("missing literal header guard in:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("acl hide_groups_header false populates trusted groups and true strips it", func(t *testing.T) {
+		build := func(hide bool) string {
+			hideStr := "false"
+			if hide {
+				hideStr = "true"
+			}
+			raw := `{
+				"_format_version": "3.0",
+				"consumers": [
+					{"username": "alice", "keyauth_credentials": [{"key": "k1"}], "acls": [{"group": "orders"}, {"group": "admins"}, {"group": "orders"}]},
+					{"username": "bob", "keyauth_credentials": [{"key": "k2"}], "acls": [{"group": "readonly"}]}
+				],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [
+							{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+							{"name": "acl", "config": {"allow": ["orders"], "hide_groups_header": ` + hideStr + `}}
+						]
+					}]
+				}]
+			}`
+			cfg, err := model.ParseConfig([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseConfig failed: %v", err)
+			}
+			res, err := Translate(cfg, Options{})
+			if err != nil {
+				t.Fatalf("Translate failed: %v", err)
+			}
+			return res.RutSource
+		}
+
+		shown := build(false)
+		for _, want := range []string{
+			`func kongAuthGroups_r(_ user: str) -> str`,
+			`if user == "alice" { "orders, admins" }`,
+			`req.set("X-Consumer-Groups", kongAuthGroups_r(auth_user))`,
+		} {
+			if !strings.Contains(shown, want) {
+				t.Errorf("hide_groups_header=false missing %q in:\n%s", want, shown)
+			}
+		}
+
+		hidden := build(true)
+		if strings.Contains(hidden, "kongAuthGroups_") {
+			t.Errorf("hide_groups_header=true should not emit kongAuthGroups helper:\n%s", hidden)
+		}
+		if !strings.Contains(hidden, `req.remove("X-Consumer-Groups")`) {
+			t.Errorf("hide_groups_header=true must remove X-Consumer-Groups:\n%s", hidden)
+		}
+	})
+
+	t.Run("correlation-id runs before request-transformer mutating same header", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}},
+						{"name": "request-transformer", "config": {
+							"remove": {"headers": ["X-Request-ID"]},
+							"add": {"headers": ["X-Request-ID:fixed"]}
+						}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		cidIdx := strings.Index(res.RutSource, `req.set("X-Request-ID", kongPickNonEmpty(req.header("X-Request-ID").or(""), generated_cid))`)
+		xfIdx := strings.Index(res.RutSource, `req.set("X-Request-ID", "fixed")`)
+		if cidIdx < 0 || xfIdx < 0 || cidIdx >= xfIdx {
+			t.Fatalf("expected correlation-id set (idx=%d) before request-transformer set (idx=%d):\n%s", cidIdx, xfIdx, res.RutSource)
+		}
+		if !strings.Contains(res.RutSource, `resp.set("X-Request-ID", req.header("X-Request-ID"))`) {
+			t.Fatalf("expected echo_downstream to stay intact:\n%s", res.RutSource)
 		}
 	})
 }
@@ -1076,6 +1195,21 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_CORS_WITH_OPTIONS_METHOD",
+		},
+		{
+			name: "regex route header predicate rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"headers": {"X-Tenant": ["~*^acme-[0-9]+$"]}
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_REGEX_HEADER_PREDICATE",
 		},
 	}
 

@@ -488,7 +488,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 assert data["credential_id_seen"] == "", f"X-Credential-Identifier not scrubbed: {data['credential_id_seen']}"
                 assert data["anonymous_seen"] == "", f"X-Anonymous not scrubbed: {data['anonymous_seen']}"
                 assert data["anonymous_consumer_seen"] == "", f"X-Anonymous-Consumer not scrubbed: {data['anonymous_consumer_seen']}"
-                assert data["consumer_groups_seen"] == "", f"X-Consumer-Groups not scrubbed: {data['consumer_groups_seen']}"
+                assert data["consumer_groups_seen"] == "orders", f"X-Consumer-Groups expected trusted 'orders', got {data['consumer_groups_seen']!r}"
                 assert data["apikey_seen"] == "", f"hide_credentials failed: {data['apikey_seen']}"
                 assert len(data["corr_id"]) == 36, f"correlation-id UUID not generated: {data['corr_id']}"
                 lower_hdrs = {k.lower(): v for k, v in hdrs.items()}
