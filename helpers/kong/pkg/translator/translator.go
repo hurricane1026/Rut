@@ -612,7 +612,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							break
 						}
 						for _, hB := range expandRouteHosts(other.route) {
-							if hB != "" && hB != hA {
+							if !hostsOverlap(hA, hB) {
 								continue
 							}
 							for _, mB := range expandRouteMethods(other) {
@@ -764,7 +764,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 	}
 
-	// Emit response-phase chains (for response-transformer, cors, correlation-id echo).
+	// Emit response-phase chains (for response-transformer, cors, request-termination content_type).
 	type chainBinding struct {
 		chainName string
 	}
@@ -772,7 +772,6 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	for i, rs := range routeSpecs {
 		needsAfter := rs.plugins.responseTransformer != nil ||
 			rs.plugins.cors != nil ||
-			(rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream) ||
 			(rs.plugins.requestTermination != nil && rs.plugins.requestTermination.ContentType != "")
 		if !needsAfter {
 			continue
@@ -787,15 +786,6 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 		if rs.plugins.cors != nil {
 			emitCORSAfterBody(&b, rs.plugins.cors)
-		}
-		// Emit correlation-id echo before response-transformer to match Kong's
-		// header_filter priority order (correlation-id 100001 > response-transformer 800).
-		if rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream {
-			hdr := rs.plugins.correlationID.HeaderName
-			if hdr == "" {
-				hdr = "Kong-Request-ID"
-			}
-			b.WriteString(fmt.Sprintf("    resp.set(%q, req.header(%q))\n", hdr, hdr))
 		}
 		if rs.plugins.responseTransformer != nil {
 			emitResponseTransformerBody(&b, rs.plugins.responseTransformer)
@@ -1343,6 +1333,11 @@ func parseEffectivePlugins(
 			if cfg.Generator != "" && cfg.Generator != "uuid" && cfg.Generator != "uuid#counter" {
 				addDiag(ploc+".generator", "UNSUPPORTED_GENERATOR",
 					fmt.Sprintf("correlation-id generator %q unsupported (supported: uuid)", cfg.Generator))
+				continue
+			}
+			if cfg.EchoDownstream {
+				addDiag(ploc+".echo_downstream", "UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM",
+					"correlation-id echo_downstream=true is unsupported because Rut chain after helpers cannot capture gateway-generated uuid() values from the request phase")
 				continue
 			}
 			eff.correlationID = &cfg
@@ -1974,6 +1969,49 @@ func routeProtocolGuard(protocols []string) string {
 		return "guard !req.isTls else { return 404 }"
 	}
 	return ""
+}
+
+func normalizeKongHost(h string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+}
+
+func hostsOverlap(a, b string) bool {
+	a = normalizeKongHost(a)
+	b = normalizeKongHost(b)
+	if a == "" || b == "" || a == b {
+		return true
+	}
+	aLead := strings.HasPrefix(a, "*.")
+	aTrail := strings.HasSuffix(a, ".*")
+	bLead := strings.HasPrefix(b, "*.")
+	bTrail := strings.HasSuffix(b, ".*")
+
+	// A leading wildcard (*.suffix) and a trailing wildcard (prefix.*) can both
+	// match a host combining both affixes (e.g. *.com and api.* both match api.com).
+	if (aLead && bTrail) || (bLead && aTrail) {
+		return true
+	}
+	if aLead && bLead {
+		sa, sb := a[1:], b[1:]
+		return strings.HasSuffix(sa, sb) || strings.HasSuffix(sb, sa)
+	}
+	if aTrail && bTrail {
+		pa, pb := a[:len(a)-1], b[:len(b)-1]
+		return strings.HasPrefix(pa, pb) || strings.HasPrefix(pb, pa)
+	}
+	if aLead {
+		return strings.HasSuffix(b, a[1:]) && len(b) > len(a[1:])
+	}
+	if bLead {
+		return strings.HasSuffix(a, b[1:]) && len(a) > len(b[1:])
+	}
+	if aTrail {
+		return strings.HasPrefix(b, a[:len(a)-1]) && len(b) > len(a[:len(a)-1])
+	}
+	if bTrail {
+		return strings.HasPrefix(a, b[:len(b)-1]) && len(a) > len(b[:len(b)-1])
+	}
+	return false
 }
 
 func canonicalRoutePath(path string) string {

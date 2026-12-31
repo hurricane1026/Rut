@@ -89,7 +89,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
             {"name": "rate-limiting", "config": {"minute": 60, "policy": "local", "limit_by": "ip"}},
             {"name": "cors", "config": {"origins": ["https://app.example.com"], "methods": ["GET", "POST"], "credentials": true, "max_age": 600}},
             {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
-            {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}}
+            {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": false}}
           ]
         },
         {
@@ -715,7 +715,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 					"paths": ["/"],
 					"preserve_host": true,
 					"plugins": [
-						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}},
+						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": false}},
 						{"name": "request-transformer", "config": {
 							"remove": {"headers": ["X-Request-ID"]},
 							"add": {"headers": ["X-Request-ID:fixed"]}
@@ -736,9 +736,6 @@ func TestReviewFixesBehavior(t *testing.T) {
 		xfIdx := strings.Index(res.RutSource, `req.set("X-Request-ID", "fixed")`)
 		if cidIdx < 0 || xfIdx < 0 || cidIdx >= xfIdx {
 			t.Fatalf("expected correlation-id set (idx=%d) before request-transformer set (idx=%d):\n%s", cidIdx, xfIdx, res.RutSource)
-		}
-		if !strings.Contains(res.RutSource, `resp.set("X-Request-ID", req.header("X-Request-ID"))`) {
-			t.Fatalf("expected echo_downstream to stay intact:\n%s", res.RutSource)
 		}
 	})
 
@@ -773,38 +770,31 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("correlation-id echo_downstream runs before response-transformer mutating same header", func(t *testing.T) {
-		raw := `{
-			"_format_version": "3.0",
-			"services": [{
-				"name": "s",
-				"url": "http://127.0.0.1:9000",
-				"routes": [{
-					"name": "r",
-					"paths": ["/"],
-					"preserve_host": true,
-					"plugins": [
-						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}},
-						{"name": "response-transformer", "config": {
-							"remove": {"headers": ["X-Request-ID"]},
-							"add": {"headers": ["X-Request-ID:fixed"]}
-						}}
-					]
-				}]
-			}]
-		}`
-		cfg, err := model.ParseConfig([]byte(raw))
-		if err != nil {
-			t.Fatalf("ParseConfig failed: %v", err)
+	t.Run("wildcard host overlap helper handles leading trailing and disjoint hosts", func(t *testing.T) {
+		tests := []struct {
+			a, b string
+			want bool
+		}{
+			{"api.example.test", "*.example.test", true},
+			{"API.Example.Test.", "*.example.test", true},
+			{"example.test", "*.example.test", false},
+			{"*.sub.example.test", "*.example.test", true},
+			{"*.other.test", "*.example.test", false},
+			{"api.other.test", "*.example.test", false},
+			{"example.com", "example.*", true},
+			{"example.co.*", "example.*", true},
+			{"other.*", "example.*", false},
+			{"*.com", "api.*", true},
+			{"*.example.com", "api.other.*", true},
+			{"api.example.com", "web.example.com", false},
 		}
-		res, err := Translate(cfg, Options{})
-		if err != nil {
-			t.Fatalf("Translate failed: %v", err)
-		}
-		cidIdx := strings.Index(res.RutSource, `resp.set("X-Request-ID", req.header("X-Request-ID"))`)
-		xfIdx := strings.Index(res.RutSource, `resp.set("X-Request-ID", "fixed")`)
-		if cidIdx < 0 || xfIdx < 0 || cidIdx >= xfIdx {
-			t.Fatalf("expected correlation-id echo (idx=%d) before response-transformer set (idx=%d):\n%s", cidIdx, xfIdx, res.RutSource)
+		for _, tc := range tests {
+			if got := hostsOverlap(tc.a, tc.b); got != tc.want {
+				t.Errorf("hostsOverlap(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+			}
+			if got := hostsOverlap(tc.b, tc.a); got != tc.want {
+				t.Errorf("hostsOverlap(%q, %q) = %v, want %v", tc.b, tc.a, got, tc.want)
+			}
 		}
 	})
 
@@ -1357,6 +1347,36 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB",
+		},
+		{
+			name: "correlation-id echo_downstream rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM",
+		},
+		{
+			name: "header-constrained exact host shadows wildcard fallback",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "hdr", "hosts": ["api.example.test"], "paths": ["/"], "methods": ["GET"], "headers": {"X-Variant": ["blue"]}},
+						{"name": "fallback", "hosts": ["*.example.test"], "paths": ["/"], "methods": ["GET"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HEADER_ROUTE",
 		},
 	}
 

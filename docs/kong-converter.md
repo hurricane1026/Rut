@@ -14,7 +14,8 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 - Strict JSON decoding (`DisallowUnknownFields`) rejects unrecognized fields.
 - Unsupported Kong plugins, conflicting `allow`/`deny` lists, invalid CIDRs,
   all-zero target weights, ACL without authentication, colliding route keys,
-  overlapping header-constrained routes shadowing a broader fallback,
+  overlapping header-constrained routes shadowing a broader fallback (including
+  wildcard host overlap such as `api.example.test` vs `*.example.test`),
   `rate-limiting` omitted or `"consumer"` `limit_by` (`UNSUPPORTED_LIMIT_BY`;
   Kong defaults to `"consumer"`), `rate-limiting` without
   `--allow-gcra-rate-limiting` / `Options{AllowGcraRateLimiting: true}`
@@ -39,8 +40,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `replace.headers` or `add.headers` without matching `remove.headers`,
   `consistent-hashing` `hash_fallback`, mutating `hash_on_header`
   (`UNSUPPORTED_MUTATED_HASH_HEADER`), regex route header predicates starting
-  with `~*` (`UNSUPPORTED_REGEX_HEADER_PREDICATE`), and explicit service
-  transport settings
+  with `~*` (`UNSUPPORTED_REGEX_HEADER_PREDICATE`), `correlation-id`
+  `echo_downstream: true` (`UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM`), and
+  explicit service transport settings
   (`connect_timeout`, `read_timeout`, `write_timeout`, `retries`) fail closed
   with structured diagnostics rather than being silently dropped.
 - Every translated route emits fail-closed path normalization guards
@@ -65,7 +67,7 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | `rate-limiting` (`local`, `second`/`minute`/`hour`, explicit `limit_by: "ip"`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (requires `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by` and multi-route/inherited scopes fail closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
 | `cors` | Explicit `OPTIONS` preflight (`204` only when `Origin` + `Access-Control-Request-Method` present, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` is omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + reflected `Access-Control-Allow-Headers` + non-preflight `404`) |
 | `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (`request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
-| `correlation-id` (`uuid`, `echo_downstream`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` when paired) + `chain after` echo (emitted before `response-transformer` when paired) | Verified (generates 36-char UUID to upstream; preserves & echoes client-supplied ID) |
+| `correlation-id` (`uuid`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` when paired; `echo_downstream: true` fails closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
 
 ## Observed Rut Semantic Boundaries (Important Notes)
 
@@ -92,9 +94,11 @@ concrete Rut compiler/runtime behaviors that the translator accounts for:
    `preserve_host: true` (otherwise `preserve_host: false` would emit
    `req.set("Host", ...)` and fails closed with `UNSUPPORTED_PRESERVE_HOST`).
 4. **`correlation-id` `echo_downstream`**: Rut's `chain after` helpers read
-   incoming `req.header(...)` and cannot read runtime `uuid()` results directly;
-   client-supplied correlation IDs are echoed downstream automatically, while
-   gateway-generated UUIDs are forwarded to the upstream.
+   original incoming `req.header(...)` and cannot capture runtime `uuid()`
+   results from the request phase (and route-body `resp.set` applies only to
+   local `Response` builders, not `forward(...)`). Accordingly,
+   `echo_downstream: true` fails closed with
+   `UNSUPPORTED_CORRELATION_ID_ECHO_DOWNSTREAM`.
 
 ## Verification
 
