@@ -347,6 +347,7 @@ public:
         if (!control) return;
         control->adopt_consumers();
         control->acknowledge_tls_barrier();
+        control->acknowledge_endpoint_barrier();
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
         u64 tracked_ticket = 0;
         if (!cfg) cfg = control->claim_tracked(&tracked_ticket);

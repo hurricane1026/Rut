@@ -47,10 +47,16 @@ struct alignas(64) ShardControlBlock {
     // One publisher waits for all slots to clear before reusing the previous buffer.
     std::atomic<const ConsumerFile*> pending_consumers{nullptr};
     std::atomic<bool> tls_barrier_pending{false};
+    std::atomic<bool> endpoint_barrier_pending{false};
 
     void acknowledge_tls_barrier() {
         if (tls_barrier_pending.load(std::memory_order_acquire))
             tls_barrier_pending.store(false, std::memory_order_release);
+    }
+
+    void acknowledge_endpoint_barrier() {
+        if (endpoint_barrier_pending.load(std::memory_order_acquire))
+            endpoint_barrier_pending.store(false, std::memory_order_release);
     }
     PinnedConfigSlot::Atomic pending_config{};
     PinnedConfigSlot::Atomic tracked_cfg{};

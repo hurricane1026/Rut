@@ -23,6 +23,7 @@
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
 #include "rut/runtime/config_reload_batch.h"
+#include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/hotload_uds.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/listener_context.h"
@@ -918,7 +919,8 @@ template <typename EventLoopType>
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled,
                                                  JweStartupKey& jwe_key,
-                                                 const char* hotload_uds_path) {
+                                                 const char* hotload_uds_path,
+                                                 EndpointTableStore* endpoint_store) {
     using ShardSlots = checked_index_range<kMaxShards>;
     ShardSlots shard_slots;
     if (!ShardSlots::try_make(shard_count, &shard_slots)) {
@@ -1484,6 +1486,7 @@ template <typename EventLoopType>
     bool tls_requested = false;
     bool tls_adopting = false;
     bool sni_adopting = false;
+    bool endpoint_adopting = false;
     if (adopting) publish_consumers();
 
     // The gate holds spawned threads until every key context is ready.
@@ -1761,15 +1764,31 @@ template <typename EventLoopType>
                 sni_adopting = false;
             }
         }
+        if (endpoint_adopting) {
+            bool pending_endpoint = false;
+            for (const auto i : shard_slots)
+                if (i.at(shards).control.endpoint_barrier_pending.load(std::memory_order_acquire))
+                    pending_endpoint = true;
+            if (!pending_endpoint) {
+                endpoint_store->reclaim_retired();
+                endpoint_adopting = false;
+            }
+        }
         if (hotload_uds.is_open()) {
             [[maybe_unused]] const i64 kHotloadServed =
-                hotload_uds.poll_and_serve(nullptr, tls_server, 0);
+                hotload_uds.poll_and_serve(endpoint_store, tls_server, 0);
         }
         if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting &&
             !sni_adopting) {
             for (const auto i : shard_slots)
                 i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
             sni_adopting = true;
+        }
+        if (endpoint_store != nullptr && endpoint_store->has_retired() && !endpoint_adopting) {
+            for (const auto i : shard_slots)
+                i.at(shards).control.endpoint_barrier_pending.store(true,
+                                                                    std::memory_order_release);
+            endpoint_adopting = true;
         }
         live_dns_tick();
     }
@@ -2636,6 +2655,8 @@ int main(int argc, char** argv) {
     // Compile in a separate process and load native code/configuration.
     // Keep the owner alive until every shard has joined and keep the
     // 1.28 MB RouteConfig off the stack.
+    EndpointTableStore endpoint_store{};
+    EndpointTableStore* hotload_endpoint_store = nullptr;
     const RouteConfig* route_config = nullptr;
     const RouteConfig* alternate_config = nullptr;
 #ifdef RUT_ENABLE_JIT
@@ -2746,6 +2767,10 @@ int main(int argc, char** argv) {
                 upstream.at(live_dns_next) = expires;
             }
             live_dns_config = &program.config;
+        }
+        if (hotload_uds_path != nullptr) {
+            program.config.endpoint_table_store = &endpoint_store;
+            hotload_endpoint_store = &endpoint_store;
         }
         route_config = &program.config;
         source_listener_present = program.has_listener;
@@ -2960,7 +2985,8 @@ int main(int argc, char** argv) {
                                           serve_metrics,
                                           relay_stats_enabled,
                                           jwe_key,
-                                          hotload_uds_path);
+                                          hotload_uds_path,
+                                          hotload_endpoint_store);
 #else
     // io_uring now terminates TLS too (event-loop TlsEngine), so it is preferred
     // whenever available — TLS no longer forces the epoll fallback.
@@ -3003,7 +3029,8 @@ int main(int argc, char** argv) {
             serve_metrics,
             relay_stats_enabled,
             jwe_key,
-            hotload_uds_path);
+            hotload_uds_path,
+            hotload_endpoint_store);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
             backend_selection == BackendSelection::Auto) {
             write_str("Backend: io_uring TLS startup failed; falling back to epoll (TLS)\n");
@@ -3038,7 +3065,8 @@ int main(int argc, char** argv) {
                                                  serve_metrics,
                                                  relay_stats_enabled,
                                                  jwe_key,
-                                                 hotload_uds_path);
+                                                 hotload_uds_path,
+                                                 hotload_endpoint_store);
         }
     } else {
         write_str(tls_server ? "Backend: epoll (TLS)\n" : "Backend: epoll\n");
@@ -3073,7 +3101,8 @@ int main(int argc, char** argv) {
                                              serve_metrics,
                                              relay_stats_enabled,
                                              jwe_key,
-                                             hotload_uds_path);
+                                             hotload_uds_path,
+                                             hotload_endpoint_store);
     }
 #endif
     signing_startup_config = nullptr;

@@ -1950,6 +1950,7 @@ public:
         if (!control) return;
         control->adopt_consumers();
         control->acknowledge_tls_barrier();
+        control->acknowledge_endpoint_barrier();
         // Single atomic exchange per slot: read + clear in one op.
         // nullptr = no update; non-null = apply.
         auto* cfg = control->pending_config.exchange(nullptr, std::memory_order_acq_rel);
