@@ -1260,9 +1260,38 @@ public:
         return true;
     }
 
+    struct SegmentedReply {
+        std::vector<std::string> segments;
+        bool close_after = false;
+        int delay_ms = 0;
+        bool reset_without_reply = false;
+    };
+
     void set_reply(const std::string& path, const std::string& reply_bytes) {
         std::lock_guard<std::mutex> lock(mu_);
         replies_[path] = reply_bytes;
+        segmented_replies_.erase(path);
+    }
+
+    void set_reply_segments(const std::string& path,
+                            std::vector<std::string> segments,
+                            bool close_after = false,
+                            int delay_ms = 0) {
+        std::lock_guard<std::mutex> lock(mu_);
+        SegmentedReply sr;
+        sr.segments = std::move(segments);
+        sr.close_after = close_after;
+        sr.delay_ms = delay_ms;
+        sr.reset_without_reply = false;
+        segmented_replies_[path] = std::move(sr);
+    }
+
+    void set_reset_path(const std::string& path) {
+        std::lock_guard<std::mutex> lock(mu_);
+        SegmentedReply sr;
+        sr.close_after = true;
+        sr.reset_without_reply = true;
+        segmented_replies_[path] = std::move(sr);
     }
 
     void set_default_reply(const std::string& reply_bytes) {
@@ -1712,14 +1741,43 @@ private:
                                               sp2, rut::test::checked_test_sum<size_t>(sp1, 1u)));
             const std::string key = path_key(target);
             std::string reply;
+            bool has_segmented = false;
+            SegmentedReply segmented;
             {
                 std::lock_guard<std::mutex> lock(mu_);
                 requests_by_path_[key].push_back(request_raw);
-                const auto it = replies_.find(key);
-                reply = it == replies_.end() ? default_reply_ : it->second;
+                const auto seg_it = segmented_replies_.find(key);
+                if (seg_it != segmented_replies_.end()) {
+                    has_segmented = true;
+                    segmented = seg_it->second;
+                } else {
+                    const auto it = replies_.find(key);
+                    reply = it == replies_.end() ? default_reply_ : it->second;
+                }
             }
-            if (!send_all(fd, reply)) {
-                return;
+            if (has_segmented) {
+                if (segmented.reset_without_reply) {
+                    struct linger lg{1, 0};
+                    setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+                    return;
+                }
+                for (::safecpp::range_int<0> seg_idx; seg_idx < segmented.segments.size();
+                     ++seg_idx) {
+                    if (seg_idx.value() > 0 && segmented.delay_ms > 0) {
+                        long ns = 0;
+                        const long clamped_ms = std::min(segmented.delay_ms, 500);
+                        if (!safecpp::mul_overflow(clamped_ms, 1'000'000L, &ns)) {
+                            struct timespec ts{0, ns};
+                            nanosleep(&ts, nullptr);
+                        }
+                    }
+                    if (!send_all(fd, segmented.segments[seg_idx.index()])) return;
+                }
+                if (segmented.close_after) return;
+            } else {
+                if (!send_all(fd, reply)) {
+                    return;
+                }
             }
             std::string connection_value;
             find_header(headers, "Connection", &connection_value);
@@ -1740,6 +1798,7 @@ private:
     std::mutex mu_;
     std::map<std::string, std::vector<std::string>> requests_by_path_;
     std::map<std::string, std::string> replies_;
+    std::map<std::string, SegmentedReply> segmented_replies_;
     // Bookkeeping for connections currently inside handle_connection, so
     // stop() can unblock and join every one of them instead of only the
     // accept thread (see stop()/finish_connection()/ConnGuard above).
@@ -2632,8 +2691,10 @@ struct RutInstance {
     bool exited_unexpectedly = false;
     std::string unexpected_exit_description;
 
-    bool launch(const std::string& rut_binary, const std::string& rut_source_path) {
-        // rut <source.rut> --shards 1 --no-pin --drain 0
+    bool launch(const std::string& rut_binary,
+                const std::string& rut_source_path,
+                const std::string& backend = "") {
+        // rut <source.rut> --shards 1 --no-pin --drain 0 [--backend <backend>]
         //
         // No CLI port override is passed: the listener port comes from
         // the `listen :<port>` line `rut-envoy-convert` already baked
@@ -2653,6 +2714,10 @@ struct RutInstance {
         // allocation unsafe.
         std::vector<std::string> argv = {
             rut_binary, rut_source_path, "--shards", "1", "--no-pin", "--drain", "0"};
+        if (!backend.empty()) {
+            argv.push_back("--backend");
+            argv.push_back(backend);
+        }
         const std::vector<char*> args = build_argv(argv);
         pid = fork();
         if (pid < 0) return false;
@@ -4735,7 +4800,8 @@ bool launch_rut_with_port_retry(const std::string& dir,
                                 RutInstance* rut,
                                 std::string* error,
                                 const std::string& bootstrap_template = kBootstrapTemplate,
-                                const std::string& native_source = "") {
+                                const std::string& native_source = "",
+                                const std::string& backend = "") {
     const std::string bootstrap_path = dir + "/bootstrap-rut.json";
     for (::safecpp::range_int<1, __int128_t{kMaxListenPortAttempts} + 2> attempt;
          attempt <= kMaxListenPortAttempts;
@@ -4765,7 +4831,7 @@ bool launch_rut_with_port_retry(const std::string& dir,
             return false;
         }
         rut->log_path = dir + "/rut-attempt" + std::to_string(attempt.to<int>()) + ".log";
-        if (!rut->launch(rut_binary, *rut_source_path)) {
+        if (!rut->launch(rut_binary, *rut_source_path, backend)) {
             *error = "could not fork/exec rut";
             return false;
         }
@@ -12991,6 +13057,810 @@ bool run_self_test_rut_pass(const std::string& rut_binary, const std::string& co
     return ok;
 }
 
+// Parses a chunked transfer-encoding wire body (including optional trailers)
+// starting at `body_offset` inside `buf`. Returns:
+//   1  when the complete chunked body (ending with `0\r\n` + optional
+//      trailers + `\r\n`) is present; sets `*body_end` to the offset just
+//      past the terminating `\r\n`.
+//   0  when more bytes are needed.
+//  -1  on malformed chunk framing.
+int scan_chunked_wire_complete(const std::string& buf, size_t body_offset, size_t* body_end) {
+    size_t pos = body_offset;
+    for (;;) {
+        const size_t line_end = buf.find("\r\n", pos);
+        if (line_end == std::string::npos) return 0;
+        const size_t line_len = rut::test::checked_test_difference<size_t>(line_end, pos);
+        std::string size_line = buf.substr(pos, line_len);
+        const size_t semi = size_line.find(';');
+        if (semi != std::string::npos) size_line = size_line.substr(0, semi);
+        if (size_line.empty()) return -1;
+        size_t chunk_size = 0;
+        for (char c : size_line) {
+            int raw_digit = 0;
+            size_t digit = 0;
+            if (c >= '0' && c <= '9') {
+                if (safecpp::sub_overflow(c, '0', &raw_digit) || raw_digit < 0) return -1;
+                digit = static_cast<size_t>(raw_digit);
+            } else if (c >= 'a' && c <= 'f') {
+                if (safecpp::sub_overflow(c, 'a', &raw_digit) || raw_digit < 0) return -1;
+                digit = rut::test::checked_test_sum<size_t>(static_cast<size_t>(raw_digit), 10u);
+            } else if (c >= 'A' && c <= 'F') {
+                if (safecpp::sub_overflow(c, 'A', &raw_digit) || raw_digit < 0) return -1;
+                digit = rut::test::checked_test_sum<size_t>(static_cast<size_t>(raw_digit), 10u);
+            } else {
+                return -1;
+            }
+            if (safecpp::mul_overflow(chunk_size, size_t{16}, &chunk_size) ||
+                !safecpp::try_add_to(&chunk_size, digit))
+                return -1;
+        }
+        pos = rut::test::checked_test_sum<size_t>(line_end, 2u);
+        if (chunk_size == 0) {
+            // Optional trailer headers terminated by an empty CRLF line.
+            for (;;) {
+                const size_t tr_end = buf.find("\r\n", pos);
+                if (tr_end == std::string::npos) return 0;
+                if (tr_end == pos) {
+                    *body_end = rut::test::checked_test_sum<size_t>(tr_end, 2u);
+                    return 1;
+                }
+                pos = rut::test::checked_test_sum<size_t>(tr_end, 2u);
+            }
+        }
+        size_t next_pos = 0;
+        if (safecpp::add_overflow(pos, chunk_size, &next_pos) ||
+            safecpp::add_overflow(next_pos, size_t{2}, &next_pos))
+            return -1;
+        if (buf.size() < next_pos) return 0;
+        const size_t cr_pos = rut::test::checked_test_difference<size_t>(next_pos, 2u);
+        const size_t lf_pos = rut::test::checked_test_difference<size_t>(next_pos, 1u);
+        if (buf[cr_pos] != '\r' || buf[lf_pos] != '\n') return -1;
+        pos = next_pos;
+    }
+}
+
+// Streaming-capable HTTP/1.1 response reader used by the E1 parity suite
+// (supports 204/205/304, chunked transfer encoding with trailers, fixed
+// Content-Length, and close-delimited responses while preserving the
+// existing read_http_message() contract tested by unit self-tests).
+ReadResult read_http_message_streaming(int fd,
+                                       bool head_request,
+                                       int timeout_ms,
+                                       bool client_requested_close = false) {
+    std::string buf;
+    const int64_t deadline = deadline_after_ms(timeout_ms);
+    char chunk[4096];
+    size_t header_end = std::string::npos;
+    for (;;) {
+        header_end = buf.find("\r\n\r\n");
+        if (header_end != std::string::npos) break;
+        const int64_t remaining = remaining_until_ms(deadline);
+        if (remaining <= 0) return {buf, false, {}};
+        pollfd pfd{fd, POLLIN, 0};
+        if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
+        const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+        if (n <= 0) return {buf, false, {}};
+        buf.append(chunk, static_cast<size_t>(n));
+    }
+    const std::string headers = buf.substr(0, header_end);
+    std::string cl_value;
+    std::string connection_value;
+    std::string te_value;
+    const bool has_cl = find_header(headers, "Content-Length", &cl_value);
+    const bool has_te = find_header(headers, "Transfer-Encoding", &te_value);
+    find_header(headers, "Connection", &connection_value);
+    std::transform(connection_value.begin(),
+                   connection_value.end(),
+                   connection_value.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    std::transform(te_value.begin(), te_value.end(), te_value.begin(), [](unsigned char c) {
+        return std::tolower(c);
+    });
+    const bool advertises_close =
+        connection_value.find("close") != std::string::npos || client_requested_close;
+    const int status_code = parse_response_status_code(headers);
+    const size_t body_start = rut::test::checked_test_sum<size_t>(header_end, 4u);
+    const bool no_body = head_request || status_code == 204 || status_code == 205 ||
+                         status_code == 304 || (status_code >= 100 && status_code < 200);
+
+    auto verify_post_body = [&](size_t expected_end) -> ReadResult {
+        if (buf.size() > expected_end) return {buf, false, "trailing bytes after framed body"};
+        if (advertises_close) {
+            const int64_t remaining = remaining_until_ms(deadline);
+            if (remaining <= 0) return {buf, false, "expected EOF after close"};
+            pollfd pfd{fd, POLLIN, 0};
+            if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0)
+                return {buf, false, "timeout waiting for close EOF"};
+            const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+            if (n != 0) return {buf, false, "unexpected data instead of close EOF"};
+            return {buf, true, {}};
+        }
+        const int64_t grace_deadline = deadline_after_ms(kTrailingBytesGraceMs);
+        for (;;) {
+            const int64_t grace_remaining = remaining_until_ms(grace_deadline);
+            if (grace_remaining <= 0) return {buf, true, {}};
+            pollfd pfd{fd, POLLIN, 0};
+            const int pr = poll(&pfd, 1, poll_timeout_ms(grace_remaining));
+            if (pr < 0) {
+                if (errno == EINTR) continue;
+                return {buf, true, {}};
+            }
+            if (pr == 0) return {buf, true, {}};
+            const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+            if (n > 0) {
+                buf.append(chunk, static_cast<size_t>(n));
+                return {buf, false, "unexpected trailing bytes on keep-alive"};
+            }
+            if (n == 0) return {buf, false, kPersistenceMismatchReason};
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return {buf, false, kPersistenceMismatchReason};
+        }
+    };
+
+    if (no_body) return verify_post_body(body_start);
+
+    if (has_te) {
+        if (te_value != "chunked") return {buf, false, "unsupported transfer-encoding"};
+        for (;;) {
+            size_t body_end = 0;
+            const int st = scan_chunked_wire_complete(buf, body_start, &body_end);
+            if (st < 0) return {buf, false, "malformed chunked response"};
+            if (st > 0) return verify_post_body(body_end);
+            const int64_t remaining = remaining_until_ms(deadline);
+            if (remaining <= 0) return {buf, false, "timeout reading chunked body"};
+            pollfd pfd{fd, POLLIN, 0};
+            if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0)
+                return {buf, false, "poll timeout reading chunked body"};
+            const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+            if (n <= 0) return {buf, false, "premature EOF reading chunked body"};
+            buf.append(chunk, static_cast<size_t>(n));
+        }
+    }
+
+    if (has_cl) {
+        char* end = nullptr;
+        const long want = strtol(cl_value.c_str(), &end, 10);
+        const size_t content_length = want > 0 ? static_cast<size_t>(want) : 0u;
+        size_t total = 0;
+        if (safecpp::add_overflow(body_start, content_length, &total))
+            return {buf, false, "content-length overflow"};
+        while (buf.size() < total) {
+            const int64_t remaining = remaining_until_ms(deadline);
+            if (remaining <= 0) return {buf, false, {}};
+            pollfd pfd{fd, POLLIN, 0};
+            if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0) return {buf, false, {}};
+            const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+            if (n <= 0) return {buf, false, {}};
+            buf.append(chunk, static_cast<size_t>(n));
+        }
+        return verify_post_body(total);
+    }
+
+    // Close-delimited: read until EOF.
+    for (;;) {
+        const int64_t remaining = remaining_until_ms(deadline);
+        if (remaining <= 0) return {buf, false, "timeout waiting for close-delimited EOF"};
+        pollfd pfd{fd, POLLIN, 0};
+        if (poll(&pfd, 1, poll_timeout_ms(remaining)) <= 0)
+            return {buf, false, "poll timeout waiting for close-delimited EOF"};
+        const ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
+        if (n == 0) return {buf, true, {}};
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return {buf, false, "recv error on close-delimited body"};
+        }
+        buf.append(chunk, static_cast<size_t>(n));
+    }
+}
+
+struct E1ParityCase {
+    const char* name;
+    std::string client_bytes;
+    bool is_head = false;
+    bool client_close = false;
+    std::string upstream_path;
+    std::vector<std::string> upstream_segments;
+    bool upstream_close_after = false;
+    int upstream_delay_ms = 0;
+    bool upstream_reset = false;
+    bool expect_clean_eof_without_response = false;
+    std::string expect_status_line;
+    std::vector<std::string> expect_header_substrings;
+    std::vector<std::string> forbid_header_substrings;
+    std::string expect_body;
+};
+
+std::vector<E1ParityCase> e1_h1_parity_cases() {
+    auto get_req = [](const std::string& path, const std::string& extra = "") {
+        return "GET " + path + " HTTP/1.1\r\nHost: client.example\r\n" + extra + "\r\n";
+    };
+    std::vector<E1ParityCase> cases;
+
+    // A. 204 / 205 / 304 bodyless responses (6 cases)
+    cases.push_back({"e1_204_no_cl",
+                     get_req("/e1/204-nocl"),
+                     false,
+                     false,
+                     "/e1/204-nocl",
+                     {"HTTP/1.1 204 Empty\r\nX-Tag: 204\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 204 No Content\r\n",
+                     {"x-tag: 204\r\n", "server: envoy\r\n", "date: "},
+                     {"content-length:", "connection: close"},
+                     ""});
+    cases.push_back({"e1_204_cl_zero_stripped",
+                     get_req("/e1/204-cl0"),
+                     false,
+                     false,
+                     "/e1/204-cl0",
+                     {"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nX-Zero: 1\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 204 No Content\r\n",
+                     {"x-zero: 1\r\n", "server: envoy\r\n"},
+                     {"content-length:", "connection: close"},
+                     ""});
+    cases.push_back({"e1_205_no_cl",
+                     get_req("/e1/205-nocl"),
+                     false,
+                     false,
+                     "/e1/205-nocl",
+                     {"HTTP/1.1 205 Reset\r\nX-Reset: 1\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 205 Reset Content\r\n",
+                     {"x-reset: 1\r\n", "server: envoy\r\n"},
+                     {"connection: close"},
+                     ""});
+    cases.push_back({"e1_205_cl_zero",
+                     get_req("/e1/205-cl0"),
+                     false,
+                     false,
+                     "/e1/205-cl0",
+                     {"HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 205 Reset Content\r\n",
+                     {"content-length: 0\r\n", "server: envoy\r\n"},
+                     {"connection: close"},
+                     ""});
+    cases.push_back({"e1_304_no_cl",
+                     get_req("/e1/304-nocl"),
+                     false,
+                     false,
+                     "/e1/304-nocl",
+                     {"HTTP/1.1 304 Cached\r\nETag: \"abc\"\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 304 Not Modified\r\n",
+                     {"etag: \"abc\"\r\n", "server: envoy\r\n"},
+                     {"connection: close"},
+                     ""});
+    cases.push_back({"e1_304_with_metadata_cl",
+                     get_req("/e1/304-cl"),
+                     false,
+                     false,
+                     "/e1/304-cl",
+                     {"HTTP/1.1 304 Not Modified\r\nETag: \"abc\"\r\nContent-Length: 128\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 304 Not Modified\r\n",
+                     {"etag: \"abc\"\r\n", "content-length: 128\r\n", "server: envoy\r\n"},
+                     {"connection: close"},
+                     ""});
+
+    // B. Chunked streaming responses & response trailers (6 cases)
+    cases.push_back(
+        {"e1_chunked_single_coalesced",
+         get_req("/e1/chunked-single"),
+         false,
+         false,
+         "/e1/chunked-single",
+         {"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+          "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"},
+         false,
+         0,
+         false,
+         false,
+         "HTTP/1.1 200 OK\r\n",
+         {"content-type: text/plain\r\n", "server: envoy\r\n", "transfer-encoding: chunked\r\n"},
+         {"connection: close"},
+         "5\r\nhello\r\n0\r\n\r\n"});
+    cases.push_back({"e1_chunked_multi_segment_stream",
+                     get_req("/e1/chunked-stream"),
+                     false,
+                     false,
+                     "/e1/chunked-stream",
+                     {"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                      "Transfer-Encoding: chunked\r\n\r\n",
+                      "6\r\nhello \r\n",
+                      "5\r\nworld\r\n",
+                      "0\r\n\r\n"},
+                     false,
+                     10,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"content-type: text/plain\r\n", "transfer-encoding: chunked\r\n"},
+                     {"connection: close"},
+                     "6\r\nhello \r\n5\r\nworld\r\n0\r\n\r\n"});
+    cases.push_back({"e1_chunked_empty_body",
+                     get_req("/e1/chunked-empty"),
+                     false,
+                     false,
+                     "/e1/chunked-empty",
+                     {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"transfer-encoding: chunked\r\n", "server: envoy\r\n"},
+                     {"connection: close"},
+                     "0\r\n\r\n"});
+    cases.push_back({"e1_chunked_with_trailers_coalesced",
+                     get_req("/e1/chunked-trailers"),
+                     false,
+                     false,
+                     "/e1/chunked-trailers",
+                     {"HTTP/1.1 200 OK\r\nTrailer: X-Checksum\r\nTransfer-Encoding: chunked\r\n\r\n"
+                      "4\r\ndata\r\n0\r\nX-Checksum: deadbeef\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"trailer: X-Checksum\r\n", "transfer-encoding: chunked\r\n"},
+                     {"connection: close"},
+                     "4\r\ndata\r\n0\r\nX-Checksum: deadbeef\r\n\r\n"});
+    cases.push_back({"e1_chunked_with_trailers_streamed",
+                     get_req("/e1/chunked-trailers-stream"),
+                     false,
+                     false,
+                     "/e1/chunked-trailers-stream",
+                     {"HTTP/1.1 200 OK\r\nTrailer: X-Sig, X-Seq\r\n"
+                      "Transfer-Encoding: chunked\r\n\r\n",
+                      "3\r\nabc\r\n",
+                      "0\r\nX-Sig: ok\r\nX-Seq: 2\r\n\r\n"},
+                     false,
+                     10,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"trailer: X-Sig, X-Seq\r\n", "transfer-encoding: chunked\r\n"},
+                     {"connection: close"},
+                     "3\r\nabc\r\n0\r\nX-Sig: ok\r\nX-Seq: 2\r\n\r\n"});
+    cases.push_back({"e1_chunked_client_close",
+                     get_req("/e1/chunked-close", "Connection: close\r\n"),
+                     false,
+                     true,
+                     "/e1/chunked-close",
+                     {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"transfer-encoding: chunked\r\n", "connection: close\r\n"},
+                     {},
+                     "2\r\nhi\r\n0\r\n\r\n"});
+
+    // C. 1xx informational responses (4 cases)
+    cases.push_back({"e1_interim_100_coalesced",
+                     get_req("/e1/100-coalesced"),
+                     false,
+                     false,
+                     "/e1/100-coalesced",
+                     {"HTTP/1.1 100 Continue\r\n\r\n"
+                      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"content-length: 2\r\n", "server: envoy\r\n"},
+                     {"100 Continue", "connection: close"},
+                     "ok"});
+    cases.push_back(
+        {"e1_interim_100_separate_segment",
+         get_req("/e1/100-split"),
+         false,
+         false,
+         "/e1/100-split",
+         {"HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"},
+         false,
+         10,
+         false,
+         false,
+         "HTTP/1.1 200 OK\r\n",
+         {"content-length: 4\r\n", "server: envoy\r\n"},
+         {"100 Continue", "connection: close"},
+         "done"});
+    cases.push_back({"e1_interim_103_early_hints",
+                     get_req("/e1/103-hints"),
+                     false,
+                     false,
+                     "/e1/103-hints",
+                     {"HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\n",
+                      "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nhi!"},
+                     false,
+                     10,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"content-length: 3\r\n", "server: envoy\r\n"},
+                     {"103 Early Hints", "connection: close"},
+                     "hi!"});
+    cases.push_back({"e1_interim_102_then_chunked",
+                     get_req("/e1/102-chunked"),
+                     false,
+                     false,
+                     "/e1/102-chunked",
+                     {"HTTP/1.1 102 Processing\r\n\r\n",
+                      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+                      "3\r\nyes\r\n0\r\n\r\n"},
+                     false,
+                     10,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"transfer-encoding: chunked\r\n", "server: envoy\r\n"},
+                     {"102 Processing", "connection: close"},
+                     "3\r\nyes\r\n0\r\n\r\n"});
+
+    // D. Close-delimited responses (2 cases)
+    cases.push_back({"e1_close_delimited_body",
+                     get_req("/e1/close-delimited"),
+                     false,
+                     false,
+                     "/e1/close-delimited",
+                     {"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nstreamed-until-eof"},
+                     true,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"content-type: text/plain\r\n", "connection: close\r\n", "server: envoy\r\n"},
+                     {"content-length:", "transfer-encoding:"},
+                     "streamed-until-eof"});
+    cases.push_back({"e1_close_delimited_multi_segment",
+                     get_req("/e1/close-delimited-split"),
+                     false,
+                     false,
+                     "/e1/close-delimited-split",
+                     {"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n", "part1-", "part2"},
+                     true,
+                     10,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"content-type: text/plain\r\n", "connection: close\r\n"},
+                     {"content-length:", "transfer-encoding:"},
+                     "part1-part2"});
+
+    // E. Duplicate headers, OWS trimming, hop-by-hop stripping & canonical reasons (5 cases)
+    cases.push_back({"e1_resp_ows_trimmed",
+                     get_req("/e1/ows"),
+                     false,
+                     false,
+                     "/e1/ows",
+                     {"HTTP/1.1 200 OK\r\nX-Padded: \t val \t \r\nContent-Length: 1\r\n\r\nx"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"x-padded: val\r\n", "content-length: 1\r\n"},
+                     {"x-padded: \t"},
+                     "x"});
+    cases.push_back({"e1_resp_duplicate_custom_headers",
+                     get_req("/e1/dup-custom"),
+                     false,
+                     false,
+                     "/e1/dup-custom",
+                     {"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
+                      "X-Multi: 1\r\nX-Multi: 2\r\nContent-Length: 2\r\n\r\nok"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"set-cookie: a=1\r\nset-cookie: b=2\r\nx-multi: 1\r\nx-multi: 2\r\n"},
+                     {},
+                     "ok"});
+    cases.push_back({"e1_resp_hop_by_hop_stripped",
+                     get_req("/e1/resp-hop"),
+                     false,
+                     false,
+                     "/e1/resp-hop",
+                     {"HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n"
+                      "Proxy-Connection: keep-alive\r\nUpgrade: h2c\r\nX-Keep: yes\r\n"
+                      "Content-Length: 2\r\n\r\nok"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"x-keep: yes\r\n", "content-length: 2\r\n"},
+                     {"keep-alive:", "proxy-connection:", "upgrade:", "connection:"},
+                     "ok"});
+    cases.push_back({"e1_resp_server_overwrite_and_dedup",
+                     get_req("/e1/server-dup"),
+                     false,
+                     false,
+                     "/e1/server-dup",
+                     {"HTTP/1.1 200 OK\r\nServer: origin-a\r\nX-Mid: 1\r\nServer: origin-b\r\n"
+                      "Content-Length: 2\r\n\r\nok"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 200 OK\r\n",
+                     {"server: envoy\r\nx-mid: 1\r\n"},
+                     {"origin-a", "origin-b"},
+                     "ok"});
+    cases.push_back({"e1_resp_canonical_status_422",
+                     get_req("/e1/status-422"),
+                     false,
+                     false,
+                     "/e1/status-422",
+                     {"HTTP/1.1 422 Custom Reason\r\nContent-Length: 3\r\n\r\nerr"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 422 Unprocessable Entity\r\n",
+                     {"content-length: 3\r\n", "server: envoy\r\n"},
+                     {"Custom Reason"},
+                     "err"});
+
+    // F. Error status codes & fail-closed protocol violations (4 cases)
+    cases.push_back({"e1_upstream_invalid_te_502",
+                     get_req("/e1/bad-te"),
+                     false,
+                     false,
+                     "/e1/bad-te",
+                     {"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nContent-Length: 2\r\n\r\nhi"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 502 Bad Gateway\r\n",
+                     {"Connection: close\r\n"},
+                     {},
+                     "Bad Gateway"});
+    cases.push_back({"e1_upstream_te_plus_cl_502",
+                     get_req("/e1/te-cl"),
+                     false,
+                     false,
+                     "/e1/te-cl",
+                     {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n"
+                      "5\r\nhello\r\n0\r\n\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 502 Bad Gateway\r\n",
+                     {"Connection: close\r\n"},
+                     {},
+                     "Bad Gateway"});
+    cases.push_back({"e1_upstream_malformed_chunk_502",
+                     get_req("/e1/bad-chunk"),
+                     false,
+                     false,
+                     "/e1/bad-chunk",
+                     {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZZZ\r\nhello\r\n"},
+                     false,
+                     0,
+                     false,
+                     false,
+                     "HTTP/1.1 502 Bad Gateway\r\n",
+                     {"Connection: close\r\n"},
+                     {},
+                     "Bad Gateway"});
+    cases.push_back({"e1_upstream_reset_before_headers",
+                     get_req("/e1/reset"),
+                     false,
+                     false,
+                     "/e1/reset",
+                     {},
+                     true,
+                     0,
+                     true,
+                     true,
+                     "",
+                     {},
+                     {},
+                     ""});
+
+    return cases;
+}
+
+bool run_e1_h1_parity_for_backend(const std::string& rut_binary,
+                                  const std::string& converter_binary,
+                                  const std::string& backend) {
+    const std::string dir_prefix = "rut-e1-h1-" + backend;
+    TempDir dir(dir_prefix.c_str());
+    if (dir.empty()) {
+        std::cerr << "FAIL [e1-h1-" << backend << "]: could not create temp directory\n";
+        return false;
+    }
+    BoundPort upstream_bound;
+    if (!allocate_bound_loopback_port(&upstream_bound)) {
+        std::cerr << "FAIL [e1-h1-" << backend << "]: could not allocate upstream port\n";
+        return false;
+    }
+    const uint16_t upstream_port = upstream_bound.port;
+    uint16_t listen_port = 0;
+    if (!allocate_distinct_ports({&listen_port})) {
+        close(upstream_bound.fd);
+        std::cerr << "FAIL [e1-h1-" << backend << "]: could not allocate listen port\n";
+        return false;
+    }
+
+    RecordingUpstream upstream;
+    const auto cases = e1_h1_parity_cases();
+    for (const auto& c : cases) {
+        if (c.upstream_reset) {
+            upstream.set_reset_path(c.upstream_path);
+        } else {
+            upstream.set_reply_segments(
+                c.upstream_path, c.upstream_segments, c.upstream_close_after, c.upstream_delay_ms);
+        }
+    }
+    if (!upstream.adopt(upstream_bound.fd)) {
+        close(upstream_bound.fd);
+        std::cerr << "FAIL [e1-h1-" << backend << "]: could not start recording upstream\n";
+        return false;
+    }
+
+    RutInstance rut;
+    std::string rut_source_path;
+    std::string ready_error;
+    if (!launch_rut_with_port_retry(dir.path(),
+                                    rut_binary,
+                                    converter_binary,
+                                    &listen_port,
+                                    upstream_port,
+                                    &rut_source_path,
+                                    &rut,
+                                    &ready_error,
+                                    kBootstrapTemplate,
+                                    "",
+                                    backend)) {
+        // On kernels where io_uring is disabled/restricted, skip io_uring
+        // cleanly while still requiring epoll to pass.
+        if (backend == "io_uring") {
+            std::ifstream log_in(rut.log_path);
+            std::stringstream ss;
+            ss << log_in.rdbuf();
+            const std::string log_text = ss.str();
+            if (log_text.find("io_uring is unavailable") != std::string::npos ||
+                log_text.find("io_uring startup initialization failed") != std::string::npos) {
+                std::cerr << "NOTE [e1-h1-io_uring]: io_uring unavailable on this host, skipping\n";
+                upstream.stop();
+                return true;
+            }
+        }
+        std::cerr << "FAIL [e1-h1-" << backend << "]: " << ready_error << "\n";
+        dump_rut_log(rut.log_path);
+        upstream.stop();
+        return false;
+    }
+
+    bool ok = true;
+    for (const auto& c : cases) {
+        const int fd = connect_with_timeout(listen_port, kClientTimeoutMs);
+        if (fd < 0) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: connect failed\n";
+            ok = false;
+            continue;
+        }
+        if (!send_all(fd, c.client_bytes)) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: send failed\n";
+            close(fd);
+            ok = false;
+            continue;
+        }
+        if (c.expect_clean_eof_without_response) {
+            const ReadResult rr =
+                read_http_message_streaming(fd, c.is_head, kClientTimeoutMs, c.client_close);
+            close(fd);
+            if (rr.complete || !rr.bytes.empty()) {
+                std::cerr << "FAIL [e1-h1-" << backend << " " << c.name
+                          << "]: expected empty close on upstream reset, got: " << rr.bytes << "\n";
+                ok = false;
+            }
+            continue;
+        }
+        const ReadResult rr =
+            read_http_message_streaming(fd, c.is_head, kClientTimeoutMs, c.client_close);
+        close(fd);
+        if (!rr.complete) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: incomplete response ("
+                      << rr.reason << "), bytes=" << rr.bytes << "\n";
+            ok = false;
+            continue;
+        }
+        const size_t hdr_end = rr.bytes.find("\r\n\r\n");
+        if (hdr_end == std::string::npos) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: missing header end\n";
+            ok = false;
+            continue;
+        }
+        const std::string hdrs =
+            rr.bytes.substr(0, rut::test::checked_test_sum<size_t>(hdr_end, 2u));
+        const std::string body = rr.bytes.substr(rut::test::checked_test_sum<size_t>(hdr_end, 4u));
+        bool case_ok = true;
+        if (hdrs.find(c.expect_status_line) != 0) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: status line mismatch\n"
+                      << "  got: " << hdrs << "\n";
+            case_ok = false;
+        }
+        for (const auto& sub : c.expect_header_substrings) {
+            if (hdrs.find(sub) == std::string::npos) {
+                std::cerr << "FAIL [e1-h1-" << backend << " " << c.name
+                          << "]: missing header substring '" << sub << "'\n"
+                          << "  headers: " << hdrs << "\n";
+                case_ok = false;
+            }
+        }
+        for (const auto& sub : c.forbid_header_substrings) {
+            if (hdrs.find(sub) != std::string::npos) {
+                std::cerr << "FAIL [e1-h1-" << backend << " " << c.name
+                          << "]: forbidden header substring '" << sub << "' present\n"
+                          << "  headers: " << hdrs << "\n";
+                case_ok = false;
+            }
+        }
+        if (body != c.expect_body) {
+            std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: body mismatch\n"
+                      << "  expected(" << c.expect_body.size() << "): " << c.expect_body << "\n"
+                      << "  got(" << body.size() << "): " << body << "\n";
+            case_ok = false;
+        }
+        ok &= case_ok;
+    }
+
+    const bool rut_stopped = rut.stop();
+    const bool idle = upstream.wait_idle(2000);
+    upstream.stop();
+    if (!rut_stopped) {
+        std::cerr << "FAIL [e1-h1-" << backend << "]: rut exited unexpectedly ("
+                  << rut.unexpected_exit_description << ")\n";
+        dump_rut_log(rut.log_path);
+        ok = false;
+    }
+    if (!idle) {
+        std::cerr << "FAIL [e1-h1-" << backend << "]: upstream did not quiesce\n";
+        ok = false;
+    }
+    if (ok) {
+        std::cerr << "PASS [e1-h1-" << backend << "] (" << cases.size() << " asserted cases)\n";
+    }
+    return ok;
+}
+
+bool run_e1_h1_parity_suite(const std::string& rut_binary, const std::string& converter_binary) {
+    bool ok = true;
+    ok &= run_e1_h1_parity_for_backend(rut_binary, converter_binary, "epoll");
+    ok &= run_e1_h1_parity_for_backend(rut_binary, converter_binary, "io_uring");
+    return ok;
+}
+
 int run_self_test(const std::string& rut_binary, const std::string& converter_binary) {
     bool ok = true;
     ok &= self_test_remove_stale_transcript();
@@ -13068,6 +13938,7 @@ int run_self_test(const std::string& rut_binary, const std::string& converter_bi
     ok &= self_test_rut_port_retry(rut_binary, converter_binary);
     if (!rut_binary.empty() && !converter_binary.empty()) {
         ok &= run_self_test_rut_pass(rut_binary, converter_binary);
+        ok &= run_e1_h1_parity_suite(rut_binary, converter_binary);
     } else {
         std::cerr << "NOTE: --self-test RUT pass skipped (pass [rut-binary] "
                      "[rut-envoy-convert-binary] to run it)\n";
@@ -13288,6 +14159,8 @@ int main(int argc, char** argv) {
         const std::string converter_binary = argc >= 4 ? argv[3] : "";
         return run_self_test(rut_binary, converter_binary);
     }
+    if (argc >= 4 && std::string(argv[1]) == "--e1-h1-parity")
+        return run_e1_h1_parity_suite(argv[2], argv[3]) ? 0 : 1;
     if (argc >= 4 && (std::string(argv[1]) == "--route-boundaries" ||
                       std::string(argv[1]) == "--pair-route-boundaries"))
         return run_route_boundaries(

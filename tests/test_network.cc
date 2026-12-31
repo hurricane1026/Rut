@@ -3250,12 +3250,18 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
         CHECK(line.find(expected_status_line) == 0);
     }
 
-    // The three no-body exclusions remain rejected by the admission check
-    // itself (a separate concern from canonical-reason coverage), not by
-    // `canonical_status_reason` -- confirm they still fail closed here.
-    for (u16 code : {204, 205, 304}) {
+    // 204/205 with a non-zero Content-Length remain rejected by the admission
+    // check (RFC 9110 §15.3.5 / §15.3.6). 304 may carry a representation
+    // Content-Length metadata header (RFC 9110 §15.4.5) and is now admitted
+    // with its canonical reason phrase.
+    for (u16 code : {204, 205}) {
         std::string line;
         CHECK_FALSE(status_line_for(code, &line));
+    }
+    {
+        std::string line;
+        REQUIRE(status_line_for(304, &line));
+        CHECK(line.find("HTTP/1.1 304 Not Modified\r\n") == 0);
     }
 
     // Direct spot checks named in the review thread, plus one Envoy leaves
@@ -3290,6 +3296,185 @@ TEST(response_policy, upstream_header_order_canonical_reason_covers_admitted_dom
     // `canonical_status_reason` never fails closed for a real `out` pointer
     // now -- only a null one is rejected.
     CHECK_FALSE(canonical_status_reason(200, nullptr));
+}
+
+TEST(response_policy, upstream_header_order_accepts_204_205_304_bodyless_responses) {
+    char server[] = "envoy";
+    ForwardResponsePolicySpec upstream_order{};
+    upstream_order.version = ResponsePolicyVersion::Http11;
+    upstream_order.framing = ResponsePolicyFraming::ContentLength;
+    upstream_order.connection = ResponsePolicyConnection::Request;
+    upstream_order.header_order = ResponsePolicyHeaderOrder::Upstream;
+    upstream_order.header_names = ResponsePolicyHeaderNames::Lowercase;
+    upstream_order.connection_header = ResponsePolicyConnectionHeader::CloseOnly;
+    upstream_order.status_reason = ResponsePolicyStatusReason::Canonical;
+    upstream_order.date = ResponsePolicyDate::PreserveOrCurrent;
+    upstream_order.server = {server, 5};
+    REQUIRE(response_policy_spec_valid(upstream_order));
+
+    RouteConfig config{};
+    REQUIRE_EQ(config.add_response_policy(upstream_order), 1u);
+
+    auto serialize = [&](const char* raw, std::string* out) {
+        u8 header_storage[SlicePool::kSliceSize]{};
+        Connection conn{};
+        conn.reset();
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
+        conn.response_header_buf.bind(header_storage, sizeof(header_storage));
+        conn.response_policy_id = 1;
+        conn.keep_alive = true;
+        conn.req_client_keep_alive = true;
+        HttpResponseParser parser;
+        ParsedResponse response;
+        parser.reset();
+        response.reset();
+        const i64 len = static_cast<i64>(__builtin_strlen(raw));
+        if (parser.parse(reinterpret_cast<const u8*>(raw), len, &response) != ParseStatus::Complete)
+            return false;
+        if (!build_strict_response_headers(conn, config, response)) return false;
+        *out = std::string(reinterpret_cast<const char*>(conn.response_header_buf.data()),
+                           conn.response_header_buf.len());
+        return true;
+    };
+
+    std::string out;
+    // 204 without Content-Length: admitted, canonical reason.
+    REQUIRE(serialize("HTTP/1.1 204 Empty\r\nX-Tag: 1\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 204 No Content\r\n") == 0);
+    CHECK(out.find("x-tag: 1\r\n") != std::string::npos);
+    CHECK(out.find("content-length:") == std::string::npos);
+
+    // 204 with Content-Length: 0: admitted, Envoy strips content-length on 204.
+    REQUIRE(serialize("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 204 No Content\r\n") == 0);
+    CHECK(out.find("content-length:") == std::string::npos);
+
+    // 205 without Content-Length and with Content-Length: 0: both admitted.
+    REQUIRE(serialize("HTTP/1.1 205 Reset\r\nX-Reset: yes\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 205 Reset Content\r\n") == 0);
+    CHECK(out.find("x-reset: yes\r\n") != std::string::npos);
+
+    REQUIRE(serialize("HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 205 Reset Content\r\n") == 0);
+    CHECK(out.find("content-length: 0\r\n") != std::string::npos);
+
+    // 304 without Content-Length and with representation Content-Length: both admitted.
+    REQUIRE(serialize("HTTP/1.1 304 Cached\r\nETag: \"v1\"\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 304 Not Modified\r\n") == 0);
+    CHECK(out.find("etag: \"v1\"\r\n") != std::string::npos);
+
+    REQUIRE(
+        serialize("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nContent-Length: 42\r\n\r\n", &out));
+    CHECK(out.find("HTTP/1.1 304 Not Modified\r\n") == 0);
+    CHECK(out.find("content-length: 42\r\n") != std::string::npos);
+
+    // 204/205/304 with Transfer-Encoding: chunked remain rejected (RFC 9112 §6.3).
+    CHECK_FALSE(serialize("HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n\r\n", &out));
+    CHECK_FALSE(
+        serialize("HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n", &out));
+    CHECK_FALSE(serialize("HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", &out));
+}
+
+TEST(response_policy, upstream_header_order_accepts_chunked_and_rejects_ambiguous_te) {
+    char server[] = "envoy";
+    ForwardResponsePolicySpec upstream_order{};
+    upstream_order.version = ResponsePolicyVersion::Http11;
+    upstream_order.framing = ResponsePolicyFraming::ContentLength;
+    upstream_order.connection = ResponsePolicyConnection::Request;
+    upstream_order.header_order = ResponsePolicyHeaderOrder::Upstream;
+    upstream_order.header_names = ResponsePolicyHeaderNames::Lowercase;
+    upstream_order.connection_header = ResponsePolicyConnectionHeader::CloseOnly;
+    upstream_order.status_reason = ResponsePolicyStatusReason::Canonical;
+    upstream_order.date = ResponsePolicyDate::PreserveOrCurrent;
+    upstream_order.server = {server, 5};
+    REQUIRE(response_policy_spec_valid(upstream_order));
+
+    RouteConfig config{};
+    REQUIRE_EQ(config.add_response_policy(upstream_order), 1u);
+
+    auto serialize = [&](const char* raw, std::string* out) {
+        u8 header_storage[SlicePool::kSliceSize]{};
+        Connection conn{};
+        conn.reset();
+        conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
+        conn.response_header_buf.bind(header_storage, sizeof(header_storage));
+        conn.response_policy_id = 1;
+        conn.keep_alive = true;
+        conn.req_client_keep_alive = true;
+        HttpResponseParser parser;
+        ParsedResponse response;
+        parser.reset();
+        response.reset();
+        const i64 len = static_cast<i64>(__builtin_strlen(raw));
+        if (parser.parse(reinterpret_cast<const u8*>(raw), len, &response) != ParseStatus::Complete)
+            return false;
+        if (!build_strict_response_headers(conn, config, response)) return false;
+        *out = std::string(reinterpret_cast<const char*>(conn.response_header_buf.data()),
+                           conn.response_header_buf.len());
+        return true;
+    };
+
+    std::string out;
+    // Exact single Transfer-Encoding: chunked with Trailer header: admitted.
+    REQUIRE(
+        serialize("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTrailer: X-Checksum\r\n"
+                  "Transfer-Encoding: chunked\r\n\r\n",
+                  &out));
+    CHECK(out.find("HTTP/1.1 200 OK\r\n") == 0);
+    CHECK(out.find("content-type: text/plain\r\n") != std::string::npos);
+    CHECK(out.find("trailer: X-Checksum\r\n") != std::string::npos);
+    CHECK(out.find("transfer-encoding: chunked\r\n") != std::string::npos);
+    CHECK(out.find("connection: close\r\n") == std::string::npos);
+
+    // Reject both Content-Length and Transfer-Encoding: chunked.
+    CHECK_FALSE(serialize(
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n", &out));
+    // Reject duplicate Transfer-Encoding headers.
+    CHECK_FALSE(serialize(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
+        &out));
+    // Reject compound codings (`gzip, chunked`).
+    CHECK_FALSE(serialize("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", &out));
+}
+
+TEST(response_policy, upstream_header_order_close_delimited_forces_connection_close) {
+    char server[] = "envoy";
+    ForwardResponsePolicySpec upstream_order{};
+    upstream_order.version = ResponsePolicyVersion::Http11;
+    upstream_order.framing = ResponsePolicyFraming::ContentLength;
+    upstream_order.connection = ResponsePolicyConnection::Request;
+    upstream_order.header_order = ResponsePolicyHeaderOrder::Upstream;
+    upstream_order.header_names = ResponsePolicyHeaderNames::Lowercase;
+    upstream_order.connection_header = ResponsePolicyConnectionHeader::CloseOnly;
+    upstream_order.status_reason = ResponsePolicyStatusReason::Canonical;
+    upstream_order.date = ResponsePolicyDate::PreserveOrCurrent;
+    upstream_order.server = {server, 5};
+    REQUIRE(response_policy_spec_valid(upstream_order));
+
+    RouteConfig config{};
+    REQUIRE_EQ(config.add_response_policy(upstream_order), 1u);
+
+    u8 header_storage[SlicePool::kSliceSize]{};
+    Connection conn{};
+    conn.reset();
+    conn.response_header_slice = SliceSlot::from_raw(header_storage, SlicePool::kSliceSize);
+    conn.response_header_buf.bind(header_storage, sizeof(header_storage));
+    conn.response_policy_id = 1;
+    conn.keep_alive = true;
+    conn.req_client_keep_alive = true;
+
+    static constexpr char kUpstream[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n";
+    HttpResponseParser parser;
+    ParsedResponse response;
+    parser.reset();
+    response.reset();
+    REQUIRE_EQ(
+        parser.parse(reinterpret_cast<const u8*>(kUpstream), sizeof(kUpstream) - 1u, &response),
+        ParseStatus::Complete);
+    REQUIRE(build_strict_response_headers(conn, config, response));
+    CHECK_FALSE(conn.keep_alive);
+    CHECK(buf_has(
+        conn.response_header_buf.data(), conn.response_header_buf.len(), "connection: close\r\n"));
 }
 
 // Codex round-13 review (PR #698, thread PRRT_kwDORsELtc6mLL_8): asked for
