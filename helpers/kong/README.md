@@ -21,13 +21,13 @@ idiomatic `.rut` source code.
 | `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; `$(...)` templates and `replace.headers` fail closed), `req.add(...)` (for `append.headers`); runs after `correlation-id` when paired |
 | `response-transformer` | `chain ... { after ... }` with `resp.remove(...)`, `resp.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `resp.add(...)` (for `append.headers`) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `resp.set("Content-Type", ...)` when `content_type` is set |
-| `key-auth` + `consumers` | Header-only lookup across every configured `key_names` entry (`key_in_query: false` required), optional `hide_credentials`, `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID`, scrubs `X-Consumer-ID` / `X-Credential-Identifier` / `X-Anonymous` / `X-Anonymous-Consumer` / `X-Consumer-Groups` (replaced with trusted ACL groups when `acl` sets `hide_groups_header: false`) |
+| `key-auth` + `consumers` | Header-only lookup across every configured `key_names` entry (`key_in_query: false` required), optional `hide_credentials` (requires `--allow-header-only-hide-credentials` because Rut cannot scrub query args), `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID`, scrubs `X-Consumer-ID` / `X-Credential-Identifier` / `X-Anonymous` / `X-Anonymous-Consumer` / `X-Consumer-Groups` (replaced with trusted ACL groups when `acl` sets `hide_groups_header: false`) |
 | `acl` | Enforced after `key-auth` against consumer groups (`allow` / `deny`), `403` on mismatch, sets trusted `X-Consumer-Groups` when `hide_groups_header: false` (default) and strips it when `true` |
 | `ip-restriction` | `ipInCidr(req.remoteAddr, "...")` allow/deny guards (exact-byte `b"..."` message literal) |
 | `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (requires explicit `limit_by: "ip"` and `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by` and multi-route/inherited scopes fail closed) |
-| `cors` | `OPTIONS` preflight `204` (only with `Origin` + `Access-Control-Request-Method`, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` omitted; multi-origin and `credentials: true` with `*`/omitted origin fail closed) |
+| `cors` | `OPTIONS` preflight `204` (only with `Origin` + `Access-Control-Request-Method`, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) |
 | `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted; `request_method`/`response_code`/`content_type` filters fail closed) |
-| `correlation-id` | `uuid()` generation when absent + optional `chain after` downstream echo |
+| `correlation-id` | `uuid()` generation when absent + optional `chain after` downstream echo (runs before `response-transformer` when paired) |
 
 ## Usage
 
@@ -41,6 +41,7 @@ go build ./cmd/rut-kong-translate
   --listen 127.0.0.1:8080
 # Pass --allow-segment-prefix-paths to accept non-root paths (Rut normalizes trailing slashes and uses segment-prefix matching)
 # Pass --allow-gcra-rate-limiting to lower Kong rate-limiting to Rut continuous GCRA @rateLimit
+# Pass --allow-header-only-hide-credentials to accept header-only key-auth hide_credentials scrubbing
 ```
 
 ## Verification

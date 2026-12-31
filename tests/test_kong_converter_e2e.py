@@ -395,6 +395,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                     translator_bin,
                     "--allow-segment-prefix-paths",
                     "--allow-gcra-rate-limiting",
+                    "--allow-header-only-hide-credentials",
                     "--input",
                     str(kong_json),
                     "--out-rut",

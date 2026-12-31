@@ -43,6 +43,10 @@ type Options struct {
 	// AllowGcraRateLimiting allows lowering Kong rate-limiting plugins to Rut's
 	// continuous GCRA @rateLimit instead of Kong's calendar-aligned fixed window.
 	AllowGcraRateLimiting bool
+	// AllowHeaderOnlyHideCredentials allows key-auth hide_credentials=true even
+	// though Rut can only strip request headers and cannot scrub redundant query
+	// parameters (Kong also calls clear_query_arg when key_in_query is false).
+	AllowHeaderOnlyHideCredentials bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -510,6 +514,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
 					fmt.Sprintf("route %q uses rate-limiting, but Rut @rateLimit uses continuous GCRA token replenishment instead of Kong calendar-aligned fixed-window counters; pass --allow-gcra-rate-limiting / Options{AllowGcraRateLimiting: true} to opt in", rt.Name))
 			}
+			if eff.keyAuth != nil && eff.keyAuth.HideCredentials && !opts.AllowHeaderOnlyHideCredentials {
+				addDiag(rloc+".plugins.key-auth.hide_credentials", "UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB",
+					fmt.Sprintf("route %q sets key-auth hide_credentials=true, but Rut cannot scrub redundant query-string credentials (Kong calls clear_query_arg even when key_in_query is false); pass --allow-header-only-hide-credentials / Options{AllowHeaderOnlyHideCredentials: true} to accept header-only scrubbing", rt.Name))
+			}
 			if up.algorithm == "consistent-hashing" && up.hashOn == "header" && eff.requestTermination == nil {
 				if source := mutatedHashHeaderSource(up.hashOnHeader, eff, preserveHost); source != "" {
 					addDiag(rloc, "UNSUPPORTED_MUTATED_HASH_HEADER",
@@ -780,15 +788,17 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		if rs.plugins.cors != nil {
 			emitCORSAfterBody(&b, rs.plugins.cors)
 		}
-		if rs.plugins.responseTransformer != nil {
-			emitResponseTransformerBody(&b, rs.plugins.responseTransformer)
-		}
+		// Emit correlation-id echo before response-transformer to match Kong's
+		// header_filter priority order (correlation-id 100001 > response-transformer 800).
 		if rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream {
 			hdr := rs.plugins.correlationID.HeaderName
 			if hdr == "" {
 				hdr = "Kong-Request-ID"
 			}
 			b.WriteString(fmt.Sprintf("    resp.set(%q, req.header(%q))\n", hdr, hdr))
+		}
+		if rs.plugins.responseTransformer != nil {
+			emitResponseTransformerBody(&b, rs.plugins.responseTransformer)
 		}
 		b.WriteString("    0\n}\n")
 		b.WriteString(fmt.Sprintf("chain %s { after %s(req, resp) }\n\n", chainName, fnName))
@@ -1278,6 +1288,17 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_PLUGIN_CONFIG", err.Error())
 				continue
 			}
+			hasRegexOrigin := false
+			for _, origin := range cfg.Origins {
+				if isRegexCORSOrigin(origin) {
+					addDiag(ploc+".origins", "UNSUPPORTED_CORS_REGEX_ORIGIN",
+						fmt.Sprintf("cors origin %q looks like a regex pattern, which is unsupported in the standalone translator", origin))
+					hasRegexOrigin = true
+				}
+			}
+			if hasRegexOrigin {
+				continue
+			}
 			if len(cfg.Origins) > 1 {
 				addDiag(ploc+".origins", "UNSUPPORTED_MULTI_ORIGIN_CORS",
 					"cors supports at most one origin in the standalone translator (multi-origin requires custom request-Origin matching)")
@@ -1367,6 +1388,24 @@ func parseTransformerHeaders(remove, replace, add, appendSpec *model.HeaderListS
 		return nil, err
 	}
 	return out, nil
+}
+
+func isRegexCORSOrigin(origin string) bool {
+	if origin == "*" {
+		return false
+	}
+	if strings.ContainsAny(origin, `^$\*+?(){}|`) {
+		return true
+	}
+	if strings.ContainsAny(origin, `[]`) {
+		u, err := url.Parse(origin)
+		if err != nil {
+			return true
+		}
+		addr, err := netip.ParseAddr(u.Hostname())
+		return err != nil || !addr.Is6()
+	}
+	return false
 }
 
 func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {

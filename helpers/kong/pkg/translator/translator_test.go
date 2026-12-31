@@ -136,7 +136,12 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed: %v", err)
 	}
-	res, err := Translate(cfg, Options{ListenAddr: "127.0.0.1:8080", AllowSegmentPrefixPaths: true, AllowGcraRateLimiting: true})
+	res, err := Translate(cfg, Options{
+		ListenAddr:                     "127.0.0.1:8080",
+		AllowSegmentPrefixPaths:        true,
+		AllowGcraRateLimiting:          true,
+		AllowHeaderOnlyHideCredentials: true,
+	})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
 	}
@@ -736,6 +741,100 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected echo_downstream to stay intact:\n%s", res.RutSource)
 		}
 	})
+
+	t.Run("literal and ipv6 cors origins still translate", func(t *testing.T) {
+		for _, origin := range []string{"*", "https://app.example.com", "http://[::1]:8080"} {
+			raw := `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"methods": ["GET"],
+						"preserve_host": true,
+						"plugins": [{"name": "cors", "config": {"origins": ["` + origin + `"]}}]
+					}]
+				}]
+			}`
+			cfg, err := model.ParseConfig([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseConfig(%q) failed: %v", origin, err)
+			}
+			res, err := Translate(cfg, Options{})
+			if err != nil {
+				t.Fatalf("Translate(%q) failed: %v", origin, err)
+			}
+			want := `resp.set("Access-Control-Allow-Origin", "` + origin + `")`
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
+		}
+	})
+
+	t.Run("correlation-id echo_downstream runs before response-transformer mutating same header", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}},
+						{"name": "response-transformer", "config": {
+							"remove": {"headers": ["X-Request-ID"]},
+							"add": {"headers": ["X-Request-ID:fixed"]}
+						}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		cidIdx := strings.Index(res.RutSource, `resp.set("X-Request-ID", req.header("X-Request-ID"))`)
+		xfIdx := strings.Index(res.RutSource, `resp.set("X-Request-ID", "fixed")`)
+		if cidIdx < 0 || xfIdx < 0 || cidIdx >= xfIdx {
+			t.Fatalf("expected correlation-id echo (idx=%d) before response-transformer set (idx=%d):\n%s", cidIdx, xfIdx, res.RutSource)
+		}
+	})
+
+	t.Run("key-auth hide_credentials allowed with explicit header-only opt-in", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false, "hide_credentials": true}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowHeaderOnlyHideCredentials: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `req.remove("apikey")`) {
+			t.Fatalf("expected header removal in:\n%s", res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -1210,6 +1309,54 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_REGEX_HEADER_PREDICATE",
+		},
+		{
+			name: "cors single regex origin rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"methods": ["GET"],
+						"plugins": [{"name": "cors", "config": {"origins": ["^https://.*\\.example\\.com$"]}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORS_REGEX_ORIGIN",
+		},
+		{
+			name: "cors multi-entry regex origin rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"methods": ["GET"],
+						"plugins": [{"name": "cors", "config": {"origins": ["https://a.example.com", "^https://.*\\.b\\.example\\.com$"]}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORS_REGEX_ORIGIN",
+		},
+		{
+			name: "key-auth hide_credentials query scrub rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false, "hide_credentials": true}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB",
 		},
 	}
 
