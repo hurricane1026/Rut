@@ -892,6 +892,7 @@ struct HotloadStartupOptions {
     u16 upstream_dns_port = 53;
 #ifdef RUT_ENABLE_JIT
     NativeProgram* startup_program = nullptr;
+    NativeProgram* alternate_program = nullptr;
 #endif
 };
 
@@ -1306,21 +1307,25 @@ template <typename EventLoopType>
 #ifdef RUT_ENABLE_JIT
     struct StartupEndpointStoreBinding {
         NativeProgram* program = nullptr;
-        StartupEndpointStoreBinding(NativeProgram* prog, const EndpointTableStore* store) noexcept
-            : program(prog) {
-            if (program != nullptr && store != nullptr) {
-                program->config.endpoint_table_store = store;
+        NativeProgram* alternate = nullptr;
+        StartupEndpointStoreBinding(NativeProgram* prog,
+                                    NativeProgram* alt,
+                                    const EndpointTableStore* store) noexcept
+            : program(prog), alternate(alt) {
+            if (store != nullptr) {
+                if (program != nullptr) program->config.endpoint_table_store = store;
+                if (alternate != nullptr) alternate->config.endpoint_table_store = store;
             }
         }
         StartupEndpointStoreBinding(const StartupEndpointStoreBinding&) = delete;
         [[nodiscard]] StartupEndpointStoreBinding& operator=(const StartupEndpointStoreBinding&) =
             delete;
         ~StartupEndpointStoreBinding() {
-            if (program != nullptr) {
-                program->config.endpoint_table_store = nullptr;
-            }
+            if (program != nullptr) program->config.endpoint_table_store = nullptr;
+            if (alternate != nullptr) alternate->config.endpoint_table_store = nullptr;
         }
-    } startup_endpoint_store_binding{hotload_opts.startup_program, kEndpointStorePtr};
+    } startup_endpoint_store_binding{
+        hotload_opts.startup_program, hotload_opts.alternate_program, kEndpointStorePtr};
 #endif
     const bool kLiveProgramHotloadEnabled =
         hotload_uds.is_open() && alternate_config == nullptr && live_dns_config == nullptr;
@@ -3373,6 +3378,7 @@ int main(int argc, char** argv) {
     hotload_opts.upstream_dns_port = upstream_dns_port;
 #ifdef RUT_ENABLE_JIT
     hotload_opts.startup_program = config_path ? &program : nullptr;
+    hotload_opts.alternate_program = alternate_config ? &program_storage[1] : nullptr;
 #endif
 #ifdef __APPLE__
     write_str(tls_server ? "Backend: kqueue (TLS, macOS development)\n"
