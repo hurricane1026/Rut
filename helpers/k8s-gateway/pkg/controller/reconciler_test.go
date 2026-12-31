@@ -946,3 +946,80 @@ func TestFileModeRollbackAfterPartialArtifactWrite(t *testing.T) {
 		t.Fatalf("expected no-op after clean write, got %+v", resNoop)
 	}
 }
+
+func TestUnusedGatewayAnnotationDoesNotTriggerRouteReloadInLiveUdsMode(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+	})
+
+	snap1 := sampleSnapshotJSON("10.10.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snap1); err != nil {
+		t.Fatalf("initial reconcile failed: %v", err)
+	}
+
+	// Add an unused annotation on the Gateway alongside an endpoint IP update.
+	snap2 := []byte(strings.Replace(
+		string(sampleSnapshotJSON("10.10.0.2")),
+		`"metadata": { "name": "edge", "namespace": "default" }`,
+		`"metadata": { "name": "edge", "namespace": "default", "annotations": { "example.com/revision": "42" } }`,
+		1,
+	))
+	res2, err := rec.ReconcileOnce(context.Background(), snap2)
+	if err != nil {
+		t.Fatalf("unused Gateway annotation should not fail live UDS update: %v", err)
+	}
+	if !res2.Changed || res2.Generation != 2 || !res2.UdsPushed {
+		t.Fatalf("unexpected gen 2 result: %+v", res2)
+	}
+}
+
+func TestPersistedTopologyHashEnforcedAcrossControllerRestart(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+
+	// 1. Simulate initContainer bootstrap writing /api routes.rut + endpoints.bin (gen 1).
+	bootstrap := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+	if _, err := bootstrap.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.11.0.1")); err != nil {
+		t.Fatalf("bootstrap reconcile failed: %v", err)
+	}
+	bootstrappedRut, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read bootstrapped routes.rut: %v", err)
+	}
+	if !strings.HasPrefix(string(bootstrappedRut), topologyHeaderPrefix) {
+		t.Fatalf("expected persisted topology header in routes.rut, got:\n%s", string(bootstrappedRut))
+	}
+
+	// 2. Simulate brand-new live UDS sidecar starting with the bootstrapped files
+	// and immediately receiving a changed route (/v2): must fail closed!
+	restarted := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+	_, err = restarted.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.11.0.2"))
+	if err == nil || !strings.Contains(err.Error(), ErrRouteReloadUnsupported.Error()) {
+		t.Fatalf("expected ErrRouteReloadUnsupported after restart on route change, got %v", err)
+	}
+	rutAfterReject, err := os.ReadFile(outRut)
+	if err != nil || string(rutAfterReject) != string(bootstrappedRut) {
+		t.Fatalf("routes.rut was overwritten despite ErrRouteReloadUnsupported after restart")
+	}
+
+	// 3. Pure endpoint update on the original /api route succeeds cleanly at gen 2.
+	resOK, err := restarted.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.11.0.2"))
+	if err != nil {
+		t.Fatalf("pure endpoint update after restart failed: %v", err)
+	}
+	if !resOK.Changed || resOK.Generation != 2 || !resOK.UdsPushed {
+		t.Fatalf("unexpected post-restart endpoint update result: %+v", resOK)
+	}
+}

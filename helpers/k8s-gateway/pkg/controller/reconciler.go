@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	DefaultPollInterval = 500 * time.Millisecond
-	DefaultDebounce     = 200 * time.Millisecond
-	maxRetryBackoff     = 5 * time.Second
+	DefaultPollInterval  = 500 * time.Millisecond
+	DefaultDebounce      = 200 * time.Millisecond
+	maxRetryBackoff      = 5 * time.Second
+	topologyHeaderPrefix = "// rut-topology-sha256: "
 )
 
 // ErrRouteReloadUnsupported is returned in live UDS endpoint-only mode when a
@@ -99,8 +100,9 @@ type Reconciler struct {
 }
 
 // NewReconciler creates a Reconciler with defaults applied for omitted durations.
-// If OutEndpointsPath already exists on disk (e.g. from a bootstrap initContainer
-// or prior controller run), it seeds the monotonic generation floor from it.
+// If OutEndpointsPath or OutRutPath already exist on disk (e.g. from a bootstrap
+// initContainer or prior controller run), it seeds the monotonic generation floor
+// and applied route-topology hash from them.
 func NewReconciler(cfg Config) *Reconciler {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = DefaultPollInterval
@@ -126,6 +128,14 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.lastAppliedGeneration = epSnap.Generation
 				r.lastPushedGeneration = epSnap.Generation
 				r.generationFloor = epSnap.Generation
+			}
+		}
+	}
+	if cfg.OutRutPath != "" {
+		if data, err := os.ReadFile(cfg.OutRutPath); err == nil && len(data) > 0 {
+			if h, ok := parseTopologyHashHeader(string(data)); ok {
+				r.appliedTopologyHash = h
+				r.hasAppliedTopology = true
 			}
 		}
 	}
@@ -327,7 +337,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	wroteRut := false
 	if r.cfg.OutRutPath != "" {
-		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(translated.RutSource)); err != nil {
+		rutWithHeader := fmt.Sprintf("%s%s\n%s", topologyHeaderPrefix, hex.EncodeToString(topologyHash[:]), translated.RutSource)
+		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(rutWithHeader)); err != nil {
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
 		}
 		wroteRut = true
@@ -572,52 +583,117 @@ func endpointSnapshotContentHash(ruteBytes []byte) [sha256.Size]byte {
 	return out
 }
 
-// routeTopologyHash hashes the routing-topology portion of a ClusterSnapshot
-// (GatewayClasses, Gateways, HTTPRoutes, ReferenceGrants, Ingresses, Services)
-// together with the translated listener port and upstream_id service bindings,
-// excluding EndpointSlices. This allows pure endpoint updates — including
-// draining a Service to 0 ready endpoints or scaling 0 -> N — to push cleanly
-// over UDS while failing closed on any route/listener/service topology change.
+// parseTopologyHashHeader extracts the persisted route-topology SHA-256 hash
+// from the leading `// rut-topology-sha256: <64-hex>` comment line of a .rut file.
+func parseTopologyHashHeader(rutContent string) ([sha256.Size]byte, bool) {
+	var zero [sha256.Size]byte
+	firstLine, _, _ := strings.Cut(rutContent, "\n")
+	firstLine = strings.TrimSuffix(firstLine, "\r")
+	if !strings.HasPrefix(firstLine, topologyHeaderPrefix) {
+		return zero, false
+	}
+	hexStr := strings.TrimSpace(strings.TrimPrefix(firstLine, topologyHeaderPrefix))
+	if len(hexStr) != sha256.Size*2 {
+		return zero, false
+	}
+	decoded, err := hex.DecodeString(hexStr)
+	if err != nil || len(decoded) != sha256.Size {
+		return zero, false
+	}
+	var out [sha256.Size]byte
+	copy(out[:], decoded)
+	return out, true
+}
+
+// routeTopologyHash computes a canonical SHA-256 of the compiled .rut program
+// using synthetic ready IPv4 EndpointSlices for every referenced Service
+// backend. This makes the hash completely invariant to non-routing metadata
+// (unused annotations/labels, resource ordering) AND invariant to EndpointSlice
+// IP/readiness/0<->N scaling changes, while detecting any change to listeners,
+// routes, filters, or service-port bindings.
 func routeTopologyHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) ([sha256.Size]byte, error) {
-	type upstreamBinding struct {
-		Namespace  string `json:"namespace"`
-		Service    string `json:"service"`
-		Port       uint16 `json:"port"`
-		UpstreamID uint32 `json:"upstreamId"`
+	type svcKey struct {
+		ns  string
+		svc string
 	}
-	bindings := make([]upstreamBinding, len(res.OrderedBackends))
-	for i, be := range res.OrderedBackends {
-		bindings[i] = upstreamBinding{
-			Namespace:  be.Key.Namespace,
-			Service:    be.Key.Service,
-			Port:       be.Key.Port,
-			UpstreamID: be.UpstreamID,
+	svcByKey := make(map[svcKey]*model.Service, len(snap.Services))
+	for i := range snap.Services {
+		ns := snap.Services[i].Metadata.Namespace
+		if ns == "" {
+			ns = "default"
 		}
+		svcByKey[svcKey{ns: ns, svc: snap.Services[i].Metadata.Name}] = &snap.Services[i]
 	}
-	topo := struct {
-		GatewayClasses  []model.GatewayClass   `json:"gatewayClasses,omitempty"`
-		Gateways        []model.Gateway        `json:"gateways,omitempty"`
-		HTTPRoutes      []model.HTTPRoute      `json:"httpRoutes,omitempty"`
-		ReferenceGrants []model.ReferenceGrant `json:"referenceGrants,omitempty"`
-		Ingresses       []model.Ingress        `json:"ingresses,omitempty"`
-		Services        []model.Service        `json:"services,omitempty"`
-		ListenPort      uint16                 `json:"listenPort"`
-		UpstreamIDs     []upstreamBinding      `json:"upstreamIds,omitempty"`
-	}{
-		GatewayClasses:  snap.GatewayClasses,
-		Gateways:        snap.Gateways,
-		HTTPRoutes:      snap.HTTPRoutes,
-		ReferenceGrants: snap.ReferenceGrants,
-		Ingresses:       snap.Ingresses,
-		Services:        snap.Services,
-		ListenPort:      res.ListenPort,
-		UpstreamIDs:     bindings,
+
+	// Collect unique referenced Services in deterministic order from res.OrderedBackends.
+	var orderedSvcs []svcKey
+	portsBySvc := make(map[svcKey][]uint16)
+	seenSvc := make(map[svcKey]struct{})
+	for _, be := range res.OrderedBackends {
+		ns := be.Key.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		sk := svcKey{ns: ns, svc: be.Key.Service}
+		if _, ok := seenSvc[sk]; !ok {
+			seenSvc[sk] = struct{}{}
+			orderedSvcs = append(orderedSvcs, sk)
+		}
+		portsBySvc[sk] = append(portsBySvc[sk], be.Key.Port)
 	}
-	raw, err := json.Marshal(topo)
+
+	readyTrue := true
+	syntheticSlices := make([]model.EndpointSlice, 0, len(orderedSvcs))
+	for _, sk := range orderedSvcs {
+		var esPorts []model.EndpointPort
+		if svcObj := svcByKey[sk]; svcObj != nil && len(svcObj.Spec.Ports) > 0 {
+			for _, sp := range svcObj.Spec.Ports {
+				if !model.IsTCPProtocol(sp.Protocol) || sp.Port == 0 {
+					continue
+				}
+				targetPort := sp.Port
+				if sp.TargetPort.IntVal > 0 {
+					targetPort = sp.TargetPort.IntVal
+				}
+				esPorts = append(esPorts, model.EndpointPort{
+					Name:     sp.Name,
+					Protocol: "TCP",
+					Port:     targetPort,
+				})
+			}
+		} else {
+			for _, p := range portsBySvc[sk] {
+				esPorts = append(esPorts, model.EndpointPort{
+					Protocol: "TCP",
+					Port:     p,
+				})
+			}
+		}
+
+		syntheticSlices = append(syntheticSlices, model.EndpointSlice{
+			Metadata: model.ObjectMeta{
+				Name:      "synthetic-" + sk.svc,
+				Namespace: sk.ns,
+				Labels:    map[string]string{snapshot.ServiceNameLabel: sk.svc},
+			},
+			AddressType: "IPv4",
+			Ports:       esPorts,
+			Endpoints: []model.Endpoint{
+				{
+					Addresses:  []string{"192.0.2.1"},
+					Conditions: model.EndpointConditions{Ready: &readyTrue},
+				},
+			},
+		})
+	}
+
+	syntheticSnap := *snap
+	syntheticSnap.EndpointSlices = syntheticSlices
+	syntheticRes, err := translator.Translate(&syntheticSnap)
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}
-	return sha256.Sum256(raw), nil
+	return sha256.Sum256([]byte(syntheticRes.RutSource)), nil
 }
 
 func (r *Reconciler) logf(format string, args ...any) {
