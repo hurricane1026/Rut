@@ -287,18 +287,20 @@ public:
         }
 
         constexpr i64 kMaxTotalDynamicWeight = __int128_t{kMaxEndpoints} * 65535LL;
-        i64 total_weight = 0;
+        using DynamicWeightSum = range_int<0, __int128_t{kMaxTotalDynamicWeight} + 1>;
+        DynamicWeightSum total_weight{};
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
             if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
-            i64 next_total = 0;
-            if (!try_sum(total_weight, range_int{ep.weight}.value(), &next_total)) return false;
-            total_weight = next_total;
+            if (!total_weight.try_set_at_most(total_weight + range_int{ep.weight},
+                                              range_constant<kMaxTotalDynamicWeight>())) {
+                return false;
+            }
         }
 
-        range_int<1, kMaxTotalDynamicWeight + 1> total_w{};
-        if (!total_w.try_set(total_weight)) return false;
+        range_int<1, __int128_t{kMaxTotalDynamicWeight} + 1> total_w{};
+        if (!total_w.try_set(total_weight.value())) return false;
 
         range_int<0, kMaxForwardSites> site_idx{};
         const bool has_site = spec.site != 0;
@@ -308,21 +310,21 @@ public:
         }
         i64& cursor =
             has_site ? site_idx.at(dynamic_endpoint_site_cursor) : uid.at(dynamic_endpoint_cursor);
-        range_int<0, kMaxTotalDynamicWeight + 1> cur{};
+        DynamicWeightSum cur{};
         if (!cur.try_set(cursor)) cur = range_constant<0>();
         const auto pick = bounded_remainder(cur.to_u64(), total_w);
         const auto next_cur = bounded_remainder((pick + range_constant<1>()).to_u64(), total_w);
         cursor = next_cur.value();
 
-        i64 cumulative = 0;
+        DynamicWeightSum cumulative{};
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> i; i < count; ++i) {
             const EndpointAddr& ep = eps[i.index()];
             if (!ep.is_eligible() || ep.weight == 0) continue;
             if (use_zone && ep.zone_id != preferred_zone_id) continue;
-            i64 next_cumulative = 0;
-            if (!try_sum(cumulative, range_int{ep.weight}.value(), &next_cumulative)) return false;
-            cumulative = next_cumulative;
-            if (pick.value() < cumulative) {
+            if (!cumulative.try_set_at_most(cumulative + range_int{ep.weight}, total_w)) {
+                return false;
+            }
+            if (pick < cumulative) {
                 sockaddr_storage storage{};
                 i64 len = 0;
                 if (!ep.to_sockaddr(&storage, &len) || len <= 0) return false;
