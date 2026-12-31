@@ -378,23 +378,18 @@ func (c *LiveController) Run(ctx context.Context) error {
 		case err := <-reflectorErrCh:
 			return err
 		case <-c.dirtyCh:
-			retryDelay = 0
-			stopTimer(&retryT, &retryCh)
 			if c.cfg.Debounce <= 0 {
+				retryDelay = 0
+				stopTimer(&retryT, &retryCh)
 				runReconcile()
 				continue
 			}
+			// Leading-edge / bounded batching window: if a debounce timer is
+			// already armed, keep its existing deadline so continuous watch
+			// traffic cannot starve reconciliation indefinitely.
 			if debounceT == nil {
 				debounceT = time.NewTimer(c.cfg.Debounce)
 				debounceCh = debounceT.C
-			} else {
-				if !debounceT.Stop() {
-					select {
-					case <-debounceT.C:
-					default:
-					}
-				}
-				debounceT.Reset(c.cfg.Debounce)
 			}
 		case <-debounceCh:
 			debounceT = nil
@@ -403,6 +398,9 @@ func (c *LiveController) Run(ctx context.Context) error {
 		case <-retryCh:
 			retryT = nil
 			retryCh = nil
+			if debounceT != nil {
+				continue
+			}
 			runReconcile()
 		}
 	}
@@ -431,6 +429,16 @@ func (c *LiveController) signalDirty() {
 func (c *LiveController) clearStatusFingerprint(kind, ns, name string) {
 	c.statusMu.Lock()
 	delete(c.patchedStatusHashes, kind+"/"+defaultNS(ns)+"/"+name)
+	c.statusMu.Unlock()
+}
+
+func (c *LiveController) clearStatusFingerprintsByPrefix(prefix string) {
+	c.statusMu.Lock()
+	for k := range c.patchedStatusHashes {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.patchedStatusHashes, k)
+		}
+	}
 	c.statusMu.Unlock()
 }
 
@@ -509,6 +517,7 @@ func (c *LiveController) gatewayHandler() k8sclient.ReflectorHandler {
 			c.markSyncedLocked("gateways")
 			synced := c.isSyncedLocked()
 			c.storeMu.Unlock()
+			c.clearStatusFingerprintsByPrefix("Gateway/")
 			if synced {
 				c.signalDirty()
 			}
@@ -579,6 +588,7 @@ func (c *LiveController) httpRouteHandler() k8sclient.ReflectorHandler {
 			c.markSyncedLocked("httproutes")
 			synced := c.isSyncedLocked()
 			c.storeMu.Unlock()
+			c.clearStatusFingerprintsByPrefix("HTTPRoute/")
 			if synced {
 				c.signalDirty()
 			}
@@ -870,26 +880,36 @@ func (c *LiveController) secretHandler() k8sclient.ReflectorHandler {
 			if ev.Type == k8sclient.EventBookmark {
 				return nil
 			}
+			changed := false
 			c.storeMu.Lock()
 			switch ev.Type {
 			case k8sclient.EventDeleted:
 				if hdr, err := k8sclient.ExtractObjectHeader(ev.Object); err == nil && hdr.Name != "" {
-					delete(c.secrets, namespacedKey(hdr.Namespace, hdr.Name))
+					key := namespacedKey(hdr.Namespace, hdr.Name)
+					if _, existed := c.secrets[key]; existed {
+						delete(c.secrets, key)
+						changed = true
+					}
 				}
 			case k8sclient.EventAdded, k8sclient.EventModified:
 				sec, err := k8sclient.DecodeTLSSecret(ev.Object)
 				if err != nil {
-					// If a Secret no longer has valid TLS keys, remove any prior entry.
+					// Non-TLS Secret: only mark dirty if it previously held TLS keys.
 					if hdr, hErr := k8sclient.ExtractObjectHeader(ev.Object); hErr == nil && hdr.Name != "" {
-						delete(c.secrets, namespacedKey(hdr.Namespace, hdr.Name))
+						key := namespacedKey(hdr.Namespace, hdr.Name)
+						if _, existed := c.secrets[key]; existed {
+							delete(c.secrets, key)
+							changed = true
+						}
 					}
 				} else {
 					c.secrets[namespacedKey(sec.Metadata.Namespace, sec.Metadata.Name)] = sec
+					changed = true
 				}
 			}
 			synced := c.isSyncedLocked()
 			c.storeMu.Unlock()
-			if synced {
+			if synced && changed {
 				c.signalDirty()
 			}
 			return nil
@@ -907,6 +927,11 @@ type staleHTTPRoute struct {
 	existingParents []json.RawMessage
 }
 
+type rejectedHTTPRoute struct {
+	route  model.HTTPRoute
+	errMsg string
+}
+
 type snapshotView struct {
 	snapshot            model.ClusterSnapshot
 	controllerName      string
@@ -917,6 +942,7 @@ type snapshotView struct {
 	routeResourceVers   map[string]string
 	routeExistingParent map[string][]json.RawMessage
 	routeParentRefs     map[string][]model.ParentReference
+	rejectedRoutes      []rejectedHTTPRoute
 	staleRoutes         []staleHTTPRoute
 	resolvedTLS         map[string]k8sclient.TLSSecret
 	tlsHash             [sha256.Size]byte
@@ -1142,6 +1168,28 @@ func (c *LiveController) reconcileNow(ctx context.Context) error {
 			c.statusMu.Unlock()
 		} else {
 			c.logf("TLS material update failed: %v", tlsErr)
+		}
+	}
+
+	// Isolate unsupported/invalid HTTPRoutes so a single offending route cannot
+	// block reconciliation or EndpointSlice UDS pushes for valid routes.
+	if len(view.snapshot.HTTPRoutes) > 0 {
+		if _, trErr := translator.Translate(&view.snapshot); trErr != nil {
+			validRoutes := make([]model.HTTPRoute, 0, len(view.snapshot.HTTPRoutes))
+			for _, hr := range view.snapshot.HTTPRoutes {
+				probe := view.snapshot
+				probe.HTTPRoutes = []model.HTTPRoute{hr}
+				if _, hrErr := translator.Translate(&probe); hrErr != nil {
+					c.logf("isolating unsupported HTTPRoute %s/%s: %v", defaultNS(hr.Metadata.Namespace), hr.Metadata.Name, hrErr)
+					view.rejectedRoutes = append(view.rejectedRoutes, rejectedHTTPRoute{
+						route:  hr,
+						errMsg: hrErr.Error(),
+					})
+					continue
+				}
+				validRoutes = append(validRoutes, hr)
+			}
+			view.snapshot.HTTPRoutes = validRoutes
 		}
 	}
 
@@ -1431,6 +1479,79 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 			c.statusMu.Unlock()
 			c.logf("patch HTTPRoute %s status failed: %v", hrKey, err)
 			patchErrs = append(patchErrs, fmt.Errorf("patch HTTPRoute %s status: %w", hrKey, err))
+			continue
+		}
+		c.recordStatusPatched(cacheKey, fingerprint)
+	}
+
+	// Patch isolated/unsupported HTTPRoutes with Accepted=False, Programmed=False (UnsupportedValue).
+	for _, rr := range view.rejectedRoutes {
+		hr := rr.route
+		hrNS := defaultNS(hr.Metadata.Namespace)
+		hrKey := namespacedKey(hrNS, hr.Metadata.Name)
+		obsGen := view.routeGenerations[hrKey]
+		parentRefs := view.routeParentRefs[hrKey]
+		if len(parentRefs) == 0 {
+			continue
+		}
+
+		parentPatches := make([]k8sclient.HTTPRouteParentStatusPatch, 0, len(parentRefs))
+		for _, pref := range parentRefs {
+			parentPatches = append(parentPatches, k8sclient.HTTPRouteParentStatusPatch{
+				ParentRef:      pref,
+				ControllerName: view.controllerName,
+				Conditions: []k8sclient.StatusCondition{
+					{
+						Type:    k8sclient.ConditionTypeAccepted,
+						Status:  k8sclient.ConditionStatusFalse,
+						Reason:  translator.ReasonUnsupportedValue,
+						Message: rr.errMsg,
+					},
+					{
+						Type:    k8sclient.ConditionTypeProgrammed,
+						Status:  k8sclient.ConditionStatusFalse,
+						Reason:  translator.ReasonUnsupportedValue,
+						Message: rr.errMsg,
+					},
+					{
+						Type:    k8sclient.ConditionTypeResolvedRefs,
+						Status:  k8sclient.ConditionStatusFalse,
+						Reason:  translator.ReasonUnsupportedValue,
+						Message: rr.errMsg,
+					},
+				},
+			})
+		}
+
+		ourPatch := k8sclient.BuildHTTPRouteStatusPatch(obsGen, now, parentPatches)
+		fingerprint := httpRouteStatusFingerprint(ourPatch)
+		cacheKey := "HTTPRoute/" + hrKey
+		if c.isStatusAlreadyPatched(cacheKey, fingerprint) {
+			continue
+		}
+
+		mergedPatch, err := buildMergedHTTPRouteStatusPatch(
+			view.routeResourceVers[hrKey],
+			view.controllerName,
+			view.routeExistingParent[hrKey],
+			ourPatch.Status.Parents,
+		)
+		if err != nil {
+			c.logf("build rejected HTTPRoute %s status patch failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("build rejected HTTPRoute %s status patch: %w", hrKey, err))
+			continue
+		}
+
+		c.statusMu.Lock()
+		c.statusPatchesTotal++
+		c.statusMu.Unlock()
+
+		if _, err := c.client.PatchStatus(ctx, k8sclient.ResourceHTTPRoute, hrNS, hr.Metadata.Name, mergedPatch); err != nil {
+			c.statusMu.Lock()
+			c.statusPatchErrorsTotal++
+			c.statusMu.Unlock()
+			c.logf("patch rejected HTTPRoute %s status failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("patch rejected HTTPRoute %s status: %w", hrKey, err))
 			continue
 		}
 		c.recordStatusPatched(cacheKey, fingerprint)

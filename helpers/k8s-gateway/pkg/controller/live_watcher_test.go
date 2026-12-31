@@ -1138,6 +1138,237 @@ func TestLiveControllerPreservesAcceptedTrueWhenUDSPushFails(t *testing.T) {
 	<-runErrCh
 }
 
+func TestLiveControllerIsolatesUnsupportedHTTPRoute(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"valid-api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"bad-regex","namespace":"default","generation":2,"resourceVersion":"4"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"RegularExpression","value":"/v[0-9]+"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.7.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	// Valid route + EndpointSlice still push gen=1 to UDS, and all 3 objects get status patched.
+	waitUntil(t, 5*time.Second, "valid route UDS push gen 1 and 3 status patches", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1 && len(k8sSrv.recordedPatches()) == 3
+	})
+
+	var sawValid, sawBad bool
+	for _, p := range k8sSrv.recordedPatches() {
+		switch p.Path {
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/valid-api/status":
+			sawValid = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode valid-api status: %v", err)
+			}
+			assertCondition(t, body.Status.Parents[0].Conditions, "Accepted", "True", 1)
+			assertCondition(t, body.Status.Parents[0].Conditions, "Programmed", "True", 1)
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/bad-regex/status":
+			sawBad = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode bad-regex status: %v", err)
+			}
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Accepted", "False", "UnsupportedValue", 2)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Programmed", "False", "UnsupportedValue", 2)
+		}
+	}
+	if !sawValid || !sawBad {
+		t.Fatalf("missing expected HTTPRoute patches: sawValid=%v sawBad=%v", sawValid, sawBad)
+	}
+
+	// Verify live EndpointSlice updates continue pushing cleanly even while bad-regex remains.
+	if !k8sSrv.waitForWatcher("/apis/discovery.k8s.io/v1/endpointslices", 3*time.Second) {
+		t.Fatal("endpointslices watcher did not start")
+	}
+	k8sSrv.sendWatchEvent(
+		"/apis/discovery.k8s.io/v1/endpointslices",
+		"MODIFIED",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "6", "IPv4", 80, "10.0.7.2"),
+	)
+	waitUntil(t, 5*time.Second, "EndpointSlice update gen 2 despite unsupported route", func() bool {
+		gen, _, snap := udsSrv.snapshotStats()
+		return gen == 2 && snap != nil && len(snap.Endpoints) == 1 &&
+			netip.AddrFrom4([4]byte(snap.Endpoints[0].Addr[:4])).String() == "10.0.7.2"
+	})
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerRelistInvalidatesStatusFingerprints(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.8.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:                  k8sSrv.newClient(t),
+		Reconciler:              rec,
+		GatewayClassName:        "rut",
+		PatchStatus:             true,
+		Debounce:                10 * time.Millisecond,
+		ReflectorBackoffInitial: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "initial status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	if !k8sSrv.waitForWatcher("/apis/gateway.networking.k8s.io/v1/gateways", 3*time.Second) {
+		t.Fatal("gateways watcher did not start")
+	}
+
+	// Emit a 410 Gone watch ERROR on gateways, forcing Reflector to relist via OnList.
+	k8sSrv.sendWatchEvent(
+		"/apis/gateway.networking.k8s.io/v1/gateways",
+		"ERROR",
+		`{"kind":"Status","status":"Failure","reason":"Expired","code":410,"message":"too old resource version"}`,
+	)
+
+	// Relist clears cached Gateway status fingerprints so Gateway/edge is re-patched.
+	waitUntil(t, 5*time.Second, "Gateway status re-patched after 410 relist", func() bool {
+		gwPatches := 0
+		for _, p := range k8sSrv.recordedPatches() {
+			if p.Path == "/apis/gateway.networking.k8s.io/v1/namespaces/default/gateways/edge/status" {
+				gwPatches++
+			}
+		}
+		return gwPatches >= 2
+	})
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerBoundedDebounceUnderContinuousTraffic(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.9.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      false,
+		Debounce:         80 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "initial gen 1", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1
+	})
+
+	if !k8sSrv.waitForWatcher("/apis/discovery.k8s.io/v1/endpointslices", 3*time.Second) {
+		t.Fatal("endpointslices watcher did not start")
+	}
+
+	// Stream rapid EndpointSlice updates every 15ms (faster than 80ms Debounce).
+	// With a bounded leading-edge debounce window, reconciliation MUST still
+	// progress while events are arriving continuously.
+	stopSpam := make(chan struct{})
+	spamDone := make(chan struct{})
+	go func() {
+		defer close(spamDone)
+		ticker := time.NewTicker(15 * time.Millisecond)
+		defer ticker.Stop()
+		i := 2
+		for {
+			select {
+			case <-stopSpam:
+				return
+			case <-ticker.C:
+				ip := fmt.Sprintf("10.0.9.%d", (i%200)+2)
+				k8sSrv.sendWatchEvent(
+					"/apis/discovery.k8s.io/v1/endpointslices",
+					"MODIFIED",
+					makeEndpointSliceJSON("default", "api-svc-1", "api-svc", fmt.Sprintf("%d", 10+i), "IPv4", 80, ip),
+				)
+				i++
+			}
+		}
+	}()
+
+	// Must advance to gen >= 2 well within 500ms even while continuous 15ms traffic runs.
+	waitUntil(t, 500*time.Millisecond, "bounded debounce progress under continuous 15ms traffic", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen >= 2
+	})
+
+	close(stopSpam)
+	<-spamDone
+	cancel()
+	<-runErrCh
+}
+
 func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus string, wantGen int64) {
 	t.Helper()
 	for _, c := range conds {
