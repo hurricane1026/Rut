@@ -155,6 +155,10 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`let pending_cid = uuid()`,
 		`req.remove("apikey")`,
 		`req.set("X-Consumer-Username", auth_user)`,
+		`req.remove("X-Consumer-ID")`,
+		`req.remove("X-Credential-Identifier")`,
+		`req.remove("X-Anonymous")`,
+		`req.remove("X-Consumer-Groups")`,
 		`guard auth_user == "alice" else { return response(403, body: "You cannot consume this service") }`,
 		`req.set("X-Policy", "service")`,
 		`req.set("X-Policy", "route")`,
@@ -413,7 +417,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 					"strip_path": false,
 					"plugins": [{
 						"name": "key-auth",
-						"config": {"key_names": ["apikey", "X-API-Key"], "key_in_query": true, "hide_credentials": false}
+						"config": {"key_names": ["apikey", "X-API-Key"], "key_in_query": false, "hide_credentials": false}
 					}]
 				}]
 			}]
@@ -426,7 +430,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `kongPickNonEmpty(req.header("apikey").or(""), kongPickNonEmpty(req.header("X-API-Key").or(""), kongPickNonEmpty(req.query("apikey").or(""), req.query("X-API-Key").or(""))))`
+		want := `kongPickNonEmpty(req.header("apikey").or(""), req.header("X-API-Key").or(""))`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
@@ -517,7 +521,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -548,7 +552,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -641,7 +645,7 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			wantCode: "UNSUPPORTED_LIMIT_BY",
 		},
 		{
-			name: "key-auth hide_credentials with default key_in_query rejected",
+			name: "key-auth default key_in_query rejected",
 			json: `{
 				"_format_version": "3.0",
 				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
@@ -651,10 +655,10 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					"routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"hide_credentials": true}}]}]
 				}]
 			}`,
-			wantCode: "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
+			wantCode: "UNSUPPORTED_QUERY_AUTH",
 		},
 		{
-			name: "key-auth hide_credentials with explicit key_in_query true rejected",
+			name: "key-auth explicit key_in_query true rejected",
 			json: `{
 				"_format_version": "3.0",
 				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
@@ -664,7 +668,7 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					"routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"key_in_query": true, "hide_credentials": true}}]}]
 				}]
 			}`,
-			wantCode: "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
+			wantCode: "UNSUPPORTED_QUERY_AUTH",
 		},
 		{
 			name: "preserve_host false with proxy-cache rejected",
@@ -880,6 +884,62 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "cors", "config": {"credentials": true}}]}]}]
 			}`,
 			wantCode: "INVALID_CORS_CREDENTIALS_WILDCARD",
+		},
+		{
+			name: "trailing-slash non-root path rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/api/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_BYTE_PREFIX_PATH",
+		},
+		{
+			name: "service-level rate-limiting inherited by two routes rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"plugins": [{"name": "rate-limiting", "config": {"minute": 3}}],
+					"routes": [
+						{"name": "r1", "paths": ["/a"], "methods": ["GET"]},
+						{"name": "r2", "paths": ["/b"], "methods": ["GET"]}
+					]
+				}]
+			}`,
+			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "global rate-limiting inherited by two routes rejected",
+			json: `{
+				"_format_version": "3.0",
+				"plugins": [{"name": "rate-limiting", "config": {"minute": 3}}],
+				"services": [
+					{"name": "s1", "url": "http://127.0.0.1:9000", "routes": [{"name": "r1", "paths": ["/a"], "methods": ["GET"]}]},
+					{"name": "s2", "url": "http://127.0.0.1:9001", "routes": [{"name": "r2", "paths": ["/b"], "methods": ["GET"]}]}
+				]
+			}`,
+			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "request-transformer template expression rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"paths": ["/"],
+						"plugins": [{"name": "request-transformer", "config": {
+							"remove": {"headers": ["X-Tenant"]},
+							"add": {"headers": ["X-Tenant:$(headers['X-Source-Tenant'])"]}
+						}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_TRANSFORMER_TEMPLATE",
 		},
 	}
 

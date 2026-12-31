@@ -55,6 +55,10 @@ class MockOrigin(http.server.BaseHTTPRequestHandler):
             "policy": self.headers.get("X-Policy", ""),
             "consumer": self.headers.get("X-Consumer-Username", ""),
             "custom_id": self.headers.get("X-Consumer-Custom-ID", ""),
+            "consumer_id_seen": self.headers.get("X-Consumer-ID", ""),
+            "credential_id_seen": self.headers.get("X-Credential-Identifier", ""),
+            "anonymous_seen": self.headers.get("X-Anonymous", ""),
+            "consumer_groups_seen": self.headers.get("X-Consumer-Groups", ""),
             "apikey_seen": self.headers.get("apikey", ""),
             "x_api_key_seen": self.headers.get("X-API-Key", ""),
             "corr_id": self.headers.get("X-Request-ID", ""),
@@ -463,6 +467,10 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                         "apikey": "alice-secret",
                         "X-Policy": "spoofed",
                         "X-Consumer-Username": "spoofed-admin",
+                        "X-Consumer-ID": "spoofed-id",
+                        "X-Credential-Identifier": "spoofed-cred",
+                        "X-Anonymous": "true",
+                        "X-Consumer-Groups": "admins",
                     },
                 )
                 assert st == 200, f"expected 200 for alice, got {st}: {body}"
@@ -473,6 +481,10 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 assert data["policy"] == "service", f"service request-transformer failed: {data['policy']}"
                 assert data["consumer"] == "alice", f"consumer header failed: {data['consumer']}"
                 assert data["custom_id"] == "cust-001", f"custom_id failed: {data['custom_id']}"
+                assert data["consumer_id_seen"] == "", f"X-Consumer-ID not scrubbed: {data['consumer_id_seen']}"
+                assert data["credential_id_seen"] == "", f"X-Credential-Identifier not scrubbed: {data['credential_id_seen']}"
+                assert data["anonymous_seen"] == "", f"X-Anonymous not scrubbed: {data['anonymous_seen']}"
+                assert data["consumer_groups_seen"] == "", f"X-Consumer-Groups not scrubbed: {data['consumer_groups_seen']}"
                 assert data["apikey_seen"] == "", f"hide_credentials failed: {data['apikey_seen']}"
                 assert len(data["corr_id"]) == 36, f"correlation-id UUID not generated: {data['corr_id']}"
                 lower_hdrs = {k.lower(): v for k, v in hdrs.items()}

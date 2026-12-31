@@ -17,14 +17,14 @@ idiomatic `.rut` source code.
 |---|---|
 | `services` (single host / Kong `upstreams`) | `upstream <name> { host: ..., port: ... }` / `backends: ["ip:port": weight, ...]` (explicit `connect_timeout`, `read_timeout`, `write_timeout`, `retries` fail closed) |
 | `upstreams` (`round-robin`, `consistent-hashing`) | `forward(up, load_balance: .roundRobin \| .consistentHash, hash_key: req.header(...) \| req.remoteAddr, hash_seed: ...)` (`hash_fallback` fails closed) |
-| `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, `req.header(...)` (fails closed on overlapping broader fallback routes), non-trailing-slash paths fail closed unless `--allow-segment-prefix-paths` is passed, `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
-| `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `req.add(...)` (for `append.headers`) |
+| `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, `req.header(...)` (fails closed on overlapping broader fallback routes), non-root paths fail closed unless `--allow-segment-prefix-paths` is passed, `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path`; applies `service.path` on `/` routes too), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
+| `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; `$(...)` templates and `replace.headers` fail closed), `req.add(...)` (for `append.headers`) |
 | `response-transformer` | `chain ... { after ... }` with `resp.remove(...)`, `resp.set(...)` (requires matching `remove.headers` for `add.headers`; `replace.headers` fails closed), `resp.add(...)` (for `append.headers`) |
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `resp.set("Content-Type", ...)` when `content_type` is set |
-| `key-auth` + `consumers` | Lookup across every configured `key_names` entry (headers then queries if enabled), optional `hide_credentials` (requires `key_in_query: false`), `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` |
+| `key-auth` + `consumers` | Header-only lookup across every configured `key_names` entry (`key_in_query: false` required), optional `hide_credentials`, `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID`, scrubs `X-Consumer-ID` / `X-Credential-Identifier` / `X-Anonymous` / `X-Consumer-Groups` |
 | `acl` | Enforced after `key-auth` against consumer groups (`allow` / `deny`), `403` on mismatch |
 | `ip-restriction` | `ipInCidr(req.remoteAddr, "...")` allow/deny guards |
-| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (`limit_by: "consumer"` and multi-route expansions fail closed) |
+| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (`limit_by: "consumer"` and multi-route/inherited scopes fail closed) |
 | `cors` | `OPTIONS` preflight `204` (deduplicated if `methods` includes `OPTIONS`) + `chain after` CORS headers (multi-origin and `credentials: true` with `*`/omitted origin fail closed) |
 | `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted; `request_method`/`response_code`/`content_type` filters fail closed) |
 | `correlation-id` | `uuid()` generation when absent + optional `chain after` downstream echo |
@@ -39,7 +39,7 @@ go build ./cmd/rut-kong-translate
   --input kong.json \
   --out-rut gateway.rut \
   --listen 127.0.0.1:8080
-# Pass --allow-segment-prefix-paths to accept non-root paths without a trailing '/'
+# Pass --allow-segment-prefix-paths to accept non-root paths (Rut normalizes trailing slashes and uses segment-prefix matching)
 ```
 
 ## Verification

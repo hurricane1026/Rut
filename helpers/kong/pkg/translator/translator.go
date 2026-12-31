@@ -287,12 +287,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 	// 3. Validate global plugins.
 	globalPlugins := make(map[string]model.Plugin)
+	globalRateLimitScope := ""
 	for i, p := range cfg.Plugins {
 		loc := fmt.Sprintf("plugins[%d]", i)
 		if !validatePlugin(p, loc, addDiag) {
 			continue
 		}
 		globalPlugins[p.Name] = p
+		if p.Name == "rate-limiting" {
+			if p.Enabled != nil && !*p.Enabled {
+				globalRateLimitScope = ""
+			} else {
+				globalRateLimitScope = "global"
+			}
+		}
 	}
 
 	// 4. Parse Services & collect emitted upstreams and route specs.
@@ -304,6 +312,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		route             model.Route
 		routeLoc          string
 		plugins           effectivePlugins
+		rateLimitScope    string
 		effectiveNames    []string
 		stripPath         bool
 		preserveHost      bool
@@ -388,12 +397,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		for k, v := range globalPlugins {
 			svcPlugins[k] = v
 		}
+		svcRateLimitScope := globalRateLimitScope
 		for j, p := range svc.Plugins {
 			ploc := fmt.Sprintf("%s.plugins[%d]", sloc, j)
 			if !validatePlugin(p, ploc, addDiag) {
 				continue
 			}
 			svcPlugins[p.Name] = p
+			if p.Name == "rate-limiting" {
+				if p.Enabled != nil && !*p.Enabled {
+					svcRateLimitScope = ""
+				} else {
+					svcRateLimitScope = fmt.Sprintf("service:%d:%s", i, svc.Name)
+				}
+			}
 		}
 
 		for j, rt := range svc.Routes {
@@ -413,9 +430,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 			if !opts.AllowSegmentPrefixPaths {
 				for _, p := range rt.Paths {
-					if strings.HasPrefix(p, "/") && p != "/" && !strings.HasSuffix(p, "/") {
+					if strings.HasPrefix(p, "/") && p != "/" {
 						addDiag(rloc+".paths", "UNSUPPORTED_BYTE_PREFIX_PATH",
-							fmt.Sprintf("route %q path %q uses Kong byte-prefix matching, whereas Rut uses segment-prefix matching; use a trailing '/' or pass --allow-segment-prefix-paths / Options{AllowSegmentPrefixPaths: true}", rt.Name, p))
+							fmt.Sprintf("route %q path %q uses Kong byte-prefix matching, whereas Rut normalizes trailing slashes and uses segment-prefix matching; pass --allow-segment-prefix-paths / Options{AllowSegmentPrefixPaths: true} to opt in", rt.Name, p))
 					}
 				}
 			}
@@ -424,12 +441,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			for k, v := range svcPlugins {
 				merged[k] = v
 			}
+			rtRateLimitScope := svcRateLimitScope
 			for k, p := range rt.Plugins {
 				ploc := fmt.Sprintf("%s.plugins[%d]", rloc, k)
 				if !validatePlugin(p, ploc, addDiag) {
 					continue
 				}
 				merged[p.Name] = p
+				if p.Name == "rate-limiting" {
+					if p.Enabled != nil && !*p.Enabled {
+						rtRateLimitScope = ""
+					} else {
+						rtRateLimitScope = fmt.Sprintf("route:%d:%d:%s", i, j, rt.Name)
+					}
+				}
 			}
 
 			eff, names := parseEffectivePlugins(merged, rloc, consumerByName, addDiag)
@@ -468,6 +493,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				route:             rt,
 				routeLoc:          rloc,
 				plugins:           eff,
+				rateLimitScope:    rtRateLimitScope,
 				effectiveNames:    names,
 				stripPath:         stripPath,
 				preserveHost:      preserveHost,
@@ -507,13 +533,17 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 		return out
 	}
+	rateLimitCounts := make(map[string]int)
 	for _, rs := range routeSpecs {
 		if rs.plugins.rateLimiting != nil {
 			expandedCount := len(expandRouteHosts(rs.route)) * len(expandRouteMethods(rs)) * len(expandRoutePaths(rs.route))
-			if expandedCount > 1 {
-				addDiag(rs.routeLoc+".plugins.rate-limiting", "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
-					fmt.Sprintf("route %q with rate-limiting expands to %d Rut routes; shared rate-limit budgets across multiple hosts, methods, or paths are unsupported", rs.route.Name, expandedCount))
-			}
+			rateLimitCounts[rs.rateLimitScope] += expandedCount
+		}
+	}
+	for _, rs := range routeSpecs {
+		if rs.plugins.rateLimiting != nil && rateLimitCounts[rs.rateLimitScope] > 1 {
+			addDiag(rs.routeLoc+".plugins.rate-limiting", "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+				fmt.Sprintf("route %q shares rate-limiting scope %q across %d emitted Rut routes; shared rate-limit budgets across multiple routes, hosts, methods, or paths are unsupported", rs.route.Name, rs.rateLimitScope, rateLimitCounts[rs.rateLimitScope]))
 		}
 	}
 	for i, rs := range routeSpecs {
@@ -847,6 +877,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							} else {
 								b.WriteString("    req.remove(\"X-Consumer-Custom-ID\")\n")
 							}
+							b.WriteString("    req.remove(\"X-Consumer-ID\")\n")
+							b.WriteString("    req.remove(\"X-Credential-Identifier\")\n")
+							b.WriteString("    req.remove(\"X-Anonymous\")\n")
+							b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 						}
 						if rs.plugins.requestTransformer != nil {
 							for _, h := range rs.plugins.requestTransformer.remove {
@@ -1012,6 +1046,9 @@ func parseEffectivePlugins(
 				addDiag(ploc, "INVALID_TRANSFORMER_HEADER", err.Error())
 				continue
 			}
+			if !validateNoTransformerTemplates(parsed, ploc, addDiag) {
+				continue
+			}
 			if !validateUnconditionalTransformer(parsed, ploc, addDiag) {
 				continue
 			}
@@ -1077,14 +1114,14 @@ func parseEffectivePlugins(
 			}
 			inHeader := cfg.KeyInHeader == nil || *cfg.KeyInHeader
 			inQuery := cfg.KeyInQuery == nil || *cfg.KeyInQuery
-			if !inHeader && !inQuery {
-				addDiag(ploc, "INVALID_KEY_AUTH_SOURCE",
-					"key-auth requires at least one of key_in_header or key_in_query to be true")
+			if inQuery {
+				addDiag(ploc+".key_in_query", "UNSUPPORTED_QUERY_AUTH",
+					"key-auth key_in_query is unsupported because Rut req.query preserves raw percent-encoding instead of URL-decoding (set key_in_query: false)")
 				continue
 			}
-			if cfg.HideCredentials && inQuery {
-				addDiag(ploc+".hide_credentials", "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
-					"key-auth hide_credentials=true is unsupported when key_in_query is enabled (set key_in_query: false)")
+			if !inHeader {
+				addDiag(ploc, "INVALID_KEY_AUTH_SOURCE",
+					"key-auth requires key_in_header to be true (key_in_query is unsupported)")
 				continue
 			}
 			if cfg.Anonymous != "" {
@@ -1286,6 +1323,23 @@ func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	if cfg.Credentials {
 		b.WriteString("    resp.set(\"Access-Control-Allow-Credentials\", \"true\")\n")
 	}
+}
+
+func validateNoTransformerTemplates(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
+	ok := true
+	check := func(field string, kvs []headerKV) {
+		for _, kv := range kvs {
+			if strings.Contains(kv.value, "$(") {
+				addDiag(ploc+"."+field, "UNSUPPORTED_TRANSFORMER_TEMPLATE",
+					fmt.Sprintf("request-transformer %s.headers entry %q uses unsupported template expression $(...)", field, kv.name))
+				ok = false
+			}
+		}
+	}
+	check("replace", parsed.replace)
+	check("add", parsed.add)
+	check("append", parsed.append)
+	return ok
 }
 
 func validateUnconditionalTransformer(parsed *parsedRequestTransformer, ploc string, addDiag func(string, string, string)) bool {
