@@ -47,13 +47,15 @@ type Config struct {
 
 // Result describes the outcome of a single ReconcileOnce call.
 type Result struct {
-	Changed       bool
-	Generation    uint64
-	SnapshotHash  string
-	RouteCount    int
-	BackendCount  int
-	EndpointCount int
-	UdsPushed     bool
+	Changed           bool
+	Generation        uint64
+	SnapshotHash      string
+	RouteCount        int
+	BackendCount      int
+	EndpointCount     int
+	UdsPushed         bool
+	GatewayStatuses   []translator.GatewayStatus
+	HTTPRouteStatuses []translator.HTTPRouteStatus
 }
 
 // Status is a thread-safe snapshot of reconciler readiness and counters.
@@ -97,6 +99,8 @@ type Reconciler struct {
 	udsPushesTotal          uint64
 	udsPushErrorsTotal      uint64
 	lastError               string
+	lastGatewayStatuses     []translator.GatewayStatus
+	lastHTTPRouteStatuses   []translator.HTTPRouteStatus
 }
 
 // NewReconciler creates a Reconciler with defaults applied for omitted durations.
@@ -140,6 +144,13 @@ func NewReconciler(cfg Config) *Reconciler {
 		}
 	}
 	return r
+}
+
+// HasDataPlaneTarget reports whether the Reconciler is configured to apply
+// translated artifacts to at least one data-plane target (live UDS socket,
+// atomic .rut output, or atomic RUTE endpoint snapshot output).
+func (r *Reconciler) HasDataPlaneTarget() bool {
+	return r.udsClient != nil || r.cfg.OutRutPath != "" || r.cfg.OutEndpointsPath != ""
 }
 
 // Status returns a consistent snapshot of the reconciler's readiness and counters.
@@ -208,13 +219,17 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	lastPushedEpsHash := r.lastPushedEndpointsHash
 	hasAppliedTopology := r.hasAppliedTopology
 	appliedTopologyHash := r.appliedTopologyHash
+	prevGwStatuses := r.lastGatewayStatuses
+	prevHrStatuses := r.lastHTTPRouteStatuses
 	r.mu.RUnlock()
 
 	if unchanged {
 		return Result{
-			Changed:      false,
-			Generation:   curAppliedGen,
-			SnapshotHash: hashHex,
+			Changed:           false,
+			Generation:        curAppliedGen,
+			SnapshotHash:      hashHex,
+			GatewayStatuses:   prevGwStatuses,
+			HTTPRouteStatuses: prevHrStatuses,
 		}, nil
 	}
 
@@ -222,12 +237,13 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	r.reconcilesTotal++
 	r.mu.Unlock()
 
+	var partialRes Result
 	recordErr := func(err error) (Result, error) {
 		r.mu.Lock()
 		r.reconcileErrorsTotal++
 		r.lastError = err.Error()
 		r.mu.Unlock()
-		return Result{}, err
+		return partialRes, err
 	}
 
 	clusterSnap, err := model.DecodeClusterSnapshot(bytes.NewReader(rawSnapshot))
@@ -239,6 +255,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: translate: %w", err))
 	}
+	partialRes.GatewayStatuses = translated.GatewayStatuses
+	partialRes.HTTPRouteStatuses = translated.HTTPRouteStatuses
 
 	topologyHash, err := routeTopologyHash(clusterSnap, translated)
 	if err != nil {
@@ -366,16 +384,20 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	r.hasAppliedTopology = true
 	r.ready = true
 	r.lastError = ""
+	r.lastGatewayStatuses = translated.GatewayStatuses
+	r.lastHTTPRouteStatuses = translated.HTTPRouteStatuses
 	r.mu.Unlock()
 
 	return Result{
-		Changed:       true,
-		Generation:    effectiveGen,
-		SnapshotHash:  hashHex,
-		RouteCount:    len(translated.Routes),
-		BackendCount:  len(translated.OrderedBackends),
-		EndpointCount: len(epSnap.Endpoints),
-		UdsPushed:     udsPushed,
+		Changed:           true,
+		Generation:        effectiveGen,
+		SnapshotHash:      hashHex,
+		RouteCount:        len(translated.Routes),
+		BackendCount:      len(translated.OrderedBackends),
+		EndpointCount:     len(epSnap.Endpoints),
+		UdsPushed:         udsPushed,
+		GatewayStatuses:   translated.GatewayStatuses,
+		HTTPRouteStatuses: translated.HTTPRouteStatuses,
 	}, nil
 }
 
