@@ -409,6 +409,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                     "--allow-header-only-hide-credentials",
                     "--allow-broad-proxy-cache",
                     "--allow-first-header-match",
+                    "--allow-default-service-timeouts",
                     "--input",
                     str(kong_json),
                     "--out-rut",

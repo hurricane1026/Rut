@@ -16,7 +16,7 @@ idiomatic `.rut` source code.
 
 | Kong Entity / Plugin | Generated Rut Construct |
 |---|---|
-| `services` (single host / Kong `upstreams`) | `upstream <name> { host: ..., port: ... }` / `backends: ["ip:port": weight, ...]` (explicit `connect_timeout`, `read_timeout`, `write_timeout`, `retries` fail closed) |
+| `services` (single host / Kong `upstreams`) | `upstream <name> { host: ..., port: ... }` / `backends: ["ip:port": weight, ...]` (only `_format_version: "3.0"` accepted; omitted `read_timeout` fails closed unless `--allow-default-service-timeouts` is passed or `read_timeout: 30000` is set; explicit `connect_timeout`, `read_timeout != 30000`, `write_timeout`, `retries` fail closed) |
 | `upstreams` (`round-robin`, `consistent-hashing`) | `forward(up, load_balance: .roundRobin \| .consistentHash, hash_key: kong_hash_key \| req.remoteAddr, hash_seed: ...)` (missing/empty header resolves once via `kongPickNonEmpty(..., " ")` because Rut rejects empty hash keys; `hash_fallback` and mutated `hash_on_header` fail closed) |
 | `routes` (`paths`, `methods`, `hosts`, `headers`, `protocols`, `strip_path`, `preserve_host`) | `@host(...)`, `route [METHOD] "/path"`, `req.normalizedPath` fail-closed guards (`400`), `guard req.isTls else { return 426 }` for `protocols: ["https"]`, case-insensitive `.lower()` `req.header(...)` (requires `--allow-first-header-match`; regex `~*` predicates, overlapping broader fallback routes including wildcard hosts, and cross-scope host-precedence conflicts fail closed), literal paths with `:`/`*` segments fail closed, non-root paths fail closed unless `--allow-segment-prefix-paths` is passed, `target_transform: { ..., mode: .rawPrefix }` (branching on `req.pathOnly` for non-trailing-slash `strip_path` and root `/` with non-trailing-slash `service.path`), `req.set("Host", ...)` when `preserve_host: false` (fails closed with `proxy-cache`) |
 | `request-transformer` | `req.remove(...)`, `req.set(...)` (requires matching `remove.headers` for `add.headers`; keeps first entry for repeated `add.headers`; `Host` transforms, `$(...)` templates, and `replace.headers` fail closed), `req.add(...)` (for `append.headers`); runs after `correlation-id` when paired |
@@ -28,7 +28,7 @@ idiomatic `.rut` source code.
 | `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (requires explicit `limit_by: "ip"` and `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by`, multi-route/inherited scopes, and combinations with pre-metering guards fail closed) |
 | `cors` | `OPTIONS` preflight `204` (only with `Origin` + `Access-Control-Request-Method`, else `404`; routes accepting `OPTIONS` and conflicting shared/overlapping preflight policies fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) |
 | `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted; requires `--allow-broad-proxy-cache`; explicit `request_method`/`response_code`/`content_type` filters fail closed) |
-| `correlation-id` | `uuid()` generation when absent (requires explicit `generator: "uuid"`; omitted/`"uuid#counter"` generator, `echo_downstream: true`, and collisions with `key-auth`/`acl` headers fail closed) |
+| `correlation-id` | `uuid()` generation when absent (requires explicit `generator: "uuid"`; omitted/`"uuid#counter"` generator, `echo_downstream: true`, collisions with `key-auth`/`acl` headers, and 2+ `request-transformer` effects targeting the correlation header fail closed; unrelated transformer ops stay pre-guard) |
 
 ## Usage
 
@@ -45,6 +45,7 @@ go build ./cmd/rut-kong-translate
 # Pass --allow-header-only-hide-credentials to accept header-only key-auth hide_credentials scrubbing
 # Pass --allow-broad-proxy-cache to accept @cache without Kong's default content_type/response_code filters
 # Pass --allow-first-header-match to accept first-occurrence-only route header matching
+# Pass --allow-default-service-timeouts to accept Rut's 30s upstream_timeout when service read_timeout is omitted (Kong defaults to 60s)
 ```
 
 ## Verification

@@ -151,6 +151,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		AllowHeaderOnlyHideCredentials: true,
 		AllowBroadProxyCache:           true,
 		AllowFirstHeaderMatch:          true,
+		AllowDefaultServiceTimeouts:    true,
 	})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
@@ -228,7 +229,7 @@ func TestPluginScopeOverrideAndDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed: %v", err)
 	}
-	res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+	res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 	if err != nil {
 		t.Fatalf("Translate failed: %v", err)
 	}
@@ -251,7 +252,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -284,7 +285,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowBroadProxyCache: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowBroadProxyCache: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -314,7 +315,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -342,7 +343,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -375,7 +376,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -411,7 +412,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -451,7 +452,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -487,7 +488,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -514,7 +515,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -542,7 +543,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -564,7 +565,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -595,7 +596,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -617,7 +618,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -649,7 +650,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -672,7 +673,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowFirstHeaderMatch: true})
+		res, err := Translate(cfg, Options{AllowFirstHeaderMatch: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -711,7 +712,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseConfig failed: %v", err)
 			}
-			res, err := Translate(cfg, Options{})
+			res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 			if err != nil {
 				t.Fatalf("Translate failed: %v", err)
 			}
@@ -762,7 +763,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -793,7 +794,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseConfig(%q) failed: %v", origin, err)
 			}
-			res, err := Translate(cfg, Options{})
+			res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 			if err != nil {
 				t.Fatalf("Translate(%q) failed: %v", origin, err)
 			}
@@ -851,7 +852,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowHeaderOnlyHideCredentials: true})
+		res, err := Translate(cfg, Options{AllowHeaderOnlyHideCredentials: true, AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -883,7 +884,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseConfig(%s) failed: %v", scope, err)
 			}
-			res, err := Translate(cfg, Options{})
+			res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 			if err != nil {
 				t.Fatalf("Translate(%s) failed: %v", scope, err)
 			}
@@ -920,7 +921,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseConfig(%s) failed: %v", tc.cfg, err)
 			}
-			res, err := Translate(cfg, Options{})
+			res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 			if err != nil {
 				t.Fatalf("Translate(%s) failed: %v", tc.cfg, err)
 			}
@@ -960,7 +961,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -997,7 +998,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -1058,12 +1059,70 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
 		if got := strings.Count(res.RutSource, `route OPTIONS "/"`); got != 1 {
 			t.Errorf("expected 1 deduplicated OPTIONS route, got %d in:\n%s", got, res.RutSource)
+		}
+	})
+
+	t.Run("correlation-id splits unrelated request-transformer ops outside match arm", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid"}},
+						{"name": "request-transformer", "config": {
+							"remove": {"headers": ["X-A", "X-B"]},
+							"add": {"headers": ["X-A:1", "X-B:2"]}
+						}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		matchIdx := strings.Index(res.RutSource, `match true {`)
+		aIdx := strings.Index(res.RutSource, `req.set("X-A", "1")`)
+		bIdx := strings.Index(res.RutSource, `req.set("X-B", "2")`)
+		if matchIdx == -1 || aIdx == -1 || bIdx == -1 || aIdx >= matchIdx || bIdx >= matchIdx {
+			t.Errorf("expected X-A and X-B before match true arm in:\n%s", res.RutSource)
+		}
+		if strings.Count(res.RutSource[matchIdx:], `req.set(`) != 1 {
+			t.Errorf("expected only correlation-id req.set inside match true arm in:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("service read_timeout 30000 accepted without opt-in", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"read_timeout": 30000,
+				"routes": [{"name": "r", "paths": ["/"], "preserve_host": true}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{}); err != nil {
+			t.Fatalf("expected read_timeout 30000 to succeed without opt-in, got: %v", err)
 		}
 	})
 }
@@ -1901,6 +1960,56 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			}`,
 			wantCode: "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
 		},
+		{
+			name: "correlation-id with 2+ request-transformer effects on correlation header rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [
+							{"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid"}},
+							{"name": "request-transformer", "config": {
+								"remove": {"headers": ["X-Request-ID"]},
+								"add": {"headers": ["X-Request-ID:fixed"]},
+								"append": {"headers": ["X-Request-ID:extra"]}
+							}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_EFFECT_BUDGET",
+		},
+		{
+			name: "service omitted read_timeout rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TIMEOUT",
+		},
+		{
+			name: "format_version 2.1 rejected",
+			json: `{
+				"_format_version": "2.1",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/users/[0-9]+"]}]}]
+			}`,
+			wantCode:           "UNSUPPORTED_FORMAT_VERSION",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "format_version 1.1 rejected",
+			json: `{
+				"_format_version": "1.1",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/users/[0-9]+"]}]}]
+			}`,
+			wantCode:           "UNSUPPORTED_FORMAT_VERSION",
+			allowSegmentPrefix: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -1916,9 +2025,10 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
 			res, err := Translate(cfg, Options{
-				AllowSegmentPrefixPaths: tc.allowSegmentPrefix,
-				AllowGcraRateLimiting:   tc.allowGcraRateLimiting,
-				AllowFirstHeaderMatch:   tc.allowFirstHeaderMatch,
+				AllowSegmentPrefixPaths:     tc.allowSegmentPrefix,
+				AllowGcraRateLimiting:       tc.allowGcraRateLimiting,
+				AllowFirstHeaderMatch:       tc.allowFirstHeaderMatch,
+				AllowDefaultServiceTimeouts: tc.wantCode != "UNSUPPORTED_SERVICE_TIMEOUT",
 			})
 			if err == nil {
 				t.Fatalf("expected diagnostic %s, got success:\n%s", tc.wantCode, res.RutSource)

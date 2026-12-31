@@ -11,7 +11,9 @@ DB-less (`_format_version: "3.0"`) JSON configurations to Rut `.rut` programs.
 It follows the same fail-closed contract as [envoy-converter.md](envoy-converter.md)
 and [k8s-gateway](../helpers/k8s-gateway/README.md):
 
-- Strict JSON decoding (`DisallowUnknownFields`) rejects unrecognized fields.
+- Strict JSON decoding (`DisallowUnknownFields`) rejects unrecognized fields,
+  and only `_format_version: "3.0"` is accepted (legacy `"1.1"` and `"2.1"`
+  path migration is not implemented; `UNSUPPORTED_FORMAT_VERSION`).
 - Unsupported Kong plugins, conflicting `allow`/`deny` lists, invalid CIDRs,
   all-zero target weights, ACL without authentication, colliding route keys,
   overlapping header-constrained routes shadowing a broader fallback (including
@@ -64,12 +66,19 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `key-auth` `anonymous` combined with `correlation-id` or a
   `request-transformer` mutating `X-Anonymous` / `X-Anonymous-Consumer`
   (`UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET`, due to Rut's 2-effect
-  `match` arm limit),
+  `match` arm limit), `correlation-id` combined with 2+ `request-transformer`
+  effects targeting the correlation header
+  (`UNSUPPORTED_CORRELATION_ID_EFFECT_BUDGET`; unrelated transformer headers
+  stay in pre-guard step 2),
   conflicting `cors` preflight policies sharing a route or overlapping hosts
-  (`CONFLICTING_CORS_PREFLIGHT_POLICY`), and
-  explicit service transport settings
-  (`connect_timeout`, `read_timeout`, `write_timeout`, `retries`) fail closed
-  with structured diagnostics rather than being silently dropped.
+  (`CONFLICTING_CORS_PREFLIGHT_POLICY`), omitted service `read_timeout` without
+  `--allow-default-service-timeouts` / `Options{AllowDefaultServiceTimeouts: true}`
+  (`UNSUPPORTED_SERVICE_TIMEOUT`; Kong 3.9.1 defaults to `60000ms` while Rut
+  defaults `upstream_timeout` to `30000ms`; explicit `read_timeout: 30000` is
+  accepted), and
+  other explicit service transport settings
+  (`connect_timeout`, `read_timeout != 30000`, `write_timeout`, `retries`) fail
+  closed with structured diagnostics rather than being silently dropped.
 - Every translated route emits fail-closed path normalization guards
   (`guard let norm_path = req.normalizedPath else { return 400 }` and
   `guard req.pathOnly == norm_path else { return 400 }`), rejecting dot-segment
@@ -93,7 +102,7 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | `rate-limiting` (`local`, `second`/`minute`/`hour`, explicit `limit_by: "ip"`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (requires `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by`, multi-route/inherited scopes, and combinations with pre-metering guards fail closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
 | `cors` | Explicit `OPTIONS` preflight (`204` only when `Origin` + `Access-Control-Request-Method` present, else `404`; routes accepting `OPTIONS` and conflicting shared/overlapping preflight policies fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` is omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + reflected `Access-Control-Allow-Headers` + non-preflight `404`) |
 | `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (requires `--allow-broad-proxy-cache`; explicit `request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
-| `correlation-id` (explicit `generator: "uuid"`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` when paired; omitted/`"uuid#counter"` generator and `echo_downstream: true` fail closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
+| `correlation-id` (explicit `generator: "uuid"`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` ops targeting the correlation header; unrelated transformer headers stay pre-guard; 2+ transformer effects on the correlation header, omitted/`"uuid#counter"` generator, and `echo_downstream: true` fail closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
 
 ## Observed Rut Semantic Boundaries (Important Notes)
 
@@ -140,6 +149,7 @@ go build -o /tmp/rut-kong-translate ./cmd/rut-kong-translate
   --allow-header-only-hide-credentials \
   --allow-broad-proxy-cache \
   --allow-first-header-match \
+  --allow-default-service-timeouts \
   --input examples/classic-gateway.json \
   --out-rut /tmp/classic-gateway.rut \
   --listen 127.0.0.1:8080

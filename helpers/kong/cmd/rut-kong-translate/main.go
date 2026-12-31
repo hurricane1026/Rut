@@ -23,6 +23,7 @@ func main() {
 	allowHeaderOnlyHideCredentials := flag.Bool("allow-header-only-hide-credentials", false, "Allow key-auth hide_credentials=true with header-only scrubbing (Rut cannot remove redundant query parameters)")
 	allowBroadProxyCache := flag.Bool("allow-broad-proxy-cache", false, "Allow proxy-cache without enforcing Kong default content_type ([\"text/plain\", \"application/json\"]) or response_code restrictions")
 	allowFirstHeaderMatch := flag.Bool("allow-first-header-match", false, "Allow route header predicates using Rut req.header (first occurrence only; Kong checks all repeated header fields)")
+	allowDefaultServiceTimeouts := flag.Bool("allow-default-service-timeouts", false, "Allow services omitting read_timeout (Kong 3.9.1 defaults to 60000ms, while Rut defaults upstream_timeout to 30000ms)")
 	flag.Parse()
 
 	if *inputPath == "" {
@@ -50,6 +51,7 @@ func main() {
 		AllowHeaderOnlyHideCredentials: *allowHeaderOnlyHideCredentials,
 		AllowBroadProxyCache:           *allowBroadProxyCache,
 		AllowFirstHeaderMatch:          *allowFirstHeaderMatch,
+		AllowDefaultServiceTimeouts:    *allowDefaultServiceTimeouts,
 	})
 	if *reportPath != "" && res != nil {
 		repBytes, _ := json.MarshalIndent(res, "", "  ")

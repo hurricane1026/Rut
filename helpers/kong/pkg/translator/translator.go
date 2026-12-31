@@ -55,6 +55,10 @@ type Options struct {
 	// req.header (which only inspects the first occurrence, whereas Kong checks
 	// every repeated header field).
 	AllowFirstHeaderMatch bool
+	// AllowDefaultServiceTimeouts allows services that omit read_timeout
+	// (Kong 3.9.1 defaults to 60000ms, while Rut defaults upstream_timeout to
+	// 30000ms).
+	AllowDefaultServiceTimeouts bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -149,9 +153,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		diags = append(diags, Diagnostic{Location: loc, Code: code, Message: msg})
 	}
 
-	if cfg.FormatVersion != "3.0" && cfg.FormatVersion != "2.1" && cfg.FormatVersion != "1.1" {
+	if cfg.FormatVersion != "3.0" {
 		addDiag("_format_version", "UNSUPPORTED_FORMAT_VERSION",
-			fmt.Sprintf("unsupported Kong _format_version %q (expected 3.0, 2.1, or 1.1)", cfg.FormatVersion))
+			fmt.Sprintf("unsupported Kong _format_version %q (only \"3.0\" is supported; legacy 1.1/2.1 path migration is not implemented)", cfg.FormatVersion))
 	}
 
 	hashSeed := opts.HashSeed
@@ -365,9 +369,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				fmt.Sprintf("service %q connect_timeout=%d is not supported by the translator", svc.Name, *svc.ConnectTimeout))
 			transportUnsupported = true
 		}
-		if svc.ReadTimeout != nil {
+		if svc.ReadTimeout == nil {
+			if !opts.AllowDefaultServiceTimeouts {
+				addDiag(sloc+".read_timeout", "UNSUPPORTED_SERVICE_TIMEOUT",
+					fmt.Sprintf("service %q omits read_timeout (Kong 3.9.1 defaults to 60000ms, while Rut defaults upstream_timeout to 30000ms); set read_timeout: 30000 or pass --allow-default-service-timeouts / Options{AllowDefaultServiceTimeouts: true}", svc.Name))
+				transportUnsupported = true
+			}
+		} else if *svc.ReadTimeout != 30000 {
 			addDiag(sloc+".read_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
-				fmt.Sprintf("service %q read_timeout=%d is not supported by the translator", svc.Name, *svc.ReadTimeout))
+				fmt.Sprintf("service %q read_timeout=%d is not supported by the translator (Rut defaults upstream_timeout to 30000ms)", svc.Name, *svc.ReadTimeout))
 			transportUnsupported = true
 		}
 		if svc.WriteTimeout != nil {
@@ -633,6 +643,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				requestTransformerTouchesHeader(rs.plugins.requestTransformer, "X-Anonymous-Consumer") {
 				addDiag(rs.routeLoc+".plugins.request-transformer", "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
 					fmt.Sprintf("route %q mutates X-Anonymous or X-Anonymous-Consumer alongside anonymous key-auth; Rut's 2-effect match arm limit cannot preserve post-auth transformer ordering for those headers", rs.route.Name))
+			}
+		}
+		if rs.plugins.correlationID != nil && rs.plugins.requestTransformer != nil && rs.plugins.requestTermination == nil {
+			cidHdr := rs.plugins.correlationID.HeaderName
+			if cidHdr == "" {
+				cidHdr = "Kong-Request-ID"
+			}
+			_, cidOps := splitRequestTransformerByHeader(rs.plugins.requestTransformer, cidHdr)
+			if countRequestTransformerEffects(cidOps, requestTransformerOverwritten(rs.plugins.requestTransformer)) > 1 {
+				addDiag(rs.routeLoc+".plugins.request-transformer", "UNSUPPORTED_CORRELATION_ID_EFFECT_BUDGET",
+					fmt.Sprintf("route %q emits %d request-transformer effects targeting correlation-id header %q; Rut's 2-effect match arm limit allows at most 1 transformer effect after correlation-id",
+						rs.route.Name, countRequestTransformerEffects(cidOps, requestTransformerOverwritten(rs.plugins.requestTransformer)), cidHdr))
 			}
 		}
 	}
@@ -1092,13 +1114,17 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// Mutations have no observable effect if a subsequent guard rejects.
 					// Because Rut's req.set(k, v) replaces any existing header k, skip redundant
 					// req.remove(k) calls when k is immediately overwritten by req.set(k, v).
-					overwritten := make(map[string]bool)
+					overwritten := requestTransformerOverwritten(rs.plugins.requestTransformer)
+					var otherRequestOps, cidRequestOps *parsedRequestTransformer
 					if rs.plugins.requestTransformer != nil {
-						for _, kv := range rs.plugins.requestTransformer.replace {
-							overwritten[strings.ToLower(kv.name)] = true
-						}
-						for _, kv := range rs.plugins.requestTransformer.add {
-							overwritten[strings.ToLower(kv.name)] = true
+						if rs.plugins.correlationID != nil {
+							cidHdr := rs.plugins.correlationID.HeaderName
+							if cidHdr == "" {
+								cidHdr = "Kong-Request-ID"
+							}
+							otherRequestOps, cidRequestOps = splitRequestTransformerByHeader(rs.plugins.requestTransformer, cidHdr)
+						} else {
+							otherRequestOps = rs.plugins.requestTransformer
 						}
 					}
 					if rs.plugins.requestTermination == nil {
@@ -1129,13 +1155,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 								b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 							}
 						}
-						// When correlation-id is present, defer request-transformer to step 7
-						// so Kong's priority order (correlation-id 100001 > request-transformer 801)
-						// is preserved. Anonymous key-auth routes reaching emission never mutate
+						// When correlation-id is present, emit unrelated request-transformer
+						// ops here and defer only ops targeting correlation-id.header_name to
+						// step 7 so Kong's priority order (correlation-id 100001 >
+						// request-transformer 801) is preserved within Rut's 2-effect match arm
+						// limit. Anonymous key-auth routes reaching emission never mutate
 						// X-Anonymous or X-Anonymous-Consumer in request-transformer, so keeping
-						// unrelated transformer ops here avoids Rut's 2-effect match arm limit.
-						if rs.plugins.requestTransformer != nil && rs.plugins.correlationID == nil {
-							emitRequestTransformerOps(&b, "    ", rs.plugins.requestTransformer, overwritten)
+						// unrelated transformer ops here avoids the match arm limit as well.
+						if otherRequestOps != nil {
+							emitRequestTransformerOps(&b, "    ", otherRequestOps, overwritten)
 						}
 					}
 
@@ -1220,8 +1248,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
 						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
-						if rs.plugins.requestTransformer != nil {
-							emitRequestTransformerOps(&b, "            ", rs.plugins.requestTransformer, overwritten)
+						if cidRequestOps != nil {
+							emitRequestTransformerOps(&b, "            ", cidRequestOps, overwritten)
 						}
 						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
 						b.WriteString("        }\n")
@@ -1935,6 +1963,76 @@ func formatRutByteLiteral(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+func requestTransformerOverwritten(rt *parsedRequestTransformer) map[string]bool {
+	overwritten := make(map[string]bool)
+	if rt == nil {
+		return overwritten
+	}
+	for _, kv := range rt.replace {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
+	for _, kv := range rt.add {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
+	return overwritten
+}
+
+func splitRequestTransformerByHeader(rt *parsedRequestTransformer, headerName string) (other, matching *parsedRequestTransformer) {
+	if rt == nil {
+		return nil, nil
+	}
+	o := &parsedRequestTransformer{}
+	m := &parsedRequestTransformer{}
+	for _, h := range rt.remove {
+		if strings.EqualFold(h, headerName) {
+			m.remove = append(m.remove, h)
+		} else {
+			o.remove = append(o.remove, h)
+		}
+	}
+	for _, kv := range rt.replace {
+		if strings.EqualFold(kv.name, headerName) {
+			m.replace = append(m.replace, kv)
+		} else {
+			o.replace = append(o.replace, kv)
+		}
+	}
+	for _, kv := range rt.add {
+		if strings.EqualFold(kv.name, headerName) {
+			m.add = append(m.add, kv)
+		} else {
+			o.add = append(o.add, kv)
+		}
+	}
+	for _, kv := range rt.append {
+		if strings.EqualFold(kv.name, headerName) {
+			m.append = append(m.append, kv)
+		} else {
+			o.append = append(o.append, kv)
+		}
+	}
+	if len(o.remove)+len(o.replace)+len(o.add)+len(o.append) > 0 {
+		other = o
+	}
+	if len(m.remove)+len(m.replace)+len(m.add)+len(m.append) > 0 {
+		matching = m
+	}
+	return other, matching
+}
+
+func countRequestTransformerEffects(rt *parsedRequestTransformer, overwritten map[string]bool) int {
+	if rt == nil {
+		return 0
+	}
+	n := 0
+	for _, h := range rt.remove {
+		if !overwritten[strings.ToLower(h)] {
+			n++
+		}
+	}
+	return n + len(rt.replace) + len(rt.add) + len(rt.append)
 }
 
 func requestTransformerTouchesHeader(rt *parsedRequestTransformer, headerName string) bool {
