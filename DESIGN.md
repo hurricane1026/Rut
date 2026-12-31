@@ -3934,11 +3934,9 @@ verified against.
 
 `forward(upstream, load_balance: .roundRobin, response_policy: { ... })` is `request_policy`'s
 response-side counterpart: a fixed, closed byte-for-byte serialization of the
-upstream response instead of the transparent zero-copy default. Admission is
-bounded to a cleartext HTTP/1.1, origin-form, bodyless non-HEAD request and
-one final upstream HTTP/1.1 response framed by exactly one `Content-Length`
-(chunking, trailers, close-delimited framing, and 1xx/204/304/no-body
-responses all fail closed), with two explicit, narrowly bounded exceptions:
+upstream response instead of the transparent zero-copy default. On the request
+side, admission is bounded to a cleartext HTTP/1.1, origin-form, bodyless
+non-HEAD request, with two explicit, narrowly bounded exceptions:
 a HEAD request is admitted only when both `response_policy` and any paired
 `failure_policy` select `head_mode: .suppressBody` (headers only, upstream's
 declared `Content-Length` kept but no body emitted; see
@@ -3948,7 +3946,13 @@ fixed-`Content-Length` body-bearing request is admitted alongside a
 `host: .upstream` strip (ID1) on `request_policy` -- fully buffered,
 unchunked, with no pipelined successor bytes, and never served from a reused
 idle upstream socket (see `request_policy_body_response_admitted` in
-`callbacks_impl.h`). Two closed profiles exist:
+`callbacks_impl.h`). On the response side, the fixed-order default
+(`header_order: .synthesized`) remains restricted to one final upstream
+HTTP/1.1 response framed by exactly one `Content-Length` (chunking, trailers,
+close-delimited framing, and 1xx/204/205/304 responses fail closed, apart from
+the bounded `head_mode: .suppressBody` and `304` metadata exceptions), whereas
+the Envoy-compatible `header_order: .upstream` profile lifts those P1 framing
+restrictions as detailed below. Two closed profiles exist:
 
 ```swift
 // Fixed-order profile (nginx-compatible default): synthesizes the response
@@ -3975,16 +3979,34 @@ place (or appends when absent), appends `connection: close` last only when
 the downstream connection is closing, and always substitutes the canonical
 reason phrase for the status code -- including when the upstream sent an
 empty reason phrase, since it is never forwarded. `hide_headers` cannot
-suppress `Content-Length`: it is the sole framing field this profile admits
-(exactly one, required by the preconditions above), so a hide-list entry
-naming it is not honored, mirroring how the fixed-order profile never routes
-`Content-Length` through its own hide check either. A response carrying
-`Transfer-Encoding` is rejected outright regardless of its value (not merely
-stripped): Envoy treats any Transfer-Encoding value other than exactly
-`chunked` as a protocol error
-(`ConnectionImpl::onHeadersCompleteImpl`, `source/common/http/http1/codec_impl.cc`),
-and forwarding the coded bytes as an ordinary fixed-length body would
-silently corrupt them.
+suppress `Content-Length` (mirroring how the fixed-order profile never routes
+`Content-Length` through its own hide check either). Unlike the unchanged
+`header_order: .synthesized` profile, `header_order: .upstream` admits the full
+Envoy HTTP/1.1 response framing set:
+
+- **Fixed `Content-Length`** responses (exactly one `Content-Length`, no
+  `Transfer-Encoding`).
+- **Bodyless `204` / `205` / `304`** responses: `204` strips `content-length: 0`
+  (RFC 9110 §15.3.5); unlengthened `205` synthesizes `content-length: 0` so
+  keep-alive clients do not treat it as close-delimited (RFC 9112 §6.3 /
+  RFC 9110 §15.3.6); `304` preserves an optional metadata `content-length`.
+  Non-zero `Content-Length` on `204`/`205`, `Transfer-Encoding` on
+  `204`/`205`/`304`, and trailing wire bytes after bodyless headers fail closed.
+- **Chunked streaming & response trailers**: an exact single
+  `Transfer-Encoding: chunked` header (with no `Content-Length`) is admitted,
+  coalesced chunk framing is validated before committing headers downstream,
+  `transfer-encoding: chunked` is emitted, and chunks plus optional response
+  trailers stream zero-copy. Ambiguous `Content-Length` + `Transfer-Encoding`,
+  duplicate `Transfer-Encoding`, and any non-chunked or compound coding (e.g.
+  `gzip`, `chunked, gzip`, `gzip, chunked`) fail closed
+  (`ConnectionImpl::onHeadersCompleteImpl`, `source/common/http/http1/codec_impl.cc`).
+- **Bounded `1xx` informational responses**: non-`101` `1xx` responses
+  (`100 Continue`, `102 Processing`, `103 Early Hints`) are consumed via the
+  bounded interim loop before forwarding the final response; `101 Switching
+  Protocols` remains rejected.
+- **Close-delimited responses**: a response carrying neither `Content-Length`
+  nor `Transfer-Encoding` forces `connection: close` downstream and streams
+  until upstream EOF.
 
 `header_order: .upstream`'s five governing fields (`header_order`,
 `header_names`, `connection_header`, `status_reason`, `date`) are required

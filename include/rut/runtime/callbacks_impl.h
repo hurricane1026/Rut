@@ -17205,6 +17205,15 @@ inline constexpr u32 kEnvoyInlineResponseHeaderCount =
 // purpose fails closed here too so the response-read-deadline and buffering
 // profiles (which assume the fixed-order `Synthesized` layout) can never
 // observe this serializer even if their own admission checks are bypassed.
+[[nodiscard]] inline bool connection_uses_upstream_header_order(const Connection& conn) {
+    const RouteConfig* cfg = conn.request_config.config_ptr();
+    if (!cfg || conn.response_policy_id == 0 ||
+        conn.response_policy_id > cfg->response_policy_count)
+        return false;
+    return cfg->response_policies[::rut::one_based_index(conn.response_policy_id)].header_order ==
+           ResponsePolicyHeaderOrder::Upstream;
+}
+
 inline bool build_upstream_order_response_headers(
     Connection& conn,
     const RouteConfig& config,
@@ -17220,10 +17229,10 @@ inline bool build_upstream_order_response_headers(
     if (purpose != Http1PrebuiltResponsePurpose::None || !admitted_response_policy_valid(policy) ||
         policy.header_order != ResponsePolicyHeaderOrder::Upstream ||
         resp.version != HttpVersion::Http11 || resp.status_code < 200 || resp.status_code > 599 ||
-        resp.status_code == 204 || resp.status_code == 205 || resp.status_code == 304 ||
-        resp.headers_truncated || resp.content_length_count != 1 || !resp.has_content_length ||
-        resp.chunked)
+        resp.headers_truncated || resp.content_length_count > 1)
         return false;
+    const bool no_body_status =
+        resp.status_code == 204 || resp.status_code == 205 || resp.status_code == 304;
     // Unlike `build_strict_response_headers` below, this profile never emits
     // `resp.reason` (the canonical table below replaces it), so an upstream
     // status line with an empty reason phrase (`HTTP/1.1 200 \r\n`, which
@@ -17275,8 +17284,11 @@ inline bool build_upstream_order_response_headers(
         !decltype(inline_headers)::try_make(kEnvoyInlineResponseHeaderCount, &inline_headers))
         return false;
     bool seen_inline[kEnvoyInlineResponseHeaderCount] = {};
+    bool seen_te = false;
+    bool valid_chunked = false;
     for (const auto i : headers) {
-        const Str name = i.at(resp.headers).name;
+        const Header& h = i.at(resp.headers);
+        const Str name = h.name;
         for (const auto t : inline_headers) {
             const Str inline_name = t.at(kEnvoyInlineResponseHeaders);
             if (name.len.value() != inline_name.len.value() ||
@@ -17291,19 +17303,33 @@ inline bool build_upstream_order_response_headers(
                 t.at(seen_inline) = true;
             }
         }
-        // `resp.chunked` (rejected above) is only set when the Transfer-Encoding
-        // token list contains "chunked"; a coding such as `gzip` or
-        // `chunked, gzip` leaves it false while still carrying the field, which
-        // would otherwise pass the has_content_length/!chunked preconditions
-        // above and be forwarded as an ordinary fixed-length body with the
-        // field silently dropped. Envoy rejects the message outright: any
-        // Transfer-Encoding value that is not exactly "chunked" is a protocol
-        // error (ConnectionImpl::onHeadersCompleteImpl,
+        // Envoy rejects any Transfer-Encoding value that is not a single exact
+        // "chunked" token (ConnectionImpl::onHeadersCompleteImpl,
         // source/common/http/http1/codec_impl.cc,
-        // Http1ResponseCodeDetails::InvalidTransferEncoding, RFC 7230 §3.3.3).
-        // Match that fail-closed behavior instead of merely filtering the
-        // header.
-        if (response_policy_name_eq(name, "transfer-encoding")) return false;
+        // Http1ResponseCodeDetails::InvalidTransferEncoding, RFC 9112 §6.3).
+        // Duplicate Transfer-Encoding headers or non-chunked codings (e.g.
+        // `gzip`, `chunked, gzip`, `gzip, chunked`) fail closed here.
+        if (response_policy_name_eq(name, "transfer-encoding")) {
+            if (seen_te) return false;
+            seen_te = true;
+            if (h.raw_value.len.value() != 0 && h.raw_value.ptr == nullptr) return false;
+            const Str trimmed = detail::trim_response_ows(h.raw_value, true);
+            if (!response_policy_name_eq(trimmed, "chunked")) return false;
+            valid_chunked = true;
+        }
+    }
+    // RFC 9112 §6.3 framing invariants:
+    // - Both Transfer-Encoding and Content-Length on the same response is
+    //   ambiguous / smuggling-prone: fail closed.
+    // - Bodyless statuses (204/205/304) must not carry Transfer-Encoding.
+    // - 204/205 must not advertise a non-zero Content-Length (304 may carry a
+    //   representation Content-Length metadata field with zero wire body).
+    if (valid_chunked && resp.has_content_length) return false;
+    if (no_body_status) {
+        if (valid_chunked) return false;
+        if ((resp.status_code == 204 || resp.status_code == 205) && resp.has_content_length &&
+            resp.content_length != 0)
+            return false;
     }
     Str reason{};
     if (!canonical_status_reason(resp.status_code, &reason)) return false;
@@ -17331,14 +17357,11 @@ inline bool build_upstream_order_response_headers(
     for (const auto i : headers) {
         const Header& h = i.at(resp.headers);
         const Str name = h.name;
-        // Content-Length is the sole framing field this profile admits (see
-        // the precondition above: exactly one, and it must be present). It
-        // must never disappear from the downstream response while the body
-        // is still streamed byte for byte, so a `hide_headers` entry naming
-        // it is not honored here — mirroring how the fixed-order
-        // `Synthesized` profile always re-emits it independent of the hide
-        // list (it is never routed through that profile's own hide check).
+        // Content-Length is preserved for fixed-length / 304 / 205 responses
+        // independent of `hide_headers`, but Envoy omits `content-length` on
+        // 204 No Content (RFC 9110 §15.3.5, Http1::ServerConnectionImpl::encodeHeaders).
         const bool is_content_length = response_policy_name_eq(name, "content-length");
+        if (is_content_length && resp.status_code == 204) continue;
         // `server` is handled by the dedicated branch below regardless of
         // `hide_headers`: Envoy's `server_header_transformation: OVERWRITE`
         // replaces the upstream `Server` value in place rather than dropping
@@ -17362,8 +17385,8 @@ inline bool build_upstream_order_response_headers(
         // all and has no `remove*()` call anywhere in
         // source/common/http/conn_manager_utility.cc or the HTTP/1 codec's
         // response encoding path (source/common/http/http1/codec_impl.cc).
-        // Both are ordinary headers a real Envoy forwards unchanged on a
-        // fixed-length (`Content-Length`) response, so this profile must too.
+        // Both are ordinary headers a real Envoy forwards unchanged, so this
+        // profile must too.
         if (!is_server && (response_policy_name_eq(name, "connection") ||
                            response_policy_name_eq(name, "keep-alive") ||
                            response_policy_name_eq(name, "proxy-connection") ||
@@ -17407,9 +17430,21 @@ inline bool build_upstream_order_response_headers(
     if (!seen_server && (!put_lit("server: ") ||
                          !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\n")))
         return false;
+    // Unlike 204 and 304, HTTP 205 Reset Content is not implicitly
+    // header-terminated under RFC 9112 §6.3; RFC 9110 §15.3.6 requires a
+    // zero-length framing indicator. Synthesize `content-length: 0` when the
+    // upstream omitted Content-Length so keep-alive clients never hang waiting
+    // for close-delimited EOF.
+    if (resp.status_code == 205 && !resp.has_content_length && !put_lit("content-length: 0\r\n"))
+        return false;
+    if (valid_chunked && !conn.response_policy_suppress_body &&
+        !put_lit("transfer-encoding: chunked\r\n"))
+        return false;
     const bool policy_keep_alive =
         policy.connection == ResponsePolicyConnection::KeepAlive ||
         (policy.connection == ResponsePolicyConnection::Request && conn.req_client_keep_alive);
+    const bool close_delimited = !no_body_status && !conn.response_policy_suppress_body &&
+                                 !resp.has_content_length && !valid_chunked;
     // Preserve the server lifecycle gate set at the request boundary, exactly
     // as the Synthesized serializer does above. `draining` folds in the
     // shard's graceful-drain state, matching `build_h1_forward_response_headers`
@@ -17420,8 +17455,10 @@ inline bool build_upstream_order_response_headers(
     // `loop->is_draining()` regardless of what this header block promised --
     // without this, a keep-alive response would let an HTTP/1.1 client
     // pipeline or reuse the connection for a request that can never be
-    // served.
-    const bool effective_keep_alive = conn.keep_alive && policy_keep_alive && !draining;
+    // served. A close-delimited body (no Content-Length and not chunked) also
+    // requires closing downstream so EOF frames the body unambiguously.
+    const bool effective_keep_alive =
+        conn.keep_alive && policy_keep_alive && !draining && !close_delimited;
     conn.keep_alive = effective_keep_alive;
     if (!effective_keep_alive && !put_lit("connection: close\r\n")) return false;
     return put_lit("\r\n");
@@ -18666,13 +18703,18 @@ parse_next_response:
     record_reused_response_health();
     conn.resp_status = resp.status_code;
 
-    // A strict policy has no interim-response or Upgrade domain.  Reject all
-    // 1xx statuses before the transparent interim-discard/WebSocket branches;
-    // otherwise a 103/100 could be consumed and a later final response would
-    // incorrectly make the policy appear successful.
+    // A synthesized strict policy has no interim-response or Upgrade domain.
+    // The Envoy H1 profile (`header_order: .upstream`) consumes non-101 1xx
+    // informational responses (e.g. 100 Continue, 102 Processing, 103 Early
+    // Hints) via the bounded interim loop below and forwards the final
+    // response, while still rejecting 101 Switching Protocols.
     if (conn.response_policy_id != 0 && resp.status_code >= 100 && resp.status_code < 200) {
-        reject_strict_response(loop, conn);
-        return;
+        const bool allow_upstream_interim =
+            resp.status_code != 101 && connection_uses_upstream_header_order(conn);
+        if (!allow_upstream_interim) {
+            reject_strict_response(loop, conn);
+            return;
+        }
     }
 
 #if RUT_ENABLE_WEBSOCKET
@@ -18852,11 +18894,29 @@ parse_next_response:
     }
 
     if (conn.response_policy_id != 0) {
-        // This profile is deliberately narrower than transparent forwarding:
-        // only an origin-form HTTP/1.1 request may select it, and the final
-        // response must be a strict self-framed HTTP/1.1 response. SuppressBody
-        // is the one bounded HEAD exception; it commits headers only and
-        // abandons the representation stream immediately after validation.
+        // Synthesized strict profiles admit only fixed Content-Length HTTP/1.1
+        // responses. The Envoy H1 profile (`header_order: .upstream`) also
+        // admits bodyless 204/205/304, chunked streaming (with optional
+        // response trailers), and close-delimited responses. SuppressBody is
+        // the bounded HEAD exception; it commits headers only and abandons the
+        // representation stream immediately after validation.
+        const bool upstream_order = connection_uses_upstream_header_order(conn);
+        const bool no_body_status =
+            upstream_order &&
+            (resp.status_code == 204 || resp.status_code == 205 || resp.status_code == 304);
+        const bool is_chunked =
+            upstream_order && !no_body_status && resp.chunked && !resp.has_content_length;
+        const bool is_until_close =
+            upstream_order && !no_body_status && !resp.chunked && !resp.has_content_length;
+        const auto kTotalLen = conn.upstream_recv_buf.len();
+        const auto kHeaderLen = resp_parser.header_end;
+        constexpr auto zero = range_constant<0>();
+        constexpr auto one = range_constant<1>();
+        const auto initial_body = (range_int{kTotalLen} - range_int{kHeaderLen}).max(zero);
+        const bool fixed_cl_overlong = !no_body_status && !is_chunked && !is_until_close &&
+                                       initial_body.value() > resp.content_length;
+        const bool no_body_overlong =
+            no_body_status && !conn.response_policy_suppress_body && initial_body.value() > 0;
         if (conn.req_http_version != std::to_underlying(HttpVersion::Http11) ||
             (!conn.response_policy_suppress_body &&
              conn.req_method == std::to_underlying(LogHttpMethod::Head)) ||
@@ -18866,9 +18926,7 @@ parse_next_response:
             conn.resp_header_mutation_count != 0 || conn.resp_header_mutation_pending_count != 0 ||
             conn.resp_header_mutation_pending_overflow || conn.resp_header_mutation_overflow ||
             !conn.request_config.config_ptr() || !strict_response_upload_ready(conn) ||
-            (conn.upstream_recv_buf.len() > resp_parser.header_end &&
-             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
-                 resp.content_length) ||
+            fixed_cl_overlong || no_body_overlong ||
             !build_strict_response_headers(conn,
                                            *conn.request_config.config_ptr(),
                                            resp,
@@ -18878,9 +18936,9 @@ parse_next_response:
             return;
         }
         if (conn.response_policy_suppress_body &&
-            (conn.upstream_recv_buf.len() < resp_parser.header_end ||
-             (range_int{conn.upstream_recv_buf.len()} - range_int{resp_parser.header_end}).value() >
-                 resp.content_length)) {
+            (kTotalLen < kHeaderLen ||
+             (!is_chunked && !is_until_close && initial_body.value() > resp.content_length) ||
+             ((is_chunked || is_until_close) && initial_body.value() > 0))) {
             // A coalesced body may be absent or shorter than the advertised
             // representation; it is discarded below. Bytes beyond the exact
             // Content-Length are ambiguous and must fail before any header is
@@ -18888,22 +18946,59 @@ parse_next_response:
             reject_strict_response(loop, conn);
             return;
         }
-        conn.resp_body_mode = BodyMode::ContentLength;
-        conn.resp_body_remaining = resp.content_length;
+        // Validate any coalesced chunked body bytes before committing headers
+        // downstream so malformed chunk framing still fails closed with 502.
+        if (is_chunked && !conn.response_policy_suppress_body && initial_body.value() > 0) {
+            ChunkedParser probe{};
+            probe.reset();
+            const auto header_slot = range_int{kHeaderLen}.min(range_constant<UINT32_MAX - 1>());
+            const u8* body_start = conn.upstream_recv_buf.data() + header_slot.index();
+            Http1BufferExtent pos;
+            range_int<0, UINT32_MAX> body_slot;
+            while (body_slot.try_set_at_most(pos, initial_body - one)) {
+                i64 consumed = 0, out_start = 0, out_len = 0;
+                const auto remaining = (initial_body - body_slot).max(zero);
+                const ChunkStatus kChunkStatus = probe.feed(body_start + body_slot.index(),
+                                                            remaining.value(),
+                                                            &consumed,
+                                                            &out_start,
+                                                            &out_len);
+                Http1BufferExtent consumed_bytes;
+                if (!consumed_bytes.try_set(consumed) ||
+                    !pos.try_set_at_most(body_slot + consumed_bytes, initial_body) ||
+                    kChunkStatus == ChunkStatus::Error) {
+                    reject_strict_response(loop, conn);
+                    return;
+                }
+                if (kChunkStatus == ChunkStatus::NeedMore || kChunkStatus == ChunkStatus::Done)
+                    break;
+            }
+        }
+        if (conn.response_policy_suppress_body || no_body_status) {
+            conn.resp_body_mode = BodyMode::None;
+            conn.resp_body_remaining = 0;
+        } else if (is_chunked) {
+            conn.resp_body_mode = BodyMode::Chunked;
+            conn.resp_chunk_parser.reset();
+            conn.resp_body_remaining = 0;
+        } else if (is_until_close) {
+            conn.resp_body_mode = BodyMode::UntilClose;
+            conn.resp_body_remaining = 0;
+        } else {
+            conn.resp_body_mode = BodyMode::ContentLength;
+            conn.resp_body_remaining = resp.content_length;
+        }
         // Mirror the transparent path's upstream-pooling gate (~12087 below):
         // conn.req_keep_alive alone only says the *request* told the origin it
         // may keep the connection open. The parsed response is the origin's
-        // actual answer, and an explicit `Connection: close` (or an HTTP/1.0
-        // response without keep-alive, though this profile requires 1.1 above)
-        // means the origin is about to close the socket regardless of what the
-        // request asked for. Ignoring that here let a keep-alive client's next
-        // request take a closing/dead socket from the idle pool.
+        // actual answer, and an explicit `Connection: close` (or close-delimited
+        // framing) means the origin is about to close the socket regardless of
+        // what the request asked for.
         conn.upstream_keep_alive =
-            conn.response_policy_suppress_body
+            (conn.response_policy_suppress_body || conn.resp_body_mode == BodyMode::UntilClose)
                 ? false
                 : (conn.req_keep_alive && resp.keep_alive && !resp.connection_close);
-        const u32 header_len = resp_parser.header_end;
-        conn.upstream_send_len = header_len;
+        conn.upstream_send_len = kHeaderLen;
         conn.resp_body_sent = conn.response_header_buf.len();
         conn.proxy_resp_started = true;
         if (conn.response_policy_suppress_body) {
@@ -18920,7 +19015,9 @@ parse_next_response:
                 loop->close_conn(conn);
             return;
         }
-        const bool complete = conn.resp_body_remaining == 0;
+        const bool complete =
+            conn.resp_body_mode == BodyMode::None ||
+            (conn.resp_body_mode == BodyMode::ContentLength && conn.resp_body_remaining == 0);
         conn.transition_to_sending(complete ? &on_proxy_response_sent<Loop>
                                             : &on_response_header_sent<Loop>);
         if (!client_send(

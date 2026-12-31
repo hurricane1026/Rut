@@ -1824,10 +1824,20 @@ return forward(users, load_balance: .roundRobin,
 // downstream connection is closing, and uses the canonical reason phrase
 // instead of the upstream's — including when the upstream sent an empty
 // reason phrase, since it is never forwarded. `hide_headers` cannot suppress
-// `Content-Length`: it is the sole framing field this profile admits, so a
-// hide-list entry naming it is not honored (the fixed-order profile above is
-// immune the same way, by never routing Content-Length through its own hide
-// check). All five fields below are required together;
+// `Content-Length` (the fixed-order profile above is immune the same way, by
+// never routing Content-Length through its own hide check). Unlike the
+// unchanged fixed-order `header_order: .synthesized` profile (which admits
+// only single-Content-Length final responses), `header_order: .upstream` also
+// admits: (1) bodyless 204/205/304 responses (204 strips content-length: 0,
+// unlengthened 205 synthesizes content-length: 0 to keep keep-alive framing
+// valid per RFC 9112 §6.3, 304 preserves optional metadata content-length;
+// non-zero 204/205 Content-Length, TE on 204/205/304, and trailing bytes fail
+// closed), (2) single `Transfer-Encoding: chunked` streaming responses with
+// optional response trailers (rejecting CL+TE, duplicate TE, and non-chunked
+// or compound codings), (3) bounded non-101 1xx informational responses
+// (100/102/103 consumed before the final response; 101 remains rejected), and
+// (4) close-delimited responses (forcing `connection: close` downstream and
+// streaming until upstream EOF). All five fields below are required together;
 // `response_read_timeout` / `response_buffering` / `timeout_failure_policy`
 // are rejected with it (ordinary-forward-only, like request_policy
 // host: .preserve). The fixed-order layout above (`header_order` omitted)
