@@ -4951,7 +4951,7 @@ void dispatch_matched_h1_request(Loop* loop,
 
         const int kSocketFamily =
             dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
-        const i32 kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
+        const auto kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
         if (kUpstreamFd < 0) {
             conn.release_backend_active();
             conn.resp_status = kStatusBadGateway;
@@ -4963,7 +4963,8 @@ void dispatch_matched_h1_request(Loop* loop,
         }
         conn.upstream_fd = kUpstreamFd;
         conn.set_slots(nullptr, nullptr, nullptr, &on_upstream_connected<Loop>);
-        const u32 kConnectIdx = dynamic_endpoint_target ? 0u : conn.upstream_backend_idx;
+        const decltype(target.addr_count) kConnectIdx =
+            dynamic_endpoint_target ? 0 : conn.upstream_backend_idx;
         if (!loop->submit_connect(
                 conn, &target.addrs[kConnectIdx], sizeof(target.addrs[kConnectIdx]))) {
             detach_upstream_close(loop, conn);
@@ -7698,7 +7699,7 @@ void handle_jit_outcome(Loop* loop,
 
             const int kSocketFamily =
                 dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
-            const i32 kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
+            const auto kUpstreamFd = UpstreamPool::create_socket(kSocketFamily);
             if (kUpstreamFd < 0) {
                 conn.release_backend_active();
                 if (conn.response_read_deadline_state == ResponseReadDeadlineState::Validated) {
@@ -12590,7 +12591,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
         dynamic_endpoint_target = loop->has_dynamic_endpoint_group(upstream_id);
     }
     detail::BackendSlot selected_backend;
-    u32 kBackend = 0;
+    decltype(target.addr_count) kBackend = 0;
     if (dynamic_endpoint_target) {
         bool pinned = false;
         if constexpr (requires {
@@ -12619,7 +12620,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     }
     const int kSocketFamily =
         dynamic_endpoint_target ? conn.dynamic_endpoint_addr.ss_family : AF_INET;
-    const i32 kFd = UpstreamPool::create_socket(kSocketFamily);
+    const auto kFd = UpstreamPool::create_socket(kSocketFamily);
     if (kFd < 0) {
         h2_proxy_fail(loop, conn, 502);
         return;
@@ -12629,7 +12630,7 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     conn.upstream_backend_idx = selected_backend.to<u8>();
     conn.upstream_attempted_backends = detail::backend_bit(selected_backend);
     if (!dynamic_endpoint_target) hold_backend_active(conn, cfg);
-    const u32 kConnectIdx = dynamic_endpoint_target ? 0u : kBackend;
+    const decltype(target.addr_count) kConnectIdx = dynamic_endpoint_target ? 0 : kBackend;
     if (!loop->submit_connect(
             conn, &target.addrs[kConnectIdx], sizeof(target.addrs[kConnectIdx]))) {
         h2_proxy_fail(loop, conn, 502);

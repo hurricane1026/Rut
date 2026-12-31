@@ -725,7 +725,7 @@ public:
             }
             c.set_dynamic_endpoint_pinned(false);
             addr = &c.dynamic_endpoint_addr;
-            addr_len = dyn_len.to<u32>();
+            addr_len = dyn_len.to<decltype(addr_len)>();
         } else if (c.dynamic_endpoint_addr_len != 0) {
             return false;
         } else if (live_dns_target(c.request_config.config_ptr(), c.upstream_idx)) {

@@ -80,11 +80,12 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
         return core::Unexpected(EndpointLoadError::CapacityExceeded);
     }
 
+    using MappedSize = decltype(EndpointTableSnapshot::groups.size());
     bool found_existing = false;
     i64 total_endpoints = new_ep_count.value();
     if (prev != nullptr) {
         for (range_int<0, __int128_t{kMaxEndpointGroups} + 1> i; i < prev_groups; ++i) {
-            const EndpointGroupSlice& g = prev->groups[i.to<u32>()];
+            const EndpointGroupSlice& g = prev->groups[i.to<MappedSize>()];
             if (g.upstream_id == checked_uid.value()) {
                 found_existing = true;
                 continue;
@@ -119,7 +120,6 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
     next->group_count = checked_groups.value();
     next->endpoint_count = checked_endpoints.value();
 
-    using MappedSize = decltype(next->groups.size());
     if (checked_groups.value() > 0 && !next->groups.init(checked_groups.to<MappedSize>())) {
         return core::Unexpected(EndpointLoadError::AllocationFailed);
     }
@@ -135,14 +135,14 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
     auto emit_updated_group = [&]() -> bool {
         range_int<0, __int128_t{kMaxEndpointGroups} + 1> g_idx{};
         if (!g_idx.try_set(out_group) || g_idx.value() >= checked_groups.value()) return false;
-        next->groups[g_idx.to<u32>()] =
+        next->groups[g_idx.to<MappedSize>()] =
             EndpointGroupSlice{checked_uid.value(), out_ep, new_ep_count.value()};
         for (range_int<0, __int128_t{kMaxEndpoints} + 1> k; k < new_ep_count; ++k) {
             range_int<0, __int128_t{kMaxEndpoints} + 1> dst_idx{};
             if (!dst_idx.try_set(out_ep) || dst_idx.value() >= checked_endpoints.value()) {
                 return false;
             }
-            next->endpoints[dst_idx.to<u32>()] = endpoints[k.index()];
+            next->endpoints[dst_idx.to<MappedSize>()] = endpoints[k.index()];
             i64 next_ep = 0;
             if (!try_sum(out_ep, kOne, &next_ep)) return false;
             out_ep = next_ep;
@@ -156,7 +156,7 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
 
     if (prev != nullptr) {
         for (range_int<0, __int128_t{kMaxEndpointGroups} + 1> i; i < prev_groups; ++i) {
-            const EndpointGroupSlice& g = prev->groups[i.to<u32>()];
+            const EndpointGroupSlice& g = prev->groups[i.to<MappedSize>()];
             if (!inserted && g.upstream_id >= checked_uid.value()) {
                 if (!emit_updated_group()) {
                     return core::Unexpected(EndpointLoadError::InvalidGroupRange);
@@ -169,7 +169,8 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
                 !src_count.try_set(g.count)) {
                 return core::Unexpected(EndpointLoadError::InvalidGroupRange);
             }
-            next->groups[g_idx.to<u32>()] = EndpointGroupSlice{g.upstream_id, out_ep, g.count};
+            next->groups[g_idx.to<MappedSize>()] =
+                EndpointGroupSlice{g.upstream_id, out_ep, g.count};
             for (range_int<0, __int128_t{kMaxEndpoints} + 1> k; k < src_count; ++k) {
                 i64 src_pos = 0;
                 range_int<0, __int128_t{kMaxEndpoints} + 1> src_idx{};
@@ -179,7 +180,8 @@ core::Expected<u64, EndpointLoadError> DynamicEndpointUpdater::apply_group_endpo
                     dst_idx.value() >= checked_endpoints.value()) {
                     return core::Unexpected(EndpointLoadError::InvalidGroupRange);
                 }
-                next->endpoints[dst_idx.to<u32>()] = prev->endpoints[src_idx.to<u32>()];
+                next->endpoints[dst_idx.to<MappedSize>()] =
+                    prev->endpoints[src_idx.to<MappedSize>()];
                 i64 next_ep = 0;
                 if (!try_sum(out_ep, kOne, &next_ep)) {
                     return core::Unexpected(EndpointLoadError::InvalidGroupRange);

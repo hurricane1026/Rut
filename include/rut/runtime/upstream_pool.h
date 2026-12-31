@@ -245,7 +245,7 @@ struct UpstreamPool {
     }
 
     // Create a non-blocking upstream socket. Returns fd on success, -1 on failure.
-    [[nodiscard]] static i32 create_socket(int family = AF_INET) {
+    [[nodiscard]] static int create_socket(int family = AF_INET) {
         return platform::stream_socket(family);
     }
 

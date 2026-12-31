@@ -25,7 +25,7 @@ using namespace rut;
 namespace {
 
 struct MiniOriginServer {
-    i32 listen_fd = -1;
+    int listen_fd = -1;
     u16 port = 0;
     const char* body = "";
     std::atomic<bool> stop_flag{false};
@@ -56,7 +56,7 @@ struct MiniOriginServer {
             tv.tv_usec = 20000;
             if (select(self->listen_fd + 1, &rfds, nullptr, nullptr, &tv) <= 0) continue;
 
-            i32 client = accept(self->listen_fd, nullptr, nullptr);
+            int client = accept(self->listen_fd, nullptr, nullptr);
             if (client < 0) continue;
             if (self->keep_alive_resp) {
                 timeval rtv{};
@@ -194,7 +194,7 @@ struct MiniOriginServer {
 
 [[nodiscard]] bool http_get_local_path(u16 port, const char* path, char* out, size_t out_cap) {
     out[0] = '\0';
-    i32 fd = connect_to(port);
+    int fd = connect_to(port);
     if (fd < 0) return false;
     timeval tv{};
     tv.tv_sec = 5;
@@ -249,7 +249,7 @@ struct MiniOriginServer {
     return http_get_local_path(port, "/api", out, out_cap);
 }
 
-[[nodiscard]] bool send_all(i32 fd, const void* buf, size_t len) {
+[[nodiscard]] bool send_all(int fd, const void* buf, size_t len) {
     const auto* p = reinterpret_cast<const u8*>(buf);
     size_t sent_total = 0;
     while (sent_total < len) {
@@ -260,7 +260,7 @@ struct MiniOriginServer {
     return true;
 }
 
-[[nodiscard]] bool recv_exact(i32 fd, u8* buf, size_t len) {
+[[nodiscard]] bool recv_exact(int fd, u8* buf, size_t len) {
     size_t got = 0;
     while (got < len) {
         const ssize_t n = recv(fd, buf + got, len - got, 0);
@@ -273,7 +273,7 @@ struct MiniOriginServer {
 [[nodiscard]] bool http2_get_api(u16 port, u16* out_status, char* out_body, size_t out_body_cap) {
     if (out_status != nullptr) *out_status = 0;
     if (out_body != nullptr && out_body_cap > 0) out_body[0] = '\0';
-    const i32 fd = connect_to(port);
+    const int fd = connect_to(port);
     if (fd < 0) return false;
     timeval tv{};
     tv.tv_sec = 5;
@@ -306,15 +306,16 @@ struct MiniOriginServer {
     u8 payload[4096]{};
     for (i64 iter = 0; iter < 16 && !stream_done; ++iter) {
         if (!recv_exact(fd, hdr, sizeof(hdr))) break;
-        const u32 flen = (static_cast<u32>(hdr[0]) << 16u) | (static_cast<u32>(hdr[1]) << 8u) |
-                         static_cast<u32>(hdr[2]);
+        const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) | (static_cast<u64>(hdr[1]) << 8u) |
+                             static_cast<u64>(hdr[2]);
         const u8 ftype = hdr[3];
         const u8 fflags = hdr[4];
-        const u32 fstream = ((static_cast<u32>(hdr[5]) & 0x7fu) << 24u) |
-                            (static_cast<u32>(hdr[6]) << 16u) | (static_cast<u32>(hdr[7]) << 8u) |
-                            static_cast<u32>(hdr[8]);
-        if (flen > sizeof(payload)) break;
-        if (flen > 0 && !recv_exact(fd, payload, flen)) break;
+        const u64 fstream = ((static_cast<u64>(hdr[5]) & 0x7fu) << 24u) |
+                            (static_cast<u64>(hdr[6]) << 16u) | (static_cast<u64>(hdr[7]) << 8u) |
+                            static_cast<u64>(hdr[8]);
+        range_int<0, sizeof(payload) + 1> frame_len{};
+        if (!frame_len.try_set(raw_flen)) break;
+        if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;
         if (fstream == 1 && ftype == 1) {  // HEADERS
             got_headers = true;
             if (out_status != nullptr) {
@@ -324,7 +325,7 @@ struct MiniOriginServer {
                 i64 decoded_count = 0;
                 if (hpack::decode_header_block(dyn,
                                                payload,
-                                               flen,
+                                               frame_len.value(),
                                                decode_buf,
                                                sizeof(decode_buf),
                                                decoded,
@@ -354,7 +355,7 @@ struct MiniOriginServer {
         } else if (fstream == 1 && ftype == 0) {  // DATA
             if (out_body != nullptr && out_body_cap > 0 && body_len + 1 < out_body_cap) {
                 const size_t avail = out_body_cap - 1 - body_len;
-                const size_t copy_n = flen < avail ? flen : avail;
+                const size_t copy_n = frame_len.to_u64() < avail ? frame_len.to_u64() : avail;
                 __builtin_memcpy(out_body + body_len, payload, copy_n);
                 body_len += copy_n;
                 out_body[body_len] = '\0';
@@ -367,7 +368,7 @@ struct MiniOriginServer {
 }
 
 [[nodiscard]] u16 closed_loopback_port() {
-    const i32 fd = socket(AF_INET, SOCK_STREAM, 0);
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 1;
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -386,7 +387,8 @@ struct MiniOriginServer {
     return port;
 }
 
-u64 forward_fixed_strip_handler(void*, jit::HandlerCtx*, const u8*, u32, void*) {
+u64 forward_fixed_strip_handler(
+    void*, jit::HandlerCtx*, const u8*, decltype(Connection::req_header_end), void*) {
     return jit::HandlerResult{jit::HandlerAction::Forward,
                               std::to_underlying(RequestPolicyId::Http11FixedStrip),
                               0,
@@ -399,7 +401,7 @@ template <typename LoopType>
 struct DynamicLoopFixture {
     MappedUnique<LoopType> loop;
     PinnedConfigSlot config_slot{};
-    i32 listen_fd = -1;
+    int listen_fd = -1;
     u16 port = 0;
     pthread_t thread{};
     bool running = false;
@@ -917,7 +919,7 @@ TEST(dynamic_endpoint_loop, cache_hit_and_request_boundary_clear_dynamic_pin) {
 
     DynamicLoopFixture<RealLoop> server;
     if (server.start(e2e_cfg.get(), &updater.store())) {
-        const i32 fd = connect_to(server.port);
+        const int fd = connect_to(server.port);
         REQUIRE(fd >= 0);
         timeval tv{};
         tv.tv_sec = 5;
@@ -1172,7 +1174,7 @@ TEST(dynamic_endpoint_loop, h1ws_h2_upgrade_rejects_dynamic_endpoint_group) {
     // touches the static origin.
     DynamicLoopFixture<RealLoop> server;
     if (server.start(cfg.get(), &updater.store())) {
-        const i32 fd = connect_to(server.port);
+        const int fd = connect_to(server.port);
         REQUIRE(fd >= 0);
         timeval tv{};
         tv.tv_sec = 5;
