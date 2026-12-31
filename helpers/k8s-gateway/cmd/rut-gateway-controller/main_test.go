@@ -2,13 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"encoding/pem"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/snapshot"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
@@ -110,5 +116,90 @@ func TestRunOnceWithLiveUds(t *testing.T) {
 	}
 	if _, err := os.Stat(outEndpoints); err != nil {
 		t.Fatalf("expected %s to exist: %v", outEndpoints, err)
+	}
+}
+
+func TestRunWatchModeFlagValidationAndLiveSync(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--mode=invalid"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("invalid --mode exit code = %d, want 2", code)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"--mode=watch", "--once"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("--mode=watch --once exit code = %d, want 2", code)
+	}
+
+	// Start a minimal mock K8s API TLS server that serves empty lists & open watches.
+	var listCount atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer cli-test-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Query().Get("watch") == "true" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+			return
+		}
+		listCount.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"1"},"items":[]}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	tokenPath := filepath.Join(dir, "token")
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(tokenPath, []byte("cli-test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caPath, caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan int, 1)
+	go func() {
+		var out, errBuf bytes.Buffer
+		doneCh <- runWithContext(ctx, []string{
+			"--mode=watch",
+			"--namespace=default",
+			"--gateway-class=rut",
+			"--kube-apiserver=" + srv.URL,
+			"--kube-token-file=" + tokenPath,
+			"--kube-ca-file=" + caPath,
+			"--patch-status=true",
+			"--health-addr=",
+			"--debounce=10ms",
+		}, &out, &errBuf)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if listCount.Load() >= 8 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := listCount.Load(); got < 8 {
+		cancel()
+		t.Fatalf("expected all 8 watched resources to list, got %d", got)
+	}
+
+	cancel()
+	select {
+	case code := <-doneCh:
+		if code != 0 {
+			t.Fatalf("--mode=watch clean shutdown exit code = %d, want 0", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("--mode=watch did not exit cleanly after context cancellation")
 	}
 }
