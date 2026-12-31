@@ -23,6 +23,7 @@
 #include "rut/runtime/kqueue_event_loop.h"
 #endif
 #include "rut/runtime/config_reload_batch.h"
+#include "rut/runtime/hotload_uds.h"
 #include "rut/runtime/listener.h"
 #include "rut/runtime/listener_context.h"
 #include "rut/runtime/live_dns.h"
@@ -916,7 +917,8 @@ template <typename EventLoopType>
                                                  const RouteConfig* alternate_config,
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled,
-                                                 JweStartupKey& jwe_key) {
+                                                 JweStartupKey& jwe_key,
+                                                 const char* hotload_uds_path) {
     using ShardSlots = checked_index_range<kMaxShards>;
     ShardSlots shard_slots;
     if (!ShardSlots::try_make(shard_count, &shard_slots)) {
@@ -940,6 +942,15 @@ template <typename EventLoopType>
     if (consumer_file_path && !read_consumers(*active_consumers)) {
         write_str("Cannot load private Consumer registry\n");
         return {RunShardsOutcomeKind::Failure};
+    }
+    HotloadUdsServer hotload_uds{};
+    EndpointTableStore hotload_endpoint_store{};
+    if (hotload_uds_path != nullptr) {
+        auto uds_rc = hotload_uds.bind_and_listen(hotload_uds_path);
+        if (!uds_rc) {
+            write_error("Failed to bind --hotload-uds socket", uds_rc.error());
+            return {RunShardsOutcomeKind::Failure};
+        }
     }
     Shard<EventLoopType> shards[kMaxShards];
     BackgroundTimerDispatch timer_dispatch{};
@@ -1473,6 +1484,7 @@ template <typename EventLoopType>
     bool reload_requested = false;
     bool tls_requested = false;
     bool tls_adopting = false;
+    bool sni_adopting = false;
     if (adopting) publish_consumers();
 
     // The gate holds spawned threads until every key context is ready.
@@ -1524,6 +1536,11 @@ template <typename EventLoopType>
     write_str(" with ");
     write_u32(shard_count);
     write_str(" shard(s)\n");
+    if (hotload_uds.is_open()) {
+        write_str("Hotload UDS: listening on ");
+        write_str(hotload_uds_path);
+        write_str("\n");
+    }
 
     ConfigReloadBatch<EventLoopType, kMaxShards> config_batch(shards, shard_count);
     u64 config_ticket = 0;
@@ -1556,6 +1573,7 @@ template <typename EventLoopType>
         return true;
     };
     auto stop_all_shards = [&]() {
+        hotload_uds.close();
         if (config_pending) {
             [[maybe_unused]] const auto cancelled = config_batch.cancel_queued(config_ticket);
         }
@@ -1734,9 +1752,30 @@ template <typename EventLoopType>
                 write_str("Consumer registry reload rejected\n");
             }
         }
+        if (sni_adopting) {
+            bool pending_sni = false;
+            for (const auto i : shard_slots)
+                if (i.at(shards).control.tls_barrier_pending.load(std::memory_order_acquire))
+                    pending_sni = true;
+            if (!pending_sni) {
+                reclaim_retired_sni_cert_table(*tls_server);
+                sni_adopting = false;
+            }
+        }
+        if (hotload_uds.is_open()) {
+            const i64 kHotloadServed =
+                hotload_uds.poll_and_serve(&hotload_endpoint_store, tls_server, 0);
+            if (kHotloadServed > 0 && tls_server != nullptr && tls_server->retired_sni_table &&
+                !tls_adopting && !sni_adopting) {
+                for (const auto i : shard_slots)
+                    i.at(shards).control.tls_barrier_pending.store(true, std::memory_order_release);
+                sni_adopting = true;
+            }
+        }
         live_dns_tick();
     }
 
+    hotload_uds.close();
     live_dns_query.close();
     if (source_live_fatal.kind != SourceLiveAccessLogFatalKind::None || backend_error != 0 ||
         config_failed) {
@@ -1828,6 +1867,7 @@ int main(int argc, char** argv) {
     const char* jwt_signing_key_file = nullptr;
     const char* jwt_signing_key_id = nullptr;
     const char* tls_identity_file = nullptr;
+    const char* hotload_uds_path = nullptr;
     const char* tls_cert_path = nullptr;
     const char* tls_key_path = nullptr;
     const char* tls_client_ca_path = nullptr;
@@ -1902,6 +1942,23 @@ int main(int argc, char** argv) {
             }
             i = next;
             alternate_path = argv[i.index()];
+            continue;
+        }
+        if (str_eq(argv[i.index()], "--hotload-uds")) {
+            if (hotload_uds_path != nullptr || next >= argc || !argv[next.index()][0] ||
+                starts_with_dash_dash(argv[next.index()])) {
+                write_str("--hotload-uds requires one nonempty socket path\n");
+                return 1;
+            }
+            size_t uds_len = 0;
+            if (!::safecpp::bounded_strlen(
+                    argv[next.index()], HotloadUdsServer::kMaxPathCapacity, &uds_len) ||
+                uds_len == 0) {
+                write_str("--hotload-uds path must be 1 to 107 bytes\n");
+                return 1;
+            }
+            i = next;
+            hotload_uds_path = argv[i.index()];
             continue;
         }
         if (str_eq(argv[i.index()], "--h1-tls-reuse")) {
@@ -2899,7 +2956,8 @@ int main(int argc, char** argv) {
                                           alternate_config,
                                           serve_metrics,
                                           relay_stats_enabled,
-                                          jwe_key);
+                                          jwe_key,
+                                          hotload_uds_path);
 #else
     // io_uring now terminates TLS too (event-loop TlsEngine), so it is preferred
     // whenever available — TLS no longer forces the epoll fallback.
@@ -2941,7 +2999,8 @@ int main(int argc, char** argv) {
             alternate_config,
             serve_metrics,
             relay_stats_enabled,
-            jwe_key);
+            jwe_key,
+            hotload_uds_path);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
             backend_selection == BackendSelection::Auto) {
             write_str("Backend: io_uring TLS startup failed; falling back to epoll (TLS)\n");
@@ -2975,7 +3034,8 @@ int main(int argc, char** argv) {
                                                  alternate_config,
                                                  serve_metrics,
                                                  relay_stats_enabled,
-                                                 jwe_key);
+                                                 jwe_key,
+                                                 hotload_uds_path);
         }
     } else {
         write_str(tls_server ? "Backend: epoll (TLS)\n" : "Backend: epoll\n");
@@ -3009,7 +3069,8 @@ int main(int argc, char** argv) {
                                              alternate_config,
                                              serve_metrics,
                                              relay_stats_enabled,
-                                             jwe_key);
+                                             jwe_key,
+                                             hotload_uds_path);
     }
 #endif
     signing_startup_config = nullptr;

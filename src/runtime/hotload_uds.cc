@@ -1,5 +1,6 @@
 #include "rut/runtime/hotload_uds.h"
 
+#include "rut/common/checked_index_range.h"
 #include "rut/common/modular_int.h"
 #include "rut/common/range_int.h"
 #include "rut/platform/socket.h"
@@ -27,6 +28,139 @@ static_assert(kHotloadUdsMaxPayloadBytes <= HotloadControlHeader::kMaxPayloadLen
 
 constexpr i64 kMaxMonotonicSec = 9000000000000000LL;
 constexpr i64 kMaxMonotonicMs = kMaxMonotonicSec * 1000LL + 1000LL;
+constexpr i64 kSniDecodePoolBytes = kHotloadUdsMaxPayloadBytes + 1 + 2 * kSniManifestMaxEntries;
+
+struct SniManifestDecodeScratch {
+    char string_pool[kSniDecodePoolBytes]{};
+};
+
+void write_le16(u8* dst, u16 value) noexcept {
+    const u64 kWide = value;
+    dst[0] = bounded_remainder<256>(kWide).to<u8>();
+    dst[1] = bounded_remainder<256>(shift_right_bits<8u>(kWide)).to<u8>();
+}
+
+void write_le32(u8* dst, u64 value) noexcept {
+    dst[0] = bounded_remainder<256>(value).to<u8>();
+    dst[1] = bounded_remainder<256>(shift_right_bits<8u>(value)).to<u8>();
+    dst[2] = bounded_remainder<256>(shift_right_bits<16u>(value)).to<u8>();
+    dst[3] = bounded_remainder<256>(shift_right_bits<24u>(value)).to<u8>();
+}
+
+[[nodiscard]] u16 read_le16(const u8* src) noexcept {
+    return (range_int{src[1]}.scaled_by<256>() + range_int{src[0]}).to<u16>();
+}
+
+[[nodiscard]] u64 read_le32(const u8* src) noexcept {
+    const ModularBits<u64> b0{src[0]};
+    const ModularBits<u64> b1{src[1]};
+    const ModularBits<u64> b2{src[2]};
+    const ModularBits<u64> b3{src[3]};
+    return (b3.shift_left<24u>() | b2.shift_left<16u>() | b1.shift_left<8u>() | b0).bits();
+}
+
+[[nodiscard]] bool copy_manifest_string(const u8* src,
+                                        i64 len,
+                                        char* pool,
+                                        i64 pool_cap,
+                                        i64* pool_pos,
+                                        const char** out_str) noexcept {
+    if (src == nullptr || pool == nullptr || pool_pos == nullptr || out_str == nullptr)
+        return false;
+    range_int<1, kSniManifestPathBufCap> checked_len{};
+    if (!checked_len.try_set(len)) return false;
+    if (::memchr(src, 0, checked_len.to_u64()) != nullptr) return false;
+
+    range_int<0, kSniDecodePoolBytes + 1> pos{};
+    range_int<0, kSniDecodePoolBytes + 1> cap{};
+    if (!pos.try_set(*pool_pos) || !cap.try_set(pool_cap)) return false;
+    const auto kNextPos = pos + checked_len + range_constant<1>();
+    if (kNextPos.value() > cap.value()) return false;
+
+    char* dst = pool + pos.index();
+    __builtin_memcpy(dst, src, checked_len.to_u64());
+    dst[checked_len.index()] = '\0';
+    *pool_pos = kNextPos.value();
+    *out_str = dst;
+    return true;
+}
+
+[[nodiscard]] bool decode_sni_snapshot_payload(const u8* payload,
+                                               i64 payload_len,
+                                               SniManifestDecodeScratch* scratch,
+                                               const char** out_default_path,
+                                               SniCertEntrySpec* out_entries,
+                                               i64* out_entry_count) noexcept {
+    if (payload == nullptr || scratch == nullptr || out_default_path == nullptr ||
+        out_entries == nullptr || out_entry_count == nullptr)
+        return false;
+
+    range_int<kSniManifestHeaderSize, __int128_t{kHotloadUdsMaxPayloadBytes} + 1> total_len{};
+    if (!total_len.try_set(payload_len)) return false;
+
+    if (read_le32(payload) != kSniManifestMagic) return false;
+    if (read_le16(payload + 4) != kSniManifestVersion) return false;
+
+    range_int<0, kSniManifestMaxEntries + 1> entry_count{};
+    if (!entry_count.try_set(read_le16(payload + 6))) return false;
+
+    range_int<1, kSniManifestPathBufCap> default_len{};
+    if (!default_len.try_set(read_le16(payload + 8))) return false;
+
+    const auto kAfterDefault = range_constant<kSniManifestHeaderSize>() + default_len;
+    if (kAfterDefault.value() > total_len.value()) return false;
+
+    i64 pool_pos = 0;
+    if (!copy_manifest_string(payload + kSniManifestHeaderSize,
+                              default_len.value(),
+                              scratch->string_pool,
+                              kSniDecodePoolBytes,
+                              &pool_pos,
+                              out_default_path))
+        return false;
+
+    range_int<0, __int128_t{kHotloadUdsMaxPayloadBytes} + 1> cursor{};
+    if (!cursor.try_set(kAfterDefault.value())) return false;
+
+    checked_index_range<kSniManifestMaxEntries> entry_indices{};
+    if (!decltype(entry_indices)::try_make(entry_count.value(), &entry_indices)) return false;
+    for (const auto idx : entry_indices) {
+        const auto kHdrEnd = cursor + range_constant<4>();
+        if (kHdrEnd.value() > total_len.value()) return false;
+
+        range_int<1, kSniMaxHostnameLen + 1> host_len{};
+        range_int<1, kSniManifestPathBufCap> path_len{};
+        if (!host_len.try_set(read_le16(payload + cursor.index())) ||
+            !path_len.try_set(read_le16(payload + (cursor + range_constant<2>()).index())))
+            return false;
+
+        const auto kHostEnd = kHdrEnd + host_len;
+        const auto kRecEnd = kHostEnd + path_len;
+        if (kRecEnd.value() > total_len.value()) return false;
+
+        SniCertEntrySpec spec{};
+        if (!copy_manifest_string(payload + kHdrEnd.index(),
+                                  host_len.value(),
+                                  scratch->string_pool,
+                                  kSniDecodePoolBytes,
+                                  &pool_pos,
+                                  &spec.hostname) ||
+            !copy_manifest_string(payload + kHostEnd.index(),
+                                  path_len.value(),
+                                  scratch->string_pool,
+                                  kSniDecodePoolBytes,
+                                  &pool_pos,
+                                  &spec.identity_path))
+            return false;
+
+        out_entries[idx.index()] = spec;
+        if (!cursor.try_set(kRecEnd.value())) return false;
+    }
+
+    if (cursor.value() != total_len.value()) return false;
+    *out_entry_count = entry_count.value();
+    return true;
+}
 
 [[nodiscard]] u64 read_be32(const u8* src) noexcept {
     const ModularBits<u64> b0{src[0]};
@@ -227,9 +361,83 @@ void send_control_response(int fd,
     [[maybe_unused]] const bool kSent = write_all_timed(fd, wire, wire_len, deadline_ms);
 }
 
+void handle_sni_snapshot_request(int client_fd,
+                                 const HotloadControlHeader& req,
+                                 const u8* payload_ptr,
+                                 i64 payload_len,
+                                 TlsServerContext* tls_ctx,
+                                 i64 deadline_ms) noexcept {
+    if (tls_ctx == nullptr) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::StoreUnavailable,
+                              deadline_ms);
+        return;
+    }
+    if (req.generation == 0u) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::NonMonotonicGeneration,
+                              deadline_ms);
+        return;
+    }
+
+    auto decode_scratch = make_mapped<SniManifestDecodeScratch>();
+    if (!decode_scratch) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::StoreUnavailable,
+                              deadline_ms);
+        return;
+    }
+
+    const char* default_path = nullptr;
+    SniCertEntrySpec entries[kSniManifestMaxEntries]{};
+    i64 entry_count = 0;
+    if (!decode_sni_snapshot_payload(
+            payload_ptr, payload_len, decode_scratch.get(), &default_path, entries, &entry_count)) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::InvalidSnapshot,
+                              deadline_ms);
+        return;
+    }
+
+    auto prepared =
+        prepare_sni_cert_table(*tls_ctx, req.generation, default_path, entries, entry_count);
+    if (!prepared.has_value()) {
+        send_control_response(client_fd,
+                              HotloadControlOp::Nack,
+                              req.generation,
+                              HotloadUdsStatus::InvalidSnapshot,
+                              deadline_ms);
+        return;
+    }
+
+    if (!publish_sni_cert_table(*tls_ctx, prepared.value().take())) {
+        HotloadUdsStatus reason = HotloadUdsStatus::PublishRejected;
+        if (tls_ctx->retired_sni_table) {
+            reason = HotloadUdsStatus::BusyRetiredFull;
+        } else if (tls_ctx->sni_table && req.generation <= tls_ctx->sni_table->generation) {
+            reason = HotloadUdsStatus::NonMonotonicGeneration;
+        }
+        send_control_response(
+            client_fd, HotloadControlOp::Nack, req.generation, reason, deadline_ms);
+        return;
+    }
+
+    send_control_response(
+        client_fd, HotloadControlOp::Ack, req.generation, HotloadUdsStatus::Ok, deadline_ms);
+}
+
 void handle_client_connection(int client_fd,
                               HotloadUdsScratch* scratch,
-                              EndpointTableStore* endpoint_store) noexcept {
+                              EndpointTableStore* endpoint_store,
+                              TlsServerContext* tls_ctx) noexcept {
     const i64 kDeadlineMs = compute_deadline_ms(kHotloadUdsClientIoTimeoutMs);
 
     if (!read_exact_timed(
@@ -275,6 +483,12 @@ void handle_client_connection(int client_fd,
                               kHeaderGeneration,
                               HotloadUdsStatus::MalformedFrame,
                               kDeadlineMs);
+        return;
+    }
+
+    if (req.op == HotloadControlOp::ApplySniSnapshot) {
+        handle_sni_snapshot_request(
+            client_fd, req, payload_ptr, payload_len.value(), tls_ctx, kDeadlineMs);
         return;
     }
 
@@ -445,6 +659,12 @@ void HotloadUdsServer::close() noexcept {
 }
 
 i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store, i64 timeout_ms) noexcept {
+    return poll_and_serve(endpoint_store, nullptr, timeout_ms);
+}
+
+i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store,
+                                     TlsServerContext* tls_ctx,
+                                     i64 timeout_ms) noexcept {
     if (fd_ < 0 || !scratch_) return -1;
 
     range_int<0, __int128_t{INT_MAX} + 1> listen_fd{};
@@ -479,9 +699,81 @@ i64 HotloadUdsServer::poll_and_serve(EndpointTableStore* endpoint_store, i64 tim
         return -1;
     }
 
-    handle_client_connection(kClientFd, scratch_.get(), endpoint_store);
+    handle_client_connection(kClientFd, scratch_.get(), endpoint_store, tls_ctx);
     [[maybe_unused]] const int kClosed = ::close(kClientFd);
     return 1;
+}
+
+i64 encode_sni_snapshot_payload(const char* default_identity_path,
+                                const SniCertEntrySpec* entries,
+                                i64 entry_count,
+                                u8* out,
+                                i64 out_cap) noexcept {
+    if (default_identity_path == nullptr || out == nullptr) return -1;
+
+    range_int<0, kSniManifestMaxEntries + 1> checked_entries{};
+    if (!checked_entries.try_set(entry_count)) return -1;
+    if (checked_entries.value() > 0 && entries == nullptr) return -1;
+
+    range_int<0, __int128_t{kHotloadUdsMaxPayloadBytes} + 1> cap{};
+    if (!cap.try_set(out_cap)) {
+        if (out_cap < 0) return -1;
+        cap = range_constant<kHotloadUdsMaxPayloadBytes>();
+    }
+
+    size_t raw_default_len = 0;
+    if (!::safecpp::bounded_strlen(default_identity_path, kSniManifestPathBufCap, &raw_default_len))
+        return -1;
+    range_int<1, kSniManifestPathBufCap> default_len{};
+    if (!default_len.try_set(raw_default_len)) return -1;
+
+    const auto kHeaderPlusDefault = range_constant<kSniManifestHeaderSize>() + default_len;
+    if (kHeaderPlusDefault.value() > cap.value()) return -1;
+
+    write_le32(out, kSniManifestMagic);
+    write_le16(out + 4, kSniManifestVersion);
+    write_le16(out + 6, checked_entries.to<u16>());
+    write_le16(out + 8, default_len.to<u16>());
+    __builtin_memcpy(out + kSniManifestHeaderSize, default_identity_path, default_len.to_u64());
+
+    range_int<0, __int128_t{kHotloadUdsMaxPayloadBytes} + 1> cursor{};
+    if (!cursor.try_set(kHeaderPlusDefault.value())) return -1;
+
+    checked_index_range<kSniManifestMaxEntries> entry_indices{};
+    if (!decltype(entry_indices)::try_make(checked_entries.value(), &entry_indices)) return -1;
+    for (const auto idx : entry_indices) {
+        const SniCertEntrySpec& spec = entries[idx.index()];
+        if (spec.hostname == nullptr || spec.identity_path == nullptr ||
+            spec.cert_path != nullptr || spec.key_path != nullptr)
+            return -1;
+
+        size_t raw_host_len = 0;
+        if (!::safecpp::bounded_strlen(spec.hostname, kSniMaxHostnameLen + 1, &raw_host_len))
+            return -1;
+        range_int<1, kSniMaxHostnameLen + 1> host_len{};
+        if (!host_len.try_set(raw_host_len)) return -1;
+
+        size_t raw_path_len = 0;
+        if (!::safecpp::bounded_strlen(spec.identity_path, kSniManifestPathBufCap, &raw_path_len))
+            return -1;
+        range_int<1, kSniManifestPathBufCap> path_len{};
+        if (!path_len.try_set(raw_path_len)) return -1;
+
+        const auto kRecordSize = range_constant<4>() + host_len + path_len;
+        const auto kNextCursor = cursor + kRecordSize;
+        if (kNextCursor.value() > cap.value()) return -1;
+
+        write_le16(out + cursor.index(), host_len.to<u16>());
+        write_le16(out + (cursor + range_constant<2>()).index(), path_len.to<u16>());
+        const auto kHostOff = cursor + range_constant<4>();
+        __builtin_memcpy(out + kHostOff.index(), spec.hostname, host_len.to_u64());
+        const auto kPathOff = kHostOff + host_len;
+        __builtin_memcpy(out + kPathOff.index(), spec.identity_path, path_len.to_u64());
+
+        if (!cursor.try_set(kNextCursor.value())) return -1;
+    }
+
+    return cursor.value();
 }
 
 core::Expected<HotloadControlHeader, Error> send_hotload_uds_frame(const char* socket_path,

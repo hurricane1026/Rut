@@ -4,6 +4,7 @@
 #include "rut/runtime/endpoint_table.h"
 #include "rut/runtime/hotload_controller.h"
 #include "rut/runtime/hotload_uds.h"
+#include "rut/runtime/tls.h"
 #include "safecpp/cstring_view.h"
 #include "test.h"
 #include <atomic>
@@ -11,6 +12,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <openssl/ec.h>
+#include <openssl/evp.h>
+#include <openssl/obj_mac.h>
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
@@ -150,6 +158,7 @@ namespace {
 struct ServerThreadContext {
     HotloadUdsServer server{};
     EndpointTableStore store{};
+    TlsServerContext* tls_ctx = nullptr;
     std::atomic<bool> stop{false};
     std::atomic<bool> reclaim_requested{false};
     std::atomic<u64> reclaim_completed{0};
@@ -161,9 +170,12 @@ struct ServerThreadContext {
     while (!ctx->stop.load(std::memory_order_acquire)) {
         if (ctx->reclaim_requested.exchange(false, std::memory_order_acq_rel)) {
             ctx->store.reclaim_retired();
+            if (ctx->tls_ctx != nullptr) {
+                reclaim_retired_sni_cert_table(*ctx->tls_ctx);
+            }
             ctx->reclaim_completed.fetch_add(1u, std::memory_order_release);
         }
-        const i64 kRes = ctx->server.poll_and_serve(&ctx->store, 20);
+        const i64 kRes = ctx->server.poll_and_serve(&ctx->store, ctx->tls_ctx, 20);
         if (kRes > 0) {
             ctx->served_count.fetch_add(1, std::memory_order_release);
         }
@@ -177,6 +189,102 @@ void request_and_wait_reclaim(ServerThreadContext* ctx) noexcept {
     while (ctx->reclaim_completed.load(std::memory_order_acquire) == kBefore) {
         sched_yield();
     }
+}
+
+[[nodiscard]] EVP_PKEY* make_test_ec_key() {
+    EC_KEY* ec = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1);
+    if (!ec || EC_KEY_generate_key(ec) != 1) {
+        EC_KEY_free(ec);
+        return nullptr;
+    }
+    EVP_PKEY* pkey = EVP_PKEY_new();
+    if (!pkey || EVP_PKEY_assign_EC_KEY(pkey, ec) != 1) {
+        EVP_PKEY_free(pkey);
+        EC_KEY_free(ec);
+        return nullptr;
+    }
+    return pkey;
+}
+
+[[nodiscard]] bool add_test_cert_ext(X509* cert, X509* issuer, int nid, const char* value) {
+    X509V3_CTX ctx;
+    X509V3_set_ctx(&ctx, issuer ? issuer : cert, cert, nullptr, nullptr, 0);
+    X509_EXTENSION* ext = X509V3_EXT_conf_nid(nullptr, &ctx, nid, const_cast<char*>(value));
+    const bool kOk = ext != nullptr && X509_add_ext(cert, ext, -1) == 1;
+    X509_EXTENSION_free(ext);
+    return kOk;
+}
+
+[[nodiscard]] X509* make_test_cert(EVP_PKEY* pubkey,
+                                   X509* issuer,
+                                   EVP_PKEY* signing_key,
+                                   long serial,
+                                   const char* cn,
+                                   const char* san_dns,
+                                   bool is_ca) {
+    X509* cert = X509_new();
+    char san_buf[300]{};
+    if (san_dns != nullptr) {
+        range_int<1, sizeof(san_buf)> n{};
+        if (!n.try_set(snprintf(san_buf, sizeof(san_buf), "DNS:%.*s", 253, san_dns))) {
+            X509_free(cert);
+            return nullptr;
+        }
+    }
+    const bool kOk =
+        cert != nullptr && X509_set_version(cert, 2) == 1 &&
+        ASN1_INTEGER_set(X509_get_serialNumber(cert), serial) == 1 &&
+        X509_set_pubkey(cert, pubkey) == 1 &&
+        X509_NAME_add_entry_by_txt(X509_get_subject_name(cert),
+                                   "CN",
+                                   MBSTRING_ASC,
+                                   reinterpret_cast<const unsigned char*>(cn),
+                                   -1,
+                                   -1,
+                                   0) == 1 &&
+        X509_set_issuer_name(cert, X509_get_subject_name(issuer ? issuer : cert)) == 1 &&
+        X509_gmtime_adj(X509_getm_notBefore(cert), -60) != nullptr &&
+        X509_gmtime_adj(X509_getm_notAfter(cert), 86400) != nullptr &&
+        add_test_cert_ext(cert, issuer, NID_subject_key_identifier, "hash") &&
+        add_test_cert_ext(cert, issuer, NID_authority_key_identifier, "keyid:always") &&
+        add_test_cert_ext(cert,
+                          nullptr,
+                          NID_basic_constraints,
+                          is_ca ? "critical,CA:TRUE" : "critical,CA:FALSE") &&
+        add_test_cert_ext(cert,
+                          nullptr,
+                          NID_key_usage,
+                          is_ca ? "critical,keyCertSign,cRLSign" : "critical,digitalSignature") &&
+        (is_ca || (add_test_cert_ext(cert, nullptr, NID_ext_key_usage, "serverAuth") &&
+                   add_test_cert_ext(cert, nullptr, NID_subject_alt_name, san_buf))) &&
+        X509_sign(cert, signing_key, EVP_sha256()) > 0;
+    if (!kOk) {
+        X509_free(cert);
+        return nullptr;
+    }
+    return cert;
+}
+
+[[nodiscard]] bool write_test_identity_file(const char* path, X509* cert, EVP_PKEY* pkey) {
+    FILE* f = fopen(path, "w");
+    if (f == nullptr) return false;
+    bool ok = PEM_write_X509(f, cert) == 1;
+    PKCS8_PRIV_KEY_INFO* info = EVP_PKEY2PKCS8(pkey);
+    if (ok && info != nullptr) {
+        ok = PEM_write_PKCS8_PRIV_KEY_INFO(f, info) == 1;
+    } else {
+        ok = false;
+    }
+    PKCS8_PRIV_KEY_INFO_free(info);
+    if (fclose(f) != 0) ok = false;
+    if (ok && chmod(path, 0600) != 0) ok = false;
+    return ok;
+}
+
+[[nodiscard]] bool ctx_has_cert(SSL_CTX* ssl_ctx, X509* expected) {
+    if (ssl_ctx == nullptr || expected == nullptr) return false;
+    X509* actual = SSL_CTX_get0_certificate(ssl_ctx);
+    return actual != nullptr && X509_cmp(actual, expected) == 0;
 }
 
 }  // namespace
@@ -491,6 +599,274 @@ TEST(hotload_uds, active_listener_not_unlinked_and_stale_socket_reclaimed) {
     CHECK(server3.is_open());
     server3.close();
 
+    [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
+}
+
+TEST(hotload_uds, sni_snapshot_rotation_and_fail_closed_validation) {
+    // 1. Unit checks on encode_sni_snapshot_payload fail-closed cases.
+    {
+        u8 small_buf[16]{};
+        CHECK_EQ(encode_sni_snapshot_payload(nullptr, nullptr, 0, small_buf, sizeof(small_buf)),
+                 -1);
+        CHECK_EQ(encode_sni_snapshot_payload("", nullptr, 0, small_buf, sizeof(small_buf)), -1);
+        CHECK_EQ(encode_sni_snapshot_payload("/a.pem", nullptr, -1, small_buf, sizeof(small_buf)),
+                 -1);
+        CHECK_EQ(encode_sni_snapshot_payload("/a.pem", nullptr, 1, small_buf, sizeof(small_buf)),
+                 -1);
+        CHECK_EQ(encode_sni_snapshot_payload(
+                     "/very/long/path/that/does/not/fit.pem", nullptr, 0, small_buf, 16),
+                 -1);
+    }
+
+    char dir_tmpl[] = "/tmp/rut_uds_sni_XXXXXX";
+    SAFECPP_NUL_TERMINATED char* tmp_dir = mkdtemp(dir_tmpl);
+    REQUIRE(tmp_dir != nullptr);
+
+    char sock_path[256]{};
+    char default_id[256]{};
+    char api_id[256]{};
+    char wild_id[256]{};
+    char rotated_id[256]{};
+    char missing_id[256]{};
+    snprintf(sock_path, sizeof(sock_path), "%s/sni.sock", tmp_dir);
+    snprintf(default_id, sizeof(default_id), "%s/default.pem", tmp_dir);
+    snprintf(api_id, sizeof(api_id), "%s/api.pem", tmp_dir);
+    snprintf(wild_id, sizeof(wild_id), "%s/wild.pem", tmp_dir);
+    snprintf(rotated_id, sizeof(rotated_id), "%s/rotated.pem", tmp_dir);
+    snprintf(missing_id, sizeof(missing_id), "%s/does_not_exist.pem", tmp_dir);
+
+    // Generate in-process EC P-256 CA and server certificates.
+    EVP_PKEY* ca_key = make_test_ec_key();
+    EVP_PKEY* k_default = make_test_ec_key();
+    EVP_PKEY* k_api = make_test_ec_key();
+    EVP_PKEY* k_wild = make_test_ec_key();
+    EVP_PKEY* k_rotated = make_test_ec_key();
+    REQUIRE(ca_key != nullptr && k_default != nullptr && k_api != nullptr && k_wild != nullptr &&
+            k_rotated != nullptr);
+
+    X509* ca = make_test_cert(ca_key, nullptr, ca_key, 1, "UDS Test CA", nullptr, true);
+    X509* cert_default =
+        make_test_cert(k_default, ca, ca_key, 2, "default.test", "default.test", false);
+    X509* cert_api =
+        make_test_cert(k_api, ca, ca_key, 3, "api.example.com", "api.example.com", false);
+    X509* cert_wild =
+        make_test_cert(k_wild, ca, ca_key, 4, "*.example.com", "*.example.com", false);
+    X509* cert_rotated =
+        make_test_cert(k_rotated, ca, ca_key, 5, "api.example.com", "api.example.com", false);
+    REQUIRE(ca != nullptr && cert_default != nullptr && cert_api != nullptr &&
+            cert_wild != nullptr && cert_rotated != nullptr);
+
+    REQUIRE(write_test_identity_file(default_id, cert_default, k_default));
+    REQUIRE(write_test_identity_file(api_id, cert_api, k_api));
+    REQUIRE(write_test_identity_file(wild_id, cert_wild, k_wild));
+    REQUIRE(write_test_identity_file(rotated_id, cert_rotated, k_rotated));
+
+    auto tls_owner_res = create_tls_server_context_from_identity_file(default_id, false);
+    REQUIRE(tls_owner_res.has_value());
+    TlsServerOwner tls_owner = tls_owner_res.value().take();
+
+    auto ctx = make_mapped<ServerThreadContext>();
+    REQUIRE(ctx != nullptr);
+    ctx->tls_ctx = nullptr;  // First verify StoreUnavailable when tls_ctx is null.
+    REQUIRE(ctx->server.bind_and_listen(sock_path).has_value());
+
+    pthread_t server_thread{};
+    REQUIRE_EQ(pthread_create(&server_thread, nullptr, server_thread_main, ctx.get()), 0);
+
+    // 2. Encode gen 1 RUTS payload: default + exact api.example.com + wildcard *.example.com.
+    SniCertEntrySpec gen1_entries[2]{
+        {.hostname = "api.example.com", .identity_path = api_id},
+        {.hostname = "*.example.com", .identity_path = wild_id},
+    };
+    u8 gen1_buf[2048]{};
+    const i64 kGen1Len =
+        encode_sni_snapshot_payload(default_id, gen1_entries, 2, gen1_buf, sizeof(gen1_buf));
+    REQUIRE(kGen1Len > kSniManifestHeaderSize);
+
+    // Sending ApplySniSnapshot when server has tls_ctx == nullptr -> Nack (StoreUnavailable).
+    {
+        auto nack_no_tls = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 1u, gen1_buf, kGen1Len, 2000);
+        REQUIRE(nack_no_tls.has_value());
+        CHECK_EQ(std::to_underlying(nack_no_tls.value().op),
+                 std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack_no_tls.value().status_code,
+                 std::to_underlying(HotloadUdsStatus::StoreUnavailable));
+    }
+
+    // Stop server briefly, attach tls_ctx, and restart.
+    ctx->stop.store(true, std::memory_order_release);
+    CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+    ctx->stop.store(false, std::memory_order_release);
+    ctx->tls_ctx = tls_owner.get();
+    REQUIRE_EQ(pthread_create(&server_thread, nullptr, server_thread_main, ctx.get()), 0);
+
+    // 3. Send gen 1 RUTS v1 over UDS -> Ack, verify exact / wildcard / default lookup.
+    {
+        auto ack1 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 1u, gen1_buf, kGen1Len, 2000);
+        REQUIRE(ack1.has_value());
+        CHECK_EQ(std::to_underlying(ack1.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack1.value().generation, 1u);
+        CHECK_EQ(ack1.value().status_code, std::to_underlying(HotloadUdsStatus::Ok));
+
+        const SniCertTable* tbl1 = tls_owner->active_sni_table.load(std::memory_order_acquire);
+        REQUIRE(tbl1 != nullptr);
+        CHECK_EQ(tbl1->generation, 1u);
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl1, "api.example.com"), cert_api));
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl1, "web.example.com"), cert_wild));
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl1, "other.test"), cert_default));
+    }
+
+    // 4. Send gen 2 rotating api.example.com to cert_rotated -> Ack, verify rotated lookup.
+    SniCertEntrySpec gen2_entries[2]{
+        {.hostname = "api.example.com", .identity_path = rotated_id},
+        {.hostname = "*.example.com", .identity_path = wild_id},
+    };
+    u8 gen2_buf[2048]{};
+    const i64 kGen2Len =
+        encode_sni_snapshot_payload(default_id, gen2_entries, 2, gen2_buf, sizeof(gen2_buf));
+    REQUIRE(kGen2Len > kSniManifestHeaderSize);
+
+    {
+        auto ack2 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 2u, gen2_buf, kGen2Len, 2000);
+        REQUIRE(ack2.has_value());
+        CHECK_EQ(std::to_underlying(ack2.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack2.value().generation, 2u);
+        CHECK_EQ(ack2.value().status_code, std::to_underlying(HotloadUdsStatus::Ok));
+
+        const SniCertTable* tbl2 = tls_owner->active_sni_table.load(std::memory_order_acquire);
+        REQUIRE(tbl2 != nullptr);
+        CHECK_EQ(tbl2->generation, 2u);
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl2, "api.example.com"), cert_rotated));
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl2, "web.example.com"), cert_wild));
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl2, "other.test"), cert_default));
+    }
+
+    // 5. Sending gen 3 before reclaiming retired gen 1 -> Nack (BusyRetiredFull).
+    {
+        auto nack_busy = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 3u, gen1_buf, kGen1Len, 2000);
+        REQUIRE(nack_busy.has_value());
+        CHECK_EQ(std::to_underlying(nack_busy.value().op),
+                 std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack_busy.value().status_code,
+                 std::to_underlying(HotloadUdsStatus::BusyRetiredFull));
+        const SniCertTable* active = tls_owner->active_sni_table.load(std::memory_order_acquire);
+        REQUIRE(active != nullptr);
+        CHECK_EQ(active->generation, 2u);
+    }
+
+    // Reclaim retired SNI table on server thread.
+    request_and_wait_reclaim(ctx.get());
+
+    // 6. Fail-closed negative cases: active SNI table must remain on gen 2 untouched.
+    // 6a. Corrupted RUTS magic -> Nack (InvalidSnapshot).
+    {
+        u8 bad_magic[2048]{};
+        range_int<1, 2048> copy_len{};
+        REQUIRE(copy_len.try_set(kGen2Len));
+        __builtin_memcpy(bad_magic, gen2_buf, copy_len.to_u64());
+        bad_magic[0] ^= 0xffu;
+
+        auto nack = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 3u, bad_magic, kGen2Len, 2000);
+        REQUIRE(nack.has_value());
+        CHECK_EQ(std::to_underlying(nack.value().op), std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack.value().status_code, std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+    }
+
+    // 6b. Trailing garbage byte -> Nack (InvalidSnapshot).
+    {
+        u8 trailing[2048]{};
+        range_int<1, 2047> copy_len{};
+        REQUIRE(copy_len.try_set(kGen2Len));
+        __builtin_memcpy(trailing, gen2_buf, copy_len.to_u64());
+        trailing[copy_len.index()] = 0x42u;
+        const auto kTrailingLen = copy_len + range_constant<1>();
+
+        auto nack = send_hotload_uds_frame(sock_path,
+                                           HotloadControlOp::ApplySniSnapshot,
+                                           3u,
+                                           trailing,
+                                           kTrailingLen.value(),
+                                           2000);
+        REQUIRE(nack.has_value());
+        CHECK_EQ(std::to_underlying(nack.value().op), std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack.value().status_code, std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+    }
+
+    // 6c. Non-monotonic generation (gen 2 again) -> Nack (NonMonotonicGeneration).
+    {
+        auto nack = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 2u, gen2_buf, kGen2Len, 2000);
+        REQUIRE(nack.has_value());
+        CHECK_EQ(std::to_underlying(nack.value().op), std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack.value().status_code,
+                 std::to_underlying(HotloadUdsStatus::NonMonotonicGeneration));
+    }
+
+    // 6d. Invalid/missing cert path -> Nack (InvalidSnapshot).
+    {
+        SniCertEntrySpec bad_entries[1]{
+            {.hostname = "api.example.com", .identity_path = missing_id},
+        };
+        u8 bad_path_buf[2048]{};
+        const i64 kBadPathLen = encode_sni_snapshot_payload(
+            default_id, bad_entries, 1, bad_path_buf, sizeof(bad_path_buf));
+        REQUIRE(kBadPathLen > kSniManifestHeaderSize);
+
+        auto nack = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 3u, bad_path_buf, kBadPathLen, 2000);
+        REQUIRE(nack.has_value());
+        CHECK_EQ(std::to_underlying(nack.value().op), std::to_underlying(HotloadControlOp::Nack));
+        CHECK_EQ(nack.value().status_code, std::to_underlying(HotloadUdsStatus::InvalidSnapshot));
+    }
+
+    // Verify active SNI table is still gen 2 serving cert_rotated.
+    {
+        const SniCertTable* still_gen2 =
+            tls_owner->active_sni_table.load(std::memory_order_acquire);
+        REQUIRE(still_gen2 != nullptr);
+        CHECK_EQ(still_gen2->generation, 2u);
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*still_gen2, "api.example.com"), cert_rotated));
+    }
+
+    // 7. Valid gen 3 after negative cases succeeds and rotates back to cert_api.
+    {
+        auto ack3 = send_hotload_uds_frame(
+            sock_path, HotloadControlOp::ApplySniSnapshot, 3u, gen1_buf, kGen1Len, 2000);
+        REQUIRE(ack3.has_value());
+        CHECK_EQ(std::to_underlying(ack3.value().op), std::to_underlying(HotloadControlOp::Ack));
+        CHECK_EQ(ack3.value().generation, 3u);
+        CHECK_EQ(ack3.value().status_code, std::to_underlying(HotloadUdsStatus::Ok));
+
+        const SniCertTable* tbl3 = tls_owner->active_sni_table.load(std::memory_order_acquire);
+        REQUIRE(tbl3 != nullptr);
+        CHECK_EQ(tbl3->generation, 3u);
+        CHECK(ctx_has_cert(sni_cert_table_lookup(*tbl3, "api.example.com"), cert_api));
+    }
+
+    ctx->stop.store(true, std::memory_order_release);
+    CHECK_EQ(pthread_join(server_thread, nullptr), 0);
+    ctx->server.close();
+
+    X509_free(ca);
+    X509_free(cert_default);
+    X509_free(cert_api);
+    X509_free(cert_wild);
+    X509_free(cert_rotated);
+    EVP_PKEY_free(ca_key);
+    EVP_PKEY_free(k_default);
+    EVP_PKEY_free(k_api);
+    EVP_PKEY_free(k_wild);
+    EVP_PKEY_free(k_rotated);
+
+    [[maybe_unused]] const int kU1 = ::unlink(default_id);
+    [[maybe_unused]] const int kU2 = ::unlink(api_id);
+    [[maybe_unused]] const int kU3 = ::unlink(wild_id);
+    [[maybe_unused]] const int kU4 = ::unlink(rotated_id);
     [[maybe_unused]] const int kRmdir = ::rmdir(tmp_dir);
 }
 
