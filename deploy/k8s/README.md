@@ -29,6 +29,9 @@ sidecar.
 - **Hardened container contexts**: `runAsNonRoot: true`,
   `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`,
   `capabilities.drop: [ALL]`, and `seccompProfile.type: RuntimeDefault`.
+  `rut-serve` mounts a bounded memory-backed `emptyDir` (`rut-tmp`, 64Mi) at
+  `/tmp` with `TMPDIR=/tmp` so `rut-compile` can create temporary build
+  directories without relaxing `readOnlyRootFilesystem: true`.
 - **Fail-closed reconciliation**: Invalid snapshots or UDS `Nack` responses do
   not advance the applied generation or overwrite the last known-good state.
 - **Probes & Metrics**: The controller exposes `/healthz`, `/readyz` (503 until

@@ -62,6 +62,9 @@ spec:
           args:
             - serve
             - /run/rut/routes.rut
+          env:
+            - name: TMPDIR
+              value: /tmp
           ports:
             - name: http
               containerPort: 8080
@@ -76,6 +79,8 @@ spec:
           volumeMounts:
             - name: rut-run
               mountPath: /run/rut
+            - name: rut-tmp
+              mountPath: /tmp
           resources:
             requests:
               cpu: 250m
@@ -136,6 +141,10 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 32Mi
+        - name: rut-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
         - name: rut-config
           configMap:
             name: rut-gateway-snapshot
