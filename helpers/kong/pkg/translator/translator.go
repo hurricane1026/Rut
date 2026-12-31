@@ -36,6 +36,9 @@ type Options struct {
 	ListenAddr string
 	// HashSeed overrides DefaultHashSeed for consistent-hashing upstreams.
 	HashSeed string
+	// AllowSegmentPrefixPaths allows non-root paths without a trailing '/'
+	// (Kong uses byte-prefix matching; Rut uses segment-prefix matching).
+	AllowSegmentPrefixPaths bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -408,6 +411,14 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".path_handling", "UNSUPPORTED_PATH_HANDLING",
 					fmt.Sprintf("route %q path_handling %q unsupported (only v0 supported)", rt.Name, rt.PathHandling))
 			}
+			if !opts.AllowSegmentPrefixPaths {
+				for _, p := range rt.Paths {
+					if strings.HasPrefix(p, "/") && p != "/" && !strings.HasSuffix(p, "/") {
+						addDiag(rloc+".paths", "UNSUPPORTED_BYTE_PREFIX_PATH",
+							fmt.Sprintf("route %q path %q uses Kong byte-prefix matching, whereas Rut uses segment-prefix matching; use a trailing '/' or pass --allow-segment-prefix-paths / Options{AllowSegmentPrefixPaths: true}", rt.Name, p))
+					}
+				}
+			}
 			// Merge service + route plugins (route overrides service overrides global).
 			merged := make(map[string]model.Plugin, len(svcPlugins))
 			for k, v := range svcPlugins {
@@ -664,7 +675,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	for i, rs := range routeSpecs {
 		needsAfter := rs.plugins.responseTransformer != nil ||
 			rs.plugins.cors != nil ||
-			(rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream)
+			(rs.plugins.correlationID != nil && rs.plugins.correlationID.EchoDownstream) ||
+			(rs.plugins.requestTermination != nil && rs.plugins.requestTermination.ContentType != "")
 		if !needsAfter {
 			continue
 		}
@@ -673,6 +685,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		routeChains[i] = chainBinding{chainName: chainName}
 
 		b.WriteString(fmt.Sprintf("func %s(_ req: i32, _ resp: Response) -> i32 {\n", fnName))
+		if rs.plugins.requestTermination != nil && rs.plugins.requestTermination.ContentType != "" {
+			b.WriteString(fmt.Sprintf("    resp.set(\"Content-Type\", %q)\n", rs.plugins.requestTermination.ContentType))
+		}
 		if rs.plugins.cors != nil {
 			emitCORSAfterBody(&b, rs.plugins.cors)
 		}
@@ -738,6 +753,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
 						}
 						b.WriteString(fmt.Sprintf("route OPTIONS %q use chain %s {\n", p, routeChains[idx].chainName))
+						b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
+						b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
 						if protocolGuard != "" {
 							b.WriteString("    " + protocolGuard + "\n")
 						}
@@ -841,12 +858,17 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						}
 					}
 
-					// 3. Transport protocol restriction (route.protocols).
+					// 3. Fail-closed path normalization (rejects dot-segments, duplicate slashes,
+					// and unreserved percent-encodings before auth/policy/forwarding).
+					b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
+					b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
+
+					// 4. Transport protocol restriction (route.protocols).
 					if protocolGuard != "" {
 						b.WriteString("    " + protocolGuard + "\n")
 					}
 
-					// 4. Header match conditions (route.headers).
+					// 5. Header match conditions (route.headers).
 					if len(rs.route.Headers) > 0 {
 						hdrNames := make([]string, 0, len(rs.route.Headers))
 						for hn := range rs.route.Headers {
@@ -1153,6 +1175,11 @@ func parseEffectivePlugins(
 			if len(cfg.Origins) > 1 {
 				addDiag(ploc+".origins", "UNSUPPORTED_MULTI_ORIGIN_CORS",
 					"cors supports at most one origin in the standalone translator (multi-origin requires custom request-Origin matching)")
+				continue
+			}
+			if cfg.Credentials && (len(cfg.Origins) == 0 || cfg.Origins[0] == "*") {
+				addDiag(ploc+".credentials", "INVALID_CORS_CREDENTIALS_WILDCARD",
+					"cors credentials=true cannot be combined with wildcard '*' or omitted origins")
 				continue
 			}
 			eff.cors = &cfg

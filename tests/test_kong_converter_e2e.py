@@ -269,7 +269,7 @@ def build_classic_kong_config(ports):
                         "plugins": [
                             {
                                 "name": "request-termination",
-                                "config": {"status_code": 403, "message": "denied"},
+                                "config": {"status_code": 403, "message": "denied", "content_type": "application/json"},
                             }
                         ],
                     },
@@ -388,6 +388,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             tr = subprocess.run(
                 [
                     translator_bin,
+                    "--allow-segment-prefix-paths",
                     "--input",
                     str(kong_json),
                     "--out-rut",
@@ -519,10 +520,22 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             assert fdata["host"] == f"127.0.0.1:{ports['fallback']}", f"preserve_host=false failed on fallback: {fdata['host']}"
             results.append("plugin scope precedence (global < service < route) + preserve_host=false: OK")
 
-            # 6. request-termination exact JSON bytes via b"..."
-            st, _, body = http_req(listen_port, "GET", "/api/admin")
+            # 6. request-termination exact JSON bytes via b"..." and configured Content-Type
+            st, hdrs, body = http_req(listen_port, "GET", "/api/admin")
+            lower_hdrs = {k.lower(): v for k, v in hdrs.items()}
             assert st == 403 and body == '{"message":"denied"}', f"request-termination failed: {st} {body!r}"
-            results.append('request-termination (403 exact JSON {"message":"denied"}): OK')
+            assert lower_hdrs.get("content-type") == "application/json", f"request-termination content-type failed: {lower_hdrs}"
+            results.append('request-termination (403 exact JSON {"message":"denied"}, application/json): OK')
+
+            # 6a. Fail-closed path normalization rejects traversal and duplicate slashes without hitting origin
+            hits_before = origins["w1"].hits + origins["w2"].hits + origins["w3"].hits
+            st, _, _ = http_req(listen_port, "GET", "/api/orders/../other", headers={"apikey": "alice-secret"})
+            assert st == 400, f"expected 400 for dot-segment traversal, got {st}"
+            st, _, _ = http_req(listen_port, "GET", "/api/orders//item", headers={"apikey": "alice-secret"})
+            assert st == 400, f"expected 400 for duplicate slash, got {st}"
+            hits_after = origins["w1"].hits + origins["w2"].hits + origins["w3"].hits
+            assert hits_after == hits_before, f"unnormalized request reached origin: {hits_before} -> {hits_after}"
+            results.append("path normalization rejects dot-segments & duplicate slashes (400): OK")
 
             # 6b. response-transformer append preserves multiple Set-Cookie values
             st, hdr_list, _ = http_req_all_headers(listen_port, "GET", "/api/append")

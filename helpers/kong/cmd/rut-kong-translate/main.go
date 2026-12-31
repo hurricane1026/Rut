@@ -18,6 +18,7 @@ func main() {
 	listenAddr := flag.String("listen", "", "Optional Rut listen address (e.g. 127.0.0.1:8080)")
 	hashSeed := flag.String("hash-seed", "", "Optional 32-char lowercase hex seed for consistent-hashing upstreams")
 	reportPath := flag.String("report", "", "Optional path to write JSON translation summary")
+	allowSegmentPrefix := flag.Bool("allow-segment-prefix-paths", false, "Allow non-root paths without a trailing '/' using Rut segment-prefix matching instead of Kong byte-prefix matching")
 	flag.Parse()
 
 	if *inputPath == "" {
@@ -38,8 +39,9 @@ func main() {
 	}
 
 	res, err := translator.Translate(cfg, translator.Options{
-		ListenAddr: *listenAddr,
-		HashSeed:   *hashSeed,
+		ListenAddr:              *listenAddr,
+		HashSeed:                *hashSeed,
+		AllowSegmentPrefixPaths: *allowSegmentPrefix,
 	})
 	if *reportPath != "" && res != nil {
 		repBytes, _ := json.MarshalIndent(res, "", "  ")

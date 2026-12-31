@@ -136,7 +136,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed: %v", err)
 	}
-	res, err := Translate(cfg, Options{ListenAddr: "127.0.0.1:8080"})
+	res, err := Translate(cfg, Options{ListenAddr: "127.0.0.1:8080", AllowSegmentPrefixPaths: true})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
 	}
@@ -204,7 +204,7 @@ func TestPluginScopeOverrideAndDisable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed: %v", err)
 	}
-	res, err := Translate(cfg, Options{})
+	res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 	if err != nil {
 		t.Fatalf("Translate failed: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -260,7 +260,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -290,7 +290,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -318,7 +318,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -346,7 +346,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -382,7 +382,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -422,7 +422,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -449,7 +449,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -472,7 +472,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -495,7 +495,7 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true})
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
@@ -503,13 +503,67 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("missing req.isTls guard in:\n%s", res.RutSource)
 		}
 	})
+
+	t.Run("routes emit fail-closed path normalization guards", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{"name": "api", "paths": ["/api/"], "preserve_host": true, "strip_path": false}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		for _, want := range []string{
+			"guard let norm_path = req.normalizedPath else { return 400 }",
+			"guard req.pathOnly == norm_path else { return 400 }",
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
+		}
+	})
+
+	t.Run("request-termination emits configured content_type", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "deny",
+					"paths": ["/deny/"],
+					"plugins": [{"name": "request-termination", "config": {"status_code": 403, "message": "denied", "content_type": "application/json"}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `resp.set("Content-Type", "application/json")`) {
+			t.Fatalf("missing Content-Type header in:\n%s", res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
 	cases := []struct {
-		name     string
-		json     string
-		wantCode string
+		name               string
+		json               string
+		wantCode           string
+		allowSegmentPrefix bool
 	}{
 		{
 			name:     "unknown json field",
@@ -571,7 +625,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode: "DUPLICATE_ROUTE_KEY",
+			wantCode:           "DUPLICATE_ROUTE_KEY",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "rate-limiting consumer limit_by rejected",
@@ -636,7 +691,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode: "OVERLAPPING_HEADER_ROUTE",
+			wantCode:           "OVERLAPPING_HEADER_ROUTE",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "overlapping header route shadows trailing-slash canonical duplicate",
@@ -651,7 +707,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode: "OVERLAPPING_HEADER_ROUTE",
+			wantCode:           "OVERLAPPING_HEADER_ROUTE",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "duplicate route key across trailing slash canonicalization",
@@ -666,7 +723,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 					]
 				}]
 			}`,
-			wantCode: "DUPLICATE_ROUTE_KEY",
+			wantCode:           "DUPLICATE_ROUTE_KEY",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "service connect_timeout rejected",
@@ -778,7 +836,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"_format_version": "3.0",
 				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a", "/b"], "methods": ["GET"], "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}]}]}]
 			}`,
-			wantCode: "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "rate-limiting with proxy-cache omitted methods rejected",
@@ -786,7 +845,8 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"_format_version": "3.0",
 				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a"], "preserve_host": true, "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}, {"name": "proxy-cache", "config": {"cache_ttl": 10}}]}]}]
 			}`,
-			wantCode: "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix: true,
 		},
 		{
 			name: "consistent-hashing hash_fallback rejected",
@@ -796,6 +856,30 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{"name": "s", "host": "u", "routes": [{"paths": ["/"]}]}]
 			}`,
 			wantCode: "UNSUPPORTED_HASH_FALLBACK",
+		},
+		{
+			name: "non-trailing-slash byte-prefix path rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/catalog"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_BYTE_PREFIX_PATH",
+		},
+		{
+			name: "cors credentials with wildcard origin rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["*"], "credentials": true}}]}]}]
+			}`,
+			wantCode: "INVALID_CORS_CREDENTIALS_WILDCARD",
+		},
+		{
+			name: "cors credentials with omitted origins rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "cors", "config": {"credentials": true}}]}]}]
+			}`,
+			wantCode: "INVALID_CORS_CREDENTIALS_WILDCARD",
 		},
 	}
 
@@ -811,7 +895,7 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
-			res, err := Translate(cfg, Options{})
+			res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: tc.allowSegmentPrefix})
 			if err == nil {
 				t.Fatalf("expected diagnostic %s, got success:\n%s", tc.wantCode, res.RutSource)
 			}
