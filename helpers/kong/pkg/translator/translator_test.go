@@ -493,13 +493,12 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		want := `return response(403, body: b"{\"message\":\"denied\"}")`
+		want := `return response(403, body: b"{\"message\":\"denied\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
-		wantCT := `resp.set("Content-Type", "application/json; charset=utf-8")`
-		if !strings.Contains(res.RutSource, wantCT) {
-			t.Fatalf("missing %q in:\n%s", wantCT, res.RutSource)
+		if strings.Contains(res.RutSource, `chain `) {
+			t.Fatalf("request-termination Content-Type must not emit chain after in:\n%s", res.RutSource)
 		}
 	})
 
@@ -601,8 +600,11 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Translate failed: %v", err)
 		}
-		if !strings.Contains(res.RutSource, `resp.set("Content-Type", "application/json")`) {
-			t.Fatalf("missing Content-Type header in:\n%s", res.RutSource)
+		if !strings.Contains(res.RutSource, `return response(403, body: b"{\"message\":\"denied\"}", headers: { "Content-Type": "application/json" })`) {
+			t.Fatalf("missing Content-Type directly on termination response in:\n%s", res.RutSource)
+		}
+		if strings.Contains(res.RutSource, `chain `) {
+			t.Fatalf("request-termination Content-Type must not emit chain after in:\n%s", res.RutSource)
 		}
 	})
 
@@ -899,15 +901,14 @@ func TestReviewFixesBehavior(t *testing.T) {
 		cases := []struct {
 			cfg  string
 			want string
-			ct   string
 		}{
-			{`{}`, `return response(503, body: b"{\"message\":\"Service unavailable\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 401}`, `return response(401, body: b"{\"message\":\"Unauthorized\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 404}`, `return response(404, body: b"{\"message\":\"Not found\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 405}`, `return response(405, body: b"{\"message\":\"Method not allowed\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 500}`, `return response(500, body: b"{\"message\":\"An unexpected error occurred\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 502}`, `return response(502, body: b"{\"message\":\"An invalid response was received from the upstream server\"}")`, `resp.set("Content-Type", "application/json; charset=utf-8")`},
-			{`{"status_code": 418}`, `return 418`, ``},
+			{`{}`, `return response(503, body: b"{\"message\":\"Service unavailable\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 401}`, `return response(401, body: b"{\"message\":\"Unauthorized\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 404}`, `return response(404, body: b"{\"message\":\"Not found\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 405}`, `return response(405, body: b"{\"message\":\"Method not allowed\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 500}`, `return response(500, body: b"{\"message\":\"An unexpected error occurred\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 502}`, `return response(502, body: b"{\"message\":\"An invalid response was received from the upstream server\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`},
+			{`{"status_code": 418}`, `return 418`},
 		}
 		for _, tc := range cases {
 			raw := `{
@@ -928,9 +929,6 @@ func TestReviewFixesBehavior(t *testing.T) {
 			}
 			if !strings.Contains(res.RutSource, tc.want) {
 				t.Errorf("%s missing %q in:\n%s", tc.cfg, tc.want, res.RutSource)
-			}
-			if tc.ct != "" && !strings.Contains(res.RutSource, tc.ct) {
-				t.Errorf("%s missing %q in:\n%s", tc.cfg, tc.ct, res.RutSource)
 			}
 		}
 	})
@@ -1252,6 +1250,66 @@ func TestReviewFixesBehavior(t *testing.T) {
 					t.Errorf("unexpected %q in:\n%s", tc.deny, res.RutSource)
 				}
 			})
+		}
+	})
+
+	t.Run("key-auth plus HTML request-termination keeps auth 401 JSON", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+						{"name": "request-termination", "config": {"status_code": 503, "body": "<h1>bye</h1>", "content_type": "text/html"}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if strings.Contains(res.RutSource, `chain `) || strings.Contains(res.RutSource, `resp.set("Content-Type", "text/html")`) {
+			t.Fatalf("termination content_type must not be emitted in chain after:\n%s", res.RutSource)
+		}
+		want := `return response(503, body: b"<h1>bye</h1>", headers: { "Content-Type": "text/html" })`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("response-transformer with exactly 16 remove headers allowed", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [{"name": "response-transformer", "config": {
+						"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13","H14","H15","H16"]}
+					}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true}); err != nil {
+			t.Fatalf("expected 16 response header effects to succeed, got: %v", err)
 		}
 	})
 }
@@ -2229,6 +2287,73 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
 			}`,
 			wantCode: "UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER",
+		},
+		{
+			name: "equal-depth host+path without method conflicts with host+method omitted path",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_auth", "hosts": ["api.example.test"], "paths": ["/"]},
+						{"name": "r_open", "hosts": ["api.example.test"], "methods": ["GET"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
+		},
+		{
+			name: "response-transformer with 17 remove headers rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"plugins": [{"name": "response-transformer", "config": {
+							"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13","H14","H15","H16","H17"]}
+						}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET",
+		},
+		{
+			name: "response-transformer plus cors exceeding 16 combined response effects rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"methods": ["GET"],
+						"paths": ["/"],
+						"plugins": [
+							{"name": "cors", "config": {"origins": ["https://app.example"], "methods": ["GET"]}},
+							{"name": "response-transformer", "config": {
+								"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13","H14"]}
+							}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET",
+		},
+		{
+			name: "port-qualified route host rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"hosts": ["api.example.test:8080"], "paths": ["/"]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ROUTE_HOST_PATTERN",
 		},
 	}
 

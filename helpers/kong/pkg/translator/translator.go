@@ -28,6 +28,9 @@ const (
 	MaxUpstreams = 32
 	// MaxRoutes matches Rut's K015 compiler route limit.
 	MaxRoutes = 128
+	// MaxResponseHeaderEffects matches Rut's HirTerminator::kMaxHeaders limit
+	// on response-phase chain after helpers.
+	MaxResponseHeaderEffects = 16
 )
 
 // Options controls translation output details.
@@ -367,6 +370,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		effectiveNames    []string
 		stripPath         bool
 		preserveHost      bool
+		hasOriginalPaths  bool
 	}
 
 	var emittedUpstreams []*resolvedUpstream
@@ -485,6 +489,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				if protoName != "http" && protoName != "https" {
 					addDiag(rloc+".protocols", "UNSUPPORTED_ROUTE_PROTOCOL",
 						fmt.Sprintf("route %q has unsupported protocol %q", rt.Name, protoName))
+				}
+			}
+			for _, h := range rt.Hosts {
+				if !isValidRutRouteHost(h) {
+					addDiag(rloc+".hosts", "UNSUPPORTED_ROUTE_HOST_PATTERN",
+						fmt.Sprintf("route %q host %q is not a valid Rut @host pattern (port-qualified hosts and invalid characters are unsupported)", rt.Name, h))
 				}
 			}
 			if rt.PathHandling != "" && rt.PathHandling != "v0" {
@@ -625,6 +635,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				effectiveNames:    names,
 				stripPath:         stripPath,
 				preserveHost:      preserveHost,
+				hasOriginalPaths:  len(rt.Paths) > 0,
 			})
 		}
 	}
@@ -698,9 +709,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	}
 	// Reject pairs where Rut's selection (host specificity score mirroring
 	// include/rut/common/route_host.h:route_host_match_score, then deeper
-	// canonical path terminal) picks a route that Kong's traditional router ranks
-	// below an overlapping route (e.g. "*.example.test" all-method "/" vs
-	// "api.*" "GET /", or same-host all-method "/public/" vs "GET /").
+	// canonical path terminal, then method-specific pick_terminal) picks a route
+	// that Kong's traditional router ranks below an overlapping route according
+	// to criteria count and category-bit tie-breaker (headers > host > path > method).
 	for i, rs := range routeSpecs {
 		hasHdrA := hasHeaderPredicate(rs.route.Headers)
 		for j, other := range routeSpecs {
@@ -724,6 +735,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							break
 						}
 						canonA := canonicalRoutePath(pA)
+						countA, maskA := kongCategoryScore(hasHdrA, normHA != "", rs.hasOriginalPaths, mA != "")
 						for _, hB := range expandRouteHosts(other.route) {
 							normHB := normalizeKongHost(hB)
 							scoreB := kongHostScore(hB)
@@ -739,21 +751,28 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 										continue
 									}
 									canonB := canonicalRoutePath(pB)
+									countB, maskB := kongCategoryScore(hasHdrB, normHB != "", other.hasOriginalPaths, mB != "")
+									kongBOutranksA := countB > countA || (countB == countA && maskB > maskA)
 									moreSpecificMethod := mB != "" && mA == ""
 									longerPath := len(canonB) > len(canonA)
-									moreCriteria := kongCriteriaCount(hB, mB, pB, hasHdrB) > kongCriteriaCount(hA, mA, pA, hasHdrA)
 									extraHeaders := hasHdrB && !hasHdrA
 									if scoreA > scoreB || normHA != normHB {
-										if moreSpecificMethod || longerPath || moreCriteria || extraHeaders {
+										if moreSpecificMethod || longerPath || extraHeaders || kongBOutranksA {
 											addDiag(rs.routeLoc, "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
 												fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut host-scope selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
 													rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
 											reported = true
 											break
 										}
-									} else if len(canonA) > len(canonB) && (moreSpecificMethod || moreCriteria) {
+									} else if len(canonA) > len(canonB) && (moreSpecificMethod || kongBOutranksA) {
 										addDiag(rs.routeLoc, "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
 											fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut deeper-path selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
+												rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
+										reported = true
+										break
+									} else if len(canonA) == len(canonB) && mA != "" && mB == "" && kongBOutranksA {
+										addDiag(rs.routeLoc, "OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT",
+											fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut method-specific tie-break before overlapping route %q on (host=%q, method=%q, path=%q), which Kong ranks higher",
 												rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
 										reported = true
 										break
@@ -965,16 +984,23 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 	}
 
-	// Emit response-phase chains (for response-transformer, cors, request-termination content_type).
+	// Emit response-phase chains (for response-transformer and cors).
+	// request-termination Content-Type is emitted directly on its response(...)
+	// literal so earlier auth/policy rejections retain their own Content-Type.
 	type chainBinding struct {
 		chainName string
 	}
 	routeChains := make([]chainBinding, len(routeSpecs))
 	for i, rs := range routeSpecs {
-		needsAfter := rs.plugins.responseTransformer != nil ||
-			rs.plugins.cors != nil ||
-			(rs.plugins.requestTermination != nil && rs.plugins.requestTermination.ContentType != "")
+		needsAfter := rs.plugins.responseTransformer != nil || rs.plugins.cors != nil
 		if !needsAfter {
+			continue
+		}
+		totalEffects := countCORSAfterEffects(rs.plugins.cors) + countResponseTransformerEffects(rs.plugins.responseTransformer)
+		if totalEffects > MaxResponseHeaderEffects {
+			addDiag(rs.routeLoc, "UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET",
+				fmt.Sprintf("route %q emits %d response-phase chain after header effects (max %d = HirTerminator::kMaxHeaders)",
+					rs.route.Name, totalEffects, MaxResponseHeaderEffects))
 			continue
 		}
 		fnName := allocateIdent("after_"+rs.route.Name, usedIdents)
@@ -982,9 +1008,6 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		routeChains[i] = chainBinding{chainName: chainName}
 
 		b.WriteString(fmt.Sprintf("func %s(_ req: i32, _ resp: Response) -> i32 {\n", fnName))
-		if rs.plugins.requestTermination != nil && rs.plugins.requestTermination.ContentType != "" {
-			b.WriteString(fmt.Sprintf("    resp.set(\"Content-Type\", %q)\n", rs.plugins.requestTermination.ContentType))
-		}
 		if rs.plugins.cors != nil {
 			emitCORSAfterBody(&b, rs.plugins.cors)
 		}
@@ -1720,6 +1743,23 @@ func isRegexCORSOrigin(origin string) bool {
 	return false
 }
 
+func countCORSAfterEffects(cfg *model.CORSConfig) int {
+	if cfg == nil {
+		return 0
+	}
+	n := 3 // Access-Control-Allow-Origin, Access-Control-Allow-Methods, Access-Control-Allow-Headers
+	if len(cfg.ExposedHeaders) > 0 {
+		n++
+	}
+	if cfg.MaxAge > 0 {
+		n++
+	}
+	if cfg.Credentials {
+		n++
+	}
+	return n
+}
+
 func emitCORSAfterBody(b *strings.Builder, cfg *model.CORSConfig) {
 	origin := "*"
 	if len(cfg.Origins) > 0 {
@@ -1807,6 +1847,26 @@ func validateUnconditionalTransformer(parsed *parsedRequestTransformer, ploc str
 		}
 	}
 	return ok
+}
+
+func countResponseTransformerEffects(rt *parsedResponseTransformer) int {
+	if rt == nil {
+		return 0
+	}
+	overwritten := make(map[string]bool, len(rt.replace)+len(rt.add))
+	for _, kv := range rt.replace {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
+	for _, kv := range rt.add {
+		overwritten[strings.ToLower(kv.name)] = true
+	}
+	n := 0
+	for _, h := range rt.remove {
+		if !overwritten[strings.ToLower(h)] {
+			n++
+		}
+	}
+	return n + len(rt.replace) + len(rt.add) + len(rt.append)
 }
 
 func emitResponseTransformerBody(b *strings.Builder, rt *parsedResponseTransformer) {
@@ -1987,7 +2047,11 @@ func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConf
 		}
 	}
 	if body != "" {
-		b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(body)))
+		if rt.ContentType != "" {
+			b.WriteString(fmt.Sprintf("    return response(%d, body: %s, headers: { \"Content-Type\": %q })\n", rt.StatusCode, formatRutByteLiteral(body), rt.ContentType))
+		} else {
+			b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(body)))
+		}
 	} else {
 		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
 	}
@@ -2484,21 +2548,75 @@ func kongHostScore(h string) int {
 	return 512
 }
 
-func kongCriteriaCount(h, m, p string, hasHeaders bool) int {
-	n := 0
-	if normalizeKongHost(h) != "" {
-		n++
+// isValidRutRouteHost mirrors include/rut/common/route_host.h:route_host_pattern_valid.
+func isValidRutRouteHost(host string) bool {
+	if len(host) < 1 || len(host) > 253 {
+		return false
 	}
-	if m != "" {
-		n++
+	if host[0] == '[' {
+		if host[len(host)-1] != ']' {
+			return false
+		}
+		inner := host[1 : len(host)-1]
+		if strings.ContainsRune(inner, '%') {
+			return false
+		}
+		addr, err := netip.ParseAddr(inner)
+		return err == nil && addr.Is6() && !addr.Is4In6()
 	}
-	if p != "" {
-		n++
+	s := host
+	if len(s) > 2 && strings.HasPrefix(s, "*.") {
+		s = s[2:]
+	} else if len(s) > 2 && strings.HasSuffix(s, ".*") {
+		s = s[:len(s)-2]
 	}
+	labelLen := 0
+	var prev byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c == '.' {
+			if labelLen == 0 || prev == '-' {
+				return false
+			}
+			labelLen = 0
+		} else {
+			labelLen++
+			if labelLen > 63 {
+				return false
+			}
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			if (!isAlnum && c != '-') || (labelLen == 1 && c == '-') {
+				return false
+			}
+		}
+		prev = c
+	}
+	return labelLen != 0 && prev != '-'
+}
+
+// kongCategoryScore mirrors Kong 3.9.1 traditional router category ranking
+// (kong/router/traditional.lua:674-680): headers > host > path > method.
+func kongCategoryScore(hasHeaders, hasHost, hasOriginalPaths, hasMethod bool) (count, mask int) {
 	if hasHeaders {
-		n++
+		count++
+		mask |= 0x20
 	}
-	return n
+	if hasHost {
+		count++
+		mask |= 0x10
+	}
+	if hasOriginalPaths {
+		count++
+		mask |= 0x08
+	}
+	if hasMethod {
+		count++
+		mask |= 0x04
+	}
+	return count, mask
 }
 
 func pathsOverlap(a, b string) bool {
