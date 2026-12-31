@@ -55,6 +55,12 @@ const (
 	// MaxTargetTransformPrefixBytes matches Rut's kMaxForwardTargetTransformPrefixLen
 	// limit on strip_prefix and replace_prefix bytes (include/rut/common/forward_target_transform.h).
 	MaxTargetTransformPrefixBytes = 128
+	// MaxTargetTransforms matches Rut's kMaxForwardTargetTransforms limit on
+	// distinct interned target_transform entries per module (include/rut/common/forward_target_transform.h).
+	MaxTargetTransforms = 16
+	// MaxTargetTransformStorageBytes matches Rut's kForwardTargetTransformBytes limit
+	// on shared strip_prefix + replace_prefix storage across distinct entries (include/rut/common/forward_target_transform.h).
+	MaxTargetTransformStorageBytes = 2048
 )
 
 // Options controls translation output details.
@@ -1150,6 +1156,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	}
 	seenRouteKeys := make(map[routeKey]string)
 	preflightPolicies := make(map[routeKey]preflightEntry)
+	seenTargetTransforms := make(map[targetTransformSpec]bool)
+	targetTransformBytes := 0
 	routesEmitted := 0
 
 	// Sort routes deterministically: more specific paths first, then host/method/name.
@@ -1234,8 +1242,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							fmt.Sprintf("route %q path %q must start with '/'", rs.route.Name, p))
 						continue
 					}
+					var routeTransforms []targetTransformSpec
 					if rs.plugins.requestTermination == nil {
-						for _, tt := range collectForwardTargetTransforms(p, rs.servicePath, rs.stripPath) {
+						routeTransforms = collectForwardTargetTransforms(p, rs.servicePath, rs.stripPath)
+						for _, tt := range routeTransforms {
 							if !isValidTargetTransformPrefix(tt.stripPrefix, false) || !isValidTargetTransformPrefix(tt.replacePrefix, true) {
 								addDiag(rs.routeLoc+".paths", "UNSUPPORTED_TARGET_TRANSFORM_PREFIX",
 									fmt.Sprintf("route %q target_transform (strip_prefix=%q len=%d, replace_prefix=%q len=%d) is invalid or exceeds Rut's %d-byte limit (kMaxForwardTargetTransformPrefixLen)",
@@ -1449,8 +1459,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 					// 6. Request-Termination (short-circuit).
 					if rs.plugins.requestTermination != nil {
-						emitRequestTermination(&b, rs.plugins.requestTermination)
-						routeStatements++
+						tl, ts := emitRequestTermination(&b, rs.plugins.requestTermination)
+						routeLocals += tl
+						routeStatements += ts
 						checkRouteBudgets()
 						b.WriteString("}\n\n")
 						routesEmitted++
@@ -1459,6 +1470,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					}
 
 					// 7. Consistent-hash key binding, Anonymous marker restoration (key-auth), Correlation ID + Request-Transformer (when paired), and Forward statement.
+					for _, tt := range routeTransforms {
+						if !seenTargetTransforms[tt] {
+							seenTargetTransforms[tt] = true
+							targetTransformBytes += len(tt.stripPrefix) + len(tt.replacePrefix)
+						}
+					}
 					if rs.upstream != nil && rs.upstream.algorithm == "consistent-hashing" && rs.upstream.hashOn == "header" {
 						// Bind once via kongPickNonEmpty so empty/absent headers use the
 						// non-colliding " " sentinel without adding nested if branches
@@ -1525,6 +1542,14 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	if topLevelItems > MaxTopLevelItems {
 		addDiag("module", "UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET",
 			fmt.Sprintf("emitted %d top-level declarations (max %d = AstLimits::max_items)", topLevelItems, MaxTopLevelItems))
+	}
+	if len(seenTargetTransforms) > MaxTargetTransforms {
+		addDiag("module", "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
+			fmt.Sprintf("emitted %d distinct target_transform entries (max %d = kMaxForwardTargetTransforms)", len(seenTargetTransforms), MaxTargetTransforms))
+	}
+	if targetTransformBytes > MaxTargetTransformStorageBytes {
+		addDiag("module", "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
+			fmt.Sprintf("emitted %d bytes of distinct target_transform prefixes (max %d = kForwardTargetTransformBytes)", targetTransformBytes, MaxTargetTransformStorageBytes))
 	}
 
 	rutSource := b.String()
@@ -1660,12 +1685,13 @@ func parseEffectivePlugins(
 					fmt.Sprintf("status_code %d out of range [100, 599]", cfg.StatusCode))
 				continue
 			}
-			if cfg.Body == "" && cfg.Message == "" {
+			if cfg.Body == nil && cfg.Message == nil {
 				if defaultMsg, ok := kongDefaultTerminationMessages[cfg.StatusCode]; ok {
-					cfg.Message = defaultMsg
+					msg := defaultMsg
+					cfg.Message = &msg
 				}
 			}
-			if cfg.Body == "" && cfg.Message != "" && cfg.ContentType == "" {
+			if cfg.Body == nil && cfg.Message != nil && cfg.ContentType == "" {
 				cfg.ContentType = "application/json; charset=utf-8"
 			}
 			if cfg.ContentType != "" && !isValidRutHeaderValue(cfg.ContentType) {
@@ -1673,9 +1699,11 @@ func parseEffectivePlugins(
 					fmt.Sprintf("request-termination content_type %q contains invalid header value characters in Rut (control chars are rejected)", cfg.ContentType))
 				continue
 			}
-			finalBody := cfg.Body
-			if finalBody == "" && cfg.Message != "" {
-				finalBody = string(encodeJSONMessage(cfg.Message))
+			finalBody := ""
+			if cfg.Body != nil {
+				finalBody = *cfg.Body
+			} else if cfg.Message != nil {
+				finalBody = string(encodeJSONMessage(*cfg.Message))
 			}
 			if len(finalBody) > MaxLocalResponseBodyBytes {
 				addDiag(ploc, "UNSUPPORTED_RESPONSE_BODY_TOO_LARGE",
@@ -2371,20 +2399,34 @@ func encodeJSONMessage(msg string) []byte {
 	return encoded
 }
 
-func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) {
-	body := rt.Body
-	if body == "" && rt.Message != "" {
-		body = string(encodeJSONMessage(rt.Message))
+func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) (localsAdded, stmtsAdded int) {
+	if rt.Body != nil {
+		if *rt.Body == "" && rt.ContentType == "" {
+			// lower_rir.cc ignores zero-length literal response bodies and falls back
+			// to status reason phrases (e.g. "Service Unavailable"); binding b"" to a
+			// local emits response_body_local_index so the wire body stays truly empty.
+			b.WriteString("    let empty_body = b\"\"\n")
+			b.WriteString(fmt.Sprintf("    return response(%d, body: empty_body)\n", rt.StatusCode))
+			return 1, 2
+		}
+		if rt.ContentType != "" {
+			b.WriteString(fmt.Sprintf("    return response(%d, body: %s, headers: { \"Content-Type\": %s })\n", rt.StatusCode, formatRutByteLiteral(*rt.Body), formatRutStringLiteral(rt.ContentType)))
+		} else {
+			b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(*rt.Body)))
+		}
+		return 0, 1
 	}
-	if body != "" {
+	if rt.Message != nil {
+		body := string(encodeJSONMessage(*rt.Message))
 		if rt.ContentType != "" {
 			b.WriteString(fmt.Sprintf("    return response(%d, body: %s, headers: { \"Content-Type\": %s })\n", rt.StatusCode, formatRutByteLiteral(body), formatRutStringLiteral(rt.ContentType)))
 		} else {
 			b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(body)))
 		}
-	} else {
-		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
+		return 0, 1
 	}
+	b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
+	return 0, 1
 }
 
 // countRutTokens mirrors src/compiler/lexer.cc token counting, including the

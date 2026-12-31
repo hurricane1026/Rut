@@ -114,10 +114,10 @@ type HeaderListSpec struct {
 
 // RequestTerminationConfig is the typed config for Kong's request-termination plugin.
 type RequestTerminationConfig struct {
-	StatusCode  int    `json:"status_code,omitempty"`
-	Message     string `json:"message,omitempty"`
-	Body        string `json:"body,omitempty"`
-	ContentType string `json:"content_type,omitempty"`
+	StatusCode  int     `json:"status_code,omitempty"`
+	Message     *string `json:"message,omitempty"`
+	Body        *string `json:"body,omitempty"`
+	ContentType string  `json:"content_type,omitempty"`
 }
 
 // KeyAuthConfig is the typed config for Kong's key-auth plugin.

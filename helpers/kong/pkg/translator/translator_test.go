@@ -1692,6 +1692,56 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected 128-byte replace_prefix in output:\n%s", res.RutSource)
 		}
 	})
+
+	t.Run("8 routes emitting 16 target_transforms allowed", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 8; i++ {
+			routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["/p%d"]}`, i, i))
+		}
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true}); err != nil {
+			t.Fatalf("expected 16 distinct target_transforms to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("8 trailing-slash routes totalling 2048 target_transform bytes allowed", func(t *testing.T) {
+		sp := "/" + strings.Repeat("b", 126) + "/" // 128 bytes
+		var routes []string
+		for i := 0; i < 8; i++ {
+			p := "/" + strings.Repeat("a", 125) + string(rune('0'+i)) + "/" // 128 bytes
+			routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["%s"]}`, i, p))
+		}
+		raw := fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000%s", "read_timeout": 30000, "routes": [%s]}]}`, sp, strings.Join(routes, ","))
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true}); err != nil {
+			t.Fatalf("expected exact 2048-byte target_transform storage to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("request-termination explicit empty body preserved", func(t *testing.T) {
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [{"paths": ["/"], "plugins": [{"name": "request-termination", "config": {"status_code": 503, "body": ""}}]}]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `let empty_body = b""`) || !strings.Contains(res.RutSource, `return response(503, body: empty_body)`) {
+			t.Fatalf("expected explicit empty body response via local binding:\n%s", res.RutSource)
+		}
+		if strings.Contains(res.RutSource, "Service unavailable") || strings.Contains(res.RutSource, "application/json") {
+			t.Fatalf("unexpected default JSON message/content-type for explicit empty body:\n%s", res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -2975,6 +3025,32 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			name:     "service path with 128 a's exceeds 128-byte target_transform prefix limit",
 			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000/` + strings.Repeat("a", 128) + `", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/"]}]}]}`,
 			wantCode: "UNSUPPORTED_TARGET_TRANSFORM_PREFIX",
+		},
+		{
+			name: "9 routes emitting 18 distinct target_transforms rejected",
+			json: func() string {
+				var routes []string
+				for i := 0; i < 9; i++ {
+					routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["/p%d"]}`, i, i))
+				}
+				return `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [` + strings.Join(routes, ",") + `]}]}`
+			}(),
+			wantCode:           "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "9 trailing-slash routes exceeding 2048-byte target_transform storage rejected",
+			json: func() string {
+				sp := "/" + strings.Repeat("b", 126) + "/" // 128 bytes
+				var routes []string
+				for i := 0; i < 9; i++ {
+					p := "/" + strings.Repeat("a", 125) + string(rune('0'+i)) + "/" // 128 bytes
+					routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["%s"]}`, i, p))
+				}
+				return fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000%s", "read_timeout": 30000, "routes": [%s]}]}`, sp, strings.Join(routes, ","))
+			}(),
+			wantCode:           "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
+			allowSegmentPrefix: true,
 		},
 	}
 
