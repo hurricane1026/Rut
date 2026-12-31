@@ -1,20 +1,22 @@
-# Rut Kubernetes Gateway & Endpoint Snapshot Translator (`helpers/k8s-gateway`)
+# Rut Kubernetes Gateway & Endpoint Snapshot Controller (`helpers/k8s-gateway`)
 
-Pure Go standard-library control-plane translator and binary snapshot encoder
-for Rut's Kubernetes Gateway API, `networking.k8s.io/v1` Ingress, and
-`discovery.k8s.io/v1` EndpointSlice fast-path.
+Pure Go standard-library control-plane translator, binary snapshot encoder, and
+live UDS push controller for Rut's Kubernetes Gateway API,
+`networking.k8s.io/v1` Ingress, and `discovery.k8s.io/v1` EndpointSlice
+fast-path.
 
 - **Zero third-party dependencies** (`go.mod` has no `require` directives;
   completely offline-buildable and testable).
 - **Byte-exact wire compatibility** with Rut's C++ runtime:
   - `RUTE` v1 EndpointTable binary snapshot (`include/rut/runtime/endpoint_table.h`)
   - `RUTH` v1 HotloadControlFrame (`include/rut/runtime/hotload_controller.h`)
+  - `HotloadUdsServer` Unix Domain Socket protocol (`include/rut/runtime/hotload_uds.h`)
 
 ## Architecture
 
 - `pkg/model`: Strict JSON models (`DisallowUnknownFields`) for `GatewayClass`,
-  `Gateway`, `HTTPRoute`, `ReferenceGrant`, `Ingress`, `EndpointSlice`, and
-  `ClusterSnapshot`.
+  `Gateway`, `HTTPRoute`, `ReferenceGrant`, `Ingress`, `Service`,
+  `EndpointSlice`, and `ClusterSnapshot`.
 - `pkg/translator`:
   - Fail-closed `ReferenceGrant` validation for cross-namespace `backendRef`s.
   - Unified deterministic sorting for `HTTPRoute` + `Ingress v1` (`Exact` before
@@ -30,19 +32,36 @@ for Rut's Kubernetes Gateway API, `networking.k8s.io/v1` Ingress, and
     `Commit`, `ApplyEndpointSnapshot`, `ApplySniSnapshot`, `Ack`, `Nack`,
     payload SHA-256).
   - `WriteAtomicSnapshot` (`temp file + fsync + rename`).
-- `cmd/rut-gateway-translate`: Offline one-shot CLI.
+- `pkg/uds`: Pure-Go Unix Domain Socket client for `HotloadUdsServer` (`RUTH` v1
+  frame transmit, SHA-256 verified response decoding, `Nack` status reporting,
+  generation verification, and context/deadline enforcement).
+- `pkg/controller`: Fail-closed, SHA-256 deduplicated, debounced file-watching
+  reconciler with `/healthz`, `/readyz`, and Prometheus `/metrics` HTTP probes.
+- `cmd/rut-gateway-translate`: Offline one-shot translator CLI.
+- `cmd/rut-gateway-controller`: Live sidecar controller CLI (`--once` or watch
+  mode with graceful `SIGINT`/`SIGTERM` shutdown).
 
 ## Usage
 
 ```bash
 cd helpers/k8s-gateway
 go build ./cmd/rut-gateway-translate
+go build ./cmd/rut-gateway-controller
 
+# One-shot offline translation
 ./rut-gateway-translate \
   --input snapshot.json \
   --out-rut routes.rut \
   --out-endpoints endpoints.bin \
   --generation 1
+
+# Live UDS push controller
+./rut-gateway-controller \
+  --snapshot /etc/rut/snapshot.json \
+  --out-rut /run/rut/routes.rut \
+  --out-endpoints /run/rut/endpoints.bin \
+  --uds-socket /run/rut/hotload.sock \
+  --health-addr :8081
 ```
 
 ## Verification
@@ -50,6 +69,6 @@ go build ./cmd/rut-gateway-translate
 ```bash
 cd helpers/k8s-gateway
 go vet ./...
-go test -v -race ./...
+go test -v -race -count=1 ./...
 gofmt -l .
 ```

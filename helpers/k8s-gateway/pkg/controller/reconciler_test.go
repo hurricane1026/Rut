@@ -1,0 +1,376 @@
+package controller
+
+import (
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/snapshot"
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
+)
+
+type mockHotloadServer struct {
+	sockPath string
+
+	mu            sync.Mutex
+	activeGen     uint64
+	pushedGens    []uint64
+	lastEndpoints *snapshot.EndpointSnapshot
+	forceNack     bool
+	nackStatus    uint16
+}
+
+func newMockHotloadServer(t *testing.T) *mockHotloadServer {
+	t.Helper()
+	sockPath := filepath.Join(t.TempDir(), "hotload.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sockPath, err)
+	}
+	srv := &mockHotloadServer{
+		sockPath:   sockPath,
+		nackStatus: uds.StatusBusyRetiredFull,
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+	})
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go srv.handleConn(conn)
+		}
+	}()
+	return srv
+}
+
+func (s *mockHotloadServer) handleConn(conn net.Conn) {
+	defer conn.Close()
+	var hdrBuf [snapshot.HotloadFrameHeaderSize]byte
+	if _, err := io.ReadFull(conn, hdrBuf[:]); err != nil {
+		return
+	}
+	payloadLen := binary.BigEndian.Uint32(hdrBuf[20:24])
+	if payloadLen > uds.MaxPayloadBytes {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusOversizedPayload, 0)
+		return
+	}
+	full := make([]byte, snapshot.HotloadFrameHeaderSize+int(payloadLen))
+	copy(full[:snapshot.HotloadFrameHeaderSize], hdrBuf[:])
+	if payloadLen > 0 {
+		if _, err := io.ReadFull(conn, full[snapshot.HotloadFrameHeaderSize:]); err != nil {
+			return
+		}
+	}
+	reqHdr, payload, err := snapshot.DecodeControlFrame(full)
+	if err != nil {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusMalformedFrame, 0)
+		return
+	}
+	if reqHdr.Op != snapshot.ControlOpApplyEndpointSnapshot {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusUnsupportedOp, reqHdr.Generation)
+		return
+	}
+	epSnap, err := snapshot.DecodeEndpointSnapshot(payload)
+	if err != nil {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusInvalidSnapshot, reqHdr.Generation)
+		return
+	}
+	if reqHdr.Generation == 0 || epSnap.Generation != reqHdr.Generation {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusGenerationMismatch, reqHdr.Generation)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.forceNack {
+		s.sendResp(conn, snapshot.ControlOpNack, s.nackStatus, reqHdr.Generation)
+		return
+	}
+	if reqHdr.Generation <= s.activeGen {
+		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusNonMonotonicGeneration, reqHdr.Generation)
+		return
+	}
+	s.activeGen = reqHdr.Generation
+	s.pushedGens = append(s.pushedGens, reqHdr.Generation)
+	s.lastEndpoints = epSnap
+	s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
+}
+
+func (s *mockHotloadServer) sendResp(conn net.Conn, op snapshot.ControlOp, status uint16, gen uint64) {
+	resp, err := snapshot.EncodeControlFrame(op, status, gen, nil)
+	if err != nil {
+		return
+	}
+	_, _ = conn.Write(resp)
+}
+
+func (s *mockHotloadServer) setForceNack(v bool, status uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forceNack = v
+	s.nackStatus = status
+}
+
+func (s *mockHotloadServer) snapshotStats() (uint64, []uint64, *snapshot.EndpointSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gens := append([]uint64(nil), s.pushedGens...)
+	return s.activeGen, gens, s.lastEndpoints
+}
+
+func sampleSnapshotJSON(endpointIP string) []byte {
+	return []byte(`{
+  "gateways": [
+    {
+      "metadata": { "name": "edge", "namespace": "default" },
+      "spec": {
+        "gatewayClassName": "rut",
+        "listeners": [
+          { "name": "http", "port": 8080, "protocol": "HTTP" }
+        ]
+      }
+    }
+  ],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "api", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [
+          {
+            "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }],
+            "backendRefs": [{ "name": "api-svc", "port": 80 }]
+          }
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "metadata": { "name": "api-svc", "namespace": "default" },
+      "spec": {
+        "ports": [{ "port": 80, "targetPort": 8080, "protocol": "TCP" }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": {
+        "name": "api-svc-1",
+        "namespace": "default",
+        "labels": { "kubernetes.io/service-name": "api-svc" }
+      },
+      "addressType": "IPv4",
+      "ports": [{ "port": 8080, "protocol": "TCP" }],
+      "endpoints": [
+        { "addresses": ["` + endpointIP + `"], "conditions": { "ready": true } }
+      ]
+    }
+  ]
+}`)
+}
+
+func httpGet(t *testing.T, handler http.Handler, path string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func TestReconcilerEndToEndFailClosedAndProbes(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+	handler := rec.HealthHandler()
+
+	// Before first reconcile: /healthz=200, /readyz=503.
+	if code, _ := httpGet(t, handler, "/healthz"); code != http.StatusOK {
+		t.Fatalf("/healthz before reconcile = %d, want 200", code)
+	}
+	if code, _ := httpGet(t, handler, "/readyz"); code != http.StatusServiceUnavailable {
+		t.Fatalf("/readyz before reconcile = %d, want 503", code)
+	}
+
+	// 1. First reconcile writes atomic .rut + endpoints.bin + pushes gen 1 over UDS.
+	snap1 := sampleSnapshotJSON("10.0.0.1")
+	res1, err := rec.ReconcileOnce(context.Background(), snap1)
+	if err != nil {
+		t.Fatalf("first ReconcileOnce failed: %v", err)
+	}
+	if !res1.Changed || res1.Generation != 1 || !res1.UdsPushed {
+		t.Fatalf("unexpected first result: %+v", res1)
+	}
+
+	// Verify /readyz flipped from 503 -> 200.
+	if code, _ := httpGet(t, handler, "/readyz"); code != http.StatusOK {
+		t.Fatalf("/readyz after first reconcile = %d, want 200", code)
+	}
+
+	// Verify atomic outputs on disk.
+	rutBytes1, err := os.ReadFile(outRut)
+	if err != nil || !strings.Contains(string(rutBytes1), "10.0.0.1:8080") {
+		t.Fatalf("unexpected .rut output (err=%v): %s", err, string(rutBytes1))
+	}
+	epBytes1, err := os.ReadFile(outEndpoints)
+	if err != nil {
+		t.Fatalf("read endpoints.bin: %v", err)
+	}
+	epDecoded1, err := snapshot.DecodeEndpointSnapshot(epBytes1)
+	if err != nil || epDecoded1.Generation != 1 || len(epDecoded1.Endpoints) != 1 {
+		t.Fatalf("unexpected endpoints.bin (err=%v): %+v", err, epDecoded1)
+	}
+
+	// 2. Identical snapshot is a no-op (generation stays 1, no duplicate UDS push).
+	resDup, err := rec.ReconcileOnce(context.Background(), snap1)
+	if err != nil {
+		t.Fatalf("duplicate ReconcileOnce failed: %v", err)
+	}
+	if resDup.Changed || resDup.Generation != 1 || resDup.UdsPushed {
+		t.Fatalf("expected no-op on identical snapshot, got %+v", resDup)
+	}
+	_, gens, _ := srv.snapshotStats()
+	if len(gens) != 1 {
+		t.Fatalf("expected 1 UDS push after identical snapshot, got %v", gens)
+	}
+
+	// 3. Updated snapshot bumps to gen 2 and pushes over UDS.
+	snap2 := sampleSnapshotJSON("10.0.0.2")
+	res2, err := rec.ReconcileOnce(context.Background(), snap2)
+	if err != nil {
+		t.Fatalf("second ReconcileOnce failed: %v", err)
+	}
+	if !res2.Changed || res2.Generation != 2 || !res2.UdsPushed {
+		t.Fatalf("unexpected second result: %+v", res2)
+	}
+	stAfter2 := rec.Status()
+	if stAfter2.LastAppliedGeneration != 2 {
+		t.Fatalf("LastAppliedGeneration = %d, want 2", stAfter2.LastAppliedGeneration)
+	}
+	rutBytes2, err := os.ReadFile(outRut)
+	if err != nil || !strings.Contains(string(rutBytes2), "10.0.0.2:8080") {
+		t.Fatalf("unexpected updated .rut output (err=%v): %s", err, string(rutBytes2))
+	}
+
+	// 4. Invalid snapshot fails closed (preserves gen 2, hash, and disk outputs).
+	if _, err := rec.ReconcileOnce(context.Background(), []byte(`{"unknownField": true}`)); err == nil {
+		t.Fatal("expected error for invalid snapshot, got nil")
+	}
+	stAfterInvalid := rec.Status()
+	if stAfterInvalid.LastAppliedGeneration != 2 || stAfterInvalid.LastSnapshotHash != stAfter2.LastSnapshotHash {
+		t.Fatalf("invalid snapshot mutated state: got %+v, want gen=2 hash=%s", stAfterInvalid, stAfter2.LastSnapshotHash)
+	}
+
+	// 5. UDS Nack fails closed (preserves gen 2, hash, and disk outputs).
+	srv.setForceNack(true, uds.StatusBusyRetiredFull)
+	snap3 := sampleSnapshotJSON("10.0.0.3")
+	if _, err := rec.ReconcileOnce(context.Background(), snap3); err == nil {
+		t.Fatal("expected error on UDS Nack, got nil")
+	}
+	stAfterNack := rec.Status()
+	if stAfterNack.LastAppliedGeneration != 2 || stAfterNack.LastSnapshotHash != stAfter2.LastSnapshotHash {
+		t.Fatalf("UDS Nack mutated state: got %+v, want gen=2 hash=%s", stAfterNack, stAfter2.LastSnapshotHash)
+	}
+	rutAfterNack, err := os.ReadFile(outRut)
+	if err != nil || string(rutAfterNack) != string(rutBytes2) {
+		t.Fatalf("UDS Nack overwrote previous good .rut file")
+	}
+
+	// 6. Verify /metrics exposition.
+	code, metricsBody := httpGet(t, handler, "/metrics")
+	if code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", code)
+	}
+	wantMetrics := []string{
+		"rut_gateway_reconciles_total 4",
+		"rut_gateway_reconcile_errors_total 2",
+		"rut_gateway_uds_pushes_total 3",
+		"rut_gateway_uds_push_errors_total 1",
+		"rut_gateway_last_applied_generation 2",
+		"rut_gateway_ready 1",
+	}
+	for _, line := range wantMetrics {
+		if !strings.Contains(metricsBody, line) {
+			t.Errorf("/metrics missing %q\nfull output:\n%s", line, metricsBody)
+		}
+	}
+}
+
+func TestWatchFileDebounceCoalescing(t *testing.T) {
+	dir := t.TempDir()
+	snapPath := filepath.Join(dir, "snapshot.json")
+	srv := newMockHotloadServer(t)
+
+	if err := os.WriteFile(snapPath, sampleSnapshotJSON("10.1.0.1"), 0o644); err != nil {
+		t.Fatalf("write initial snapshot: %v", err)
+	}
+
+	rec := NewReconciler(Config{
+		SnapshotFile:  snapPath,
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		PollInterval:  15 * time.Millisecond,
+		Debounce:      90 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- rec.WatchFile(ctx)
+	}()
+
+	// Rapidly overwrite the file multiple times within the debounce window.
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(snapPath, sampleSnapshotJSON("10.1.0.2"), 0o644); err != nil {
+		t.Fatalf("write update 2: %v", err)
+	}
+	time.Sleep(25 * time.Millisecond)
+	if err := os.WriteFile(snapPath, sampleSnapshotJSON("10.1.0.3"), 0o644); err != nil {
+		t.Fatalf("write update 3: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if rec.Status().Ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	activeGen, gens, lastEp := srv.snapshotStats()
+	if activeGen != 1 || len(gens) != 1 {
+		t.Fatalf("expected debounced coalescing into 1 push (gen 1), got activeGen=%d gens=%v", activeGen, gens)
+	}
+	if lastEp == nil || len(lastEp.Endpoints) != 1 {
+		t.Fatalf("unexpected pushed endpoints: %+v", lastEp)
+	}
+	wantAddr := [4]byte{10, 1, 0, 3}
+	if [4]byte(lastEp.Endpoints[0].Addr[:4]) != wantAddr {
+		t.Fatalf("expected coalesced final IP 10.1.0.3, got %v", lastEp.Endpoints[0].Addr[:4])
+	}
+}

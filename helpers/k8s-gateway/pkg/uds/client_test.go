@@ -1,0 +1,217 @@
+package uds
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/snapshot"
+)
+
+func startMockUdsServer(t *testing.T, handler func(conn net.Conn)) string {
+	t.Helper()
+	sockPath := filepath.Join(t.TempDir(), "hotload.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sockPath, err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+	})
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				handler(c)
+			}(conn)
+		}
+	}()
+	return sockPath
+}
+
+func readRequestFrame(t *testing.T, conn net.Conn) (snapshot.ControlHeader, []byte) {
+	t.Helper()
+	var hdrBuf [snapshot.HotloadFrameHeaderSize]byte
+	if _, err := io.ReadFull(conn, hdrBuf[:]); err != nil {
+		t.Errorf("server read header: %v", err)
+		return snapshot.ControlHeader{}, nil
+	}
+	payloadLen := binary.BigEndian.Uint32(hdrBuf[20:24])
+	full := make([]byte, snapshot.HotloadFrameHeaderSize+int(payloadLen))
+	copy(full[:snapshot.HotloadFrameHeaderSize], hdrBuf[:])
+	if payloadLen > 0 {
+		if _, err := io.ReadFull(conn, full[snapshot.HotloadFrameHeaderSize:]); err != nil {
+			t.Errorf("server read payload: %v", err)
+			return snapshot.ControlHeader{}, nil
+		}
+	}
+	hdr, payload, err := snapshot.DecodeControlFrame(full)
+	if err != nil {
+		t.Errorf("server decode request frame: %v", err)
+		return snapshot.ControlHeader{}, nil
+	}
+	return hdr, payload
+}
+
+func TestClientSendFrameAckAndPushEndpointSnapshot(t *testing.T) {
+	expectedPayload := []byte("RUTE-test-payload-v1")
+	var gotOp snapshot.ControlOp
+	var gotGen uint64
+	var gotPayload []byte
+
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		hdr, payload := readRequestFrame(t, conn)
+		gotOp = hdr.Op
+		gotGen = hdr.Generation
+		gotPayload = append([]byte(nil), payload...)
+
+		resp, err := snapshot.EncodeControlFrame(snapshot.ControlOpAck, StatusOk, hdr.Generation, nil)
+		if err != nil {
+			t.Errorf("encode ack: %v", err)
+			return
+		}
+		_, _ = conn.Write(resp)
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: time.Second}
+	if err := client.PushEndpointSnapshot(context.Background(), 42, expectedPayload); err != nil {
+		t.Fatalf("PushEndpointSnapshot failed: %v", err)
+	}
+	if gotOp != snapshot.ControlOpApplyEndpointSnapshot {
+		t.Fatalf("got op %d, want %d", gotOp, snapshot.ControlOpApplyEndpointSnapshot)
+	}
+	if gotGen != 42 {
+		t.Fatalf("got generation %d, want 42", gotGen)
+	}
+	if !bytes.Equal(gotPayload, expectedPayload) {
+		t.Fatalf("got payload %q, want %q", gotPayload, expectedPayload)
+	}
+}
+
+func TestClientSendFrameNack(t *testing.T) {
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		hdr, _ := readRequestFrame(t, conn)
+		resp, err := snapshot.EncodeControlFrame(
+			snapshot.ControlOpNack,
+			StatusNonMonotonicGeneration,
+			hdr.Generation,
+			nil,
+		)
+		if err != nil {
+			t.Errorf("encode nack: %v", err)
+			return
+		}
+		_, _ = conn.Write(resp)
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: time.Second}
+	hdr, err := client.SendFrame(context.Background(), snapshot.ControlOpApplyEndpointSnapshot, 7, []byte("abc"))
+	if err == nil {
+		t.Fatal("expected Nack error, got nil")
+	}
+	var nackErr *NackError
+	if !errors.As(err, &nackErr) {
+		t.Fatalf("expected *NackError, got %T: %v", err, err)
+	}
+	if nackErr.StatusCode != StatusNonMonotonicGeneration {
+		t.Fatalf("got status code %d, want %d", nackErr.StatusCode, StatusNonMonotonicGeneration)
+	}
+	if nackErr.Generation != 7 || hdr.Generation != 7 {
+		t.Fatalf("got generation %d / %d, want 7", nackErr.Generation, hdr.Generation)
+	}
+}
+
+func TestClientSendFrameGenerationMismatch(t *testing.T) {
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		hdr, _ := readRequestFrame(t, conn)
+		resp, err := snapshot.EncodeControlFrame(snapshot.ControlOpAck, StatusOk, hdr.Generation+1, nil)
+		if err != nil {
+			t.Errorf("encode ack: %v", err)
+			return
+		}
+		_, _ = conn.Write(resp)
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: time.Second}
+	_, err := client.SendFrame(context.Background(), snapshot.ControlOpApplyEndpointSnapshot, 5, []byte("abc"))
+	if !errors.Is(err, ErrGenerationMismatch) {
+		t.Fatalf("expected ErrGenerationMismatch, got %v", err)
+	}
+}
+
+func TestClientSendFrameCorruptedResponseChecksum(t *testing.T) {
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		hdr, _ := readRequestFrame(t, conn)
+		resp, err := snapshot.EncodeControlFrame(snapshot.ControlOpAck, StatusOk, hdr.Generation, []byte("ok"))
+		if err != nil {
+			t.Errorf("encode ack: %v", err)
+			return
+		}
+		// Flip a bit in the SHA-256 digest field (bytes 24..55).
+		resp[24] ^= 0xff
+		_, _ = conn.Write(resp)
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: time.Second}
+	_, err := client.SendFrame(context.Background(), snapshot.ControlOpApplyEndpointSnapshot, 3, []byte("payload"))
+	if !errors.Is(err, snapshot.ErrFrameChecksumMismatch) {
+		t.Fatalf("expected ErrFrameChecksumMismatch, got %v", err)
+	}
+}
+
+func TestClientSendFrameDeadlineTimeout(t *testing.T) {
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		_, _ = readRequestFrame(t, conn)
+		// Stall without replying until test cleanup.
+		<-unblock
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: 80 * time.Millisecond}
+	start := time.Now()
+	_, err := client.SendFrame(context.Background(), snapshot.ControlOpApplyEndpointSnapshot, 1, []byte("payload"))
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected timeout error, got nil")
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected net timeout error, got %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("timeout took too long: %v", elapsed)
+	}
+}
+
+func TestClientSendFrameOversizedResponsePayloadRejected(t *testing.T) {
+	sockPath := startMockUdsServer(t, func(conn net.Conn) {
+		hdr, _ := readRequestFrame(t, conn)
+		resp, err := snapshot.EncodeControlFrame(snapshot.ControlOpAck, StatusOk, hdr.Generation, nil)
+		if err != nil {
+			t.Errorf("encode ack: %v", err)
+			return
+		}
+		// Claim a response payload exceeding MaxPayloadBytes.
+		binary.BigEndian.PutUint32(resp[20:24], MaxPayloadBytes+1)
+		_, _ = conn.Write(resp)
+	})
+
+	client := &Client{SocketPath: sockPath, Timeout: time.Second}
+	_, err := client.SendFrame(context.Background(), snapshot.ControlOpApplyEndpointSnapshot, 9, []byte("payload"))
+	if !errors.Is(err, ErrOversizedPayload) {
+		t.Fatalf("expected ErrOversizedPayload, got %v", err)
+	}
+}
