@@ -1190,6 +1190,81 @@ void activate_native_program(const NativeProgram& p) {
     publish_native_program_registries(p, nullptr);
 }
 
+[[nodiscard]] bool native_program_registries_compatible(const NativeProgram& active,
+                                                        const NativeProgram& candidate) {
+    const RouteConfig& a = active.config;
+    const RouteConfig& b = candidate.config;
+
+    if (range_int{a.cache_instance_count}.value() != range_int{b.cache_instance_count}.value())
+        return false;
+    checked_index_range<RouteConfig::kMaxCacheInstances> cache_slots{};
+    if (!decltype(cache_slots)::try_make(range_int{a.cache_instance_count}.value(), &cache_slots))
+        return false;
+    for (const auto idx : cache_slots) {
+        const auto& ea = idx.at(a.cache_instances);
+        const auto& eb = idx.at(b.cache_instances);
+        range_int<0, sizeof(ea.name) + 1> name_len{};
+        if (range_int{ea.name_len}.value() != range_int{eb.name_len}.value() ||
+            !name_len.try_set(range_int{ea.name_len}.value()) ||
+            range_int{ea.capacity}.value() != range_int{eb.capacity}.value() ||
+            (name_len.value() > 0 && memcmp(ea.name, eb.name, name_len.to_u64()) != 0))
+            return false;
+    }
+
+    if (range_int{a.hash_instance_count}.value() != range_int{b.hash_instance_count}.value())
+        return false;
+    checked_index_range<RouteConfig::kMaxHashInstances> hash_slots{};
+    if (!decltype(hash_slots)::try_make(range_int{a.hash_instance_count}.value(), &hash_slots))
+        return false;
+    for (const auto idx : hash_slots) {
+        const auto& ea = idx.at(a.hash_instances);
+        const auto& eb = idx.at(b.hash_instances);
+        range_int<0, sizeof(ea.name) + 1> name_len{};
+        if (range_int{ea.name_len}.value() != range_int{eb.name_len}.value() ||
+            !name_len.try_set(range_int{ea.name_len}.value()) ||
+            range_int{ea.capacity}.value() != range_int{eb.capacity}.value() ||
+            range_int{ea.max_key_bytes}.value() != range_int{eb.max_key_bytes}.value() ||
+            ea.key_kind != eb.key_kind ||
+            (name_len.value() > 0 && memcmp(ea.name, eb.name, name_len.to_u64()) != 0))
+            return false;
+    }
+
+    if (range_int{a.gauge_instance_count}.value() != range_int{b.gauge_instance_count}.value())
+        return false;
+    checked_index_range<RouteConfig::kMaxGaugeInstances> gauge_slots{};
+    if (!decltype(gauge_slots)::try_make(range_int{a.gauge_instance_count}.value(), &gauge_slots))
+        return false;
+    for (const auto idx : gauge_slots) {
+        const auto& ea = idx.at(a.gauge_instances);
+        const auto& eb = idx.at(b.gauge_instances);
+        range_int<0, sizeof(ea.name) + 1> name_len{};
+        if (range_int{ea.name_len}.value() != range_int{eb.name_len}.value() ||
+            !name_len.try_set(range_int{ea.name_len}.value()) ||
+            range_int{ea.capacity}.value() != range_int{eb.capacity}.value() ||
+            (name_len.value() > 0 && memcmp(ea.name, eb.name, name_len.to_u64()) != 0))
+            return false;
+    }
+
+    if (range_int{a.set_instance_count}.value() != range_int{b.set_instance_count}.value())
+        return false;
+    checked_index_range<RouteConfig::kMaxSetInstances> set_slots{};
+    if (!decltype(set_slots)::try_make(range_int{a.set_instance_count}.value(), &set_slots))
+        return false;
+    for (const auto idx : set_slots) {
+        const auto& ea = idx.at(a.set_instances);
+        const auto& eb = idx.at(b.set_instances);
+        range_int<0, sizeof(ea.name) + 1> name_len{};
+        if (range_int{ea.name_len}.value() != range_int{eb.name_len}.value() ||
+            !name_len.try_set(range_int{ea.name_len}.value()) ||
+            range_int{ea.capacity}.value() != range_int{eb.capacity}.value() ||
+            ea.kind != eb.kind ||
+            (name_len.value() > 0 && memcmp(ea.name, eb.name, name_len.to_u64()) != 0))
+            return false;
+    }
+
+    return true;
+}
+
 [[nodiscard]] NativeProgramRegistrySnapshot snapshot_native_program_registries() {
     NativeProgramRegistrySnapshot snap{};
     {

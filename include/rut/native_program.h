@@ -55,6 +55,8 @@ struct NativeProgramRegistrySnapshot {
     u64 set_births[RouteConfig::kMaxSetInstances]{};
 };
 void activate_native_program(const NativeProgram& program);
+[[nodiscard]] bool native_program_registries_compatible(const NativeProgram& active,
+                                                        const NativeProgram& candidate);
 [[nodiscard]] NativeProgramRegistrySnapshot snapshot_native_program_registries();
 void restore_native_program_registries(const NativeProgram& program,
                                        const NativeProgramRegistrySnapshot& snapshot);

@@ -5035,3 +5035,71 @@ TEST(native_program, restore_registries_preserves_hash_birth_generation_on_faile
     CHECK_EQ(reg.owner.load(std::memory_order_acquire), reinterpret_cast<uintptr_t>(active.p));
     CHECK_EQ(reg.birth_generations[0].load(std::memory_order_acquire), kInitialBirth);
 }
+
+TEST(native_program, native_program_registries_compatible_detects_schema_and_removal) {
+    Program a;
+    Program b;
+    REQUIRE(a.p && b.p);
+
+    // Identical Cache/Hash/Gauge/CidrSet declarations -> compatible.
+    a.p->config.cache_instance_count = 1;
+    memcpy(a.p->config.cache_instances[0].name, "resp_cache", 10);
+    a.p->config.cache_instances[0].name_len = 10;
+    a.p->config.cache_instances[0].capacity = 128;
+
+    a.p->config.hash_instance_count = 1;
+    memcpy(a.p->config.hash_instances[0].name, "sessions", 8);
+    a.p->config.hash_instances[0].name_len = 8;
+    a.p->config.hash_instances[0].capacity = 64;
+    a.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    a.p->config.hash_instances[0].max_key_bytes = 64;
+
+    a.p->config.gauge_instance_count = 1;
+    memcpy(a.p->config.gauge_instances[0].name, "inflight", 8);
+    a.p->config.gauge_instances[0].name_len = 8;
+    a.p->config.gauge_instances[0].capacity = 32;
+
+    a.p->config.set_instance_count = 1;
+    memcpy(a.p->config.set_instances[0].name, "allowlist", 9);
+    a.p->config.set_instances[0].name_len = 9;
+    a.p->config.set_instances[0].capacity = 256;
+    a.p->config.set_instances[0].kind = 1;
+
+    b.p->config.cache_instance_count = a.p->config.cache_instance_count;
+    b.p->config.cache_instances[0] = a.p->config.cache_instances[0];
+    b.p->config.hash_instance_count = a.p->config.hash_instance_count;
+    b.p->config.hash_instances[0] = a.p->config.hash_instances[0];
+    b.p->config.gauge_instance_count = a.p->config.gauge_instance_count;
+    b.p->config.gauge_instances[0] = a.p->config.gauge_instances[0];
+    b.p->config.set_instance_count = a.p->config.set_instance_count;
+    b.p->config.set_instances[0] = a.p->config.set_instances[0];
+
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
+
+    // Removing a Hash declaration -> incompatible.
+    b.p->config.hash_instance_count = 0;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instance_count = 1;
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
+
+    // Changing Hash capacity -> incompatible.
+    b.p->config.hash_instances[0].capacity = 128;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instances[0].capacity = 64;
+
+    // Changing Hash key_kind -> incompatible.
+    b.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::I64);
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+
+    // Changing Cache name -> incompatible.
+    b.p->config.cache_instances[0].name[0] = 'x';
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.cache_instances[0].name[0] = 'r';
+
+    // Changing CidrSet kind -> incompatible.
+    b.p->config.set_instances[0].kind = 0;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.set_instances[0].kind = 1;
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
+}

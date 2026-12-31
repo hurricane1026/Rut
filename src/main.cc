@@ -961,20 +961,21 @@ struct LiveProgramHotload {
         reclaim_pins_pending = false;
     }
 
-    void restore_active_registries() noexcept {
+    [[nodiscard]] const NativeProgram* active_native_program() const noexcept {
         range_int<0, kMaxProgramSlots> idx{};
         if (idx.try_set(active_slot.value()) && slots[idx.index()].program) {
+            return slots[idx.index()].program.get();
+        }
+        return startup_program;
+    }
+
+    void restore_active_registries() noexcept {
+        const NativeProgram* const kActive = active_native_program();
+        if (kActive != nullptr) {
             if (has_active_registry_snapshot) {
-                restore_native_program_registries(*slots[idx.index()].program,
-                                                  active_registry_snapshot);
+                restore_native_program_registries(*kActive, active_registry_snapshot);
             } else {
-                activate_native_program(*slots[idx.index()].program);
-            }
-        } else if (startup_program != nullptr) {
-            if (has_active_registry_snapshot) {
-                restore_native_program_registries(*startup_program, active_registry_snapshot);
-            } else {
-                activate_native_program(*startup_program);
+                activate_native_program(*kActive);
             }
         }
         has_active_registry_snapshot = false;
@@ -1035,6 +1036,12 @@ struct LiveProgramHotload {
             loaded->destroy();
             return HotloadUdsStatus::InvalidSnapshot;
         }
+        const NativeProgram* const kActiveProgram = active_native_program();
+        if (kActiveProgram != nullptr &&
+            !native_program_registries_compatible(*kActiveProgram, *loaded)) {
+            loaded->destroy();
+            return HotloadUdsStatus::InvalidSnapshot;
+        }
 
         range_int<0, kMaxProgramSlots> slot_idx{};
         if (!slot_idx.try_set(free_slot.value())) {
@@ -1061,11 +1068,22 @@ struct LiveProgramHotload {
         if (generation != 0u && generation != coordinator.candidate_generation())
             return HotloadUdsStatus::GenerationMismatch;
 
-        active_registry_snapshot = snapshot_native_program_registries();
-        has_active_registry_snapshot = true;
         range_int<0, kMaxProgramSlots> slot_idx{};
+        const NativeProgram* const kActiveProgram = active_native_program();
         if (slot_idx.try_set(staged_slot.value()) && slots[slot_idx.index()].program) {
-            activate_native_program(*slots[slot_idx.index()].program);
+            if (kActiveProgram != nullptr &&
+                !native_program_registries_compatible(*kActiveProgram,
+                                                      *slots[slot_idx.index()].program)) {
+                return HotloadUdsStatus::InvalidSnapshot;
+            }
+            active_registry_snapshot = snapshot_native_program_registries();
+            has_active_registry_snapshot = true;
+            if (kActiveProgram != nullptr) {
+                restore_native_program_registries(*slots[slot_idx.index()].program,
+                                                  active_registry_snapshot);
+            } else {
+                activate_native_program(*slots[slot_idx.index()].program);
+            }
         }
 
         const HotloadStatus kBegin = coordinator.begin_commit();
