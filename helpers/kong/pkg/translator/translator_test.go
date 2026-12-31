@@ -86,7 +86,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
             {"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false, "hide_credentials": true}},
             {"name": "acl", "config": {"allow": ["orders"]}},
             {"name": "ip-restriction", "config": {"allow": ["127.0.0.0/8"]}},
-            {"name": "rate-limiting", "config": {"minute": 60, "policy": "local"}},
+            {"name": "rate-limiting", "config": {"minute": 60, "policy": "local", "limit_by": "ip"}},
             {"name": "cors", "config": {"origins": ["https://app.example.com"], "methods": ["GET", "POST"], "credentials": true, "max_age": 600}},
             {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
             {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": true}}
@@ -136,7 +136,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseConfig failed: %v", err)
 	}
-	res, err := Translate(cfg, Options{ListenAddr: "127.0.0.1:8080", AllowSegmentPrefixPaths: true})
+	res, err := Translate(cfg, Options{ListenAddr: "127.0.0.1:8080", AllowSegmentPrefixPaths: true, AllowGcraRateLimiting: true})
 	if err != nil {
 		t.Fatalf("Translate failed: %v (diags=%+v)", err, res.Diagnostics)
 	}
@@ -567,14 +567,65 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("missing Content-Type header in:\n%s", res.RutSource)
 		}
 	})
+
+	t.Run("service URL preserves percent-encoded path", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000/base%2Ftenant",
+				"routes": [{"name": "r", "paths": ["/"], "preserve_host": true}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `target_transform: { strip_prefix: "/", replace_prefix: "/base%2Ftenant/", mode: .rawPrefix }`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("ip-restriction message encodes exact-byte b literal", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"plugins": [{"name": "ip-restriction", "config": {"deny": ["10.0.0.0/8"], "message": "line1\n\"quoted\""}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `return response(403, body: b"line1\n\"quoted\"")`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
 	cases := []struct {
-		name               string
-		json               string
-		wantCode           string
-		allowSegmentPrefix bool
+		name                  string
+		json                  string
+		wantCode              string
+		allowSegmentPrefix    bool
+		allowGcraRateLimiting bool
 	}{
 		{
 			name:     "unknown json field",
@@ -650,6 +701,30 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_LIMIT_BY",
+		},
+		{
+			name: "rate-limiting omitted limit_by defaults to consumer rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "rate-limiting", "config": {"minute": 10}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_LIMIT_BY",
+		},
+		{
+			name: "rate-limiting gcra rejected by default",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "rate-limiting", "config": {"minute": 10, "limit_by": "ip"}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
 		},
 		{
 			name: "key-auth default key_in_query rejected",
@@ -845,19 +920,21 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			name: "rate-limiting multi-path route rejected",
 			json: `{
 				"_format_version": "3.0",
-				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a", "/b"], "methods": ["GET"], "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}]}]}]
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a", "/b"], "methods": ["GET"], "plugins": [{"name": "rate-limiting", "config": {"minute": 3, "limit_by": "ip"}}]}]}]
 			}`,
-			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
-			allowSegmentPrefix: true,
+			wantCode:              "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix:    true,
+			allowGcraRateLimiting: true,
 		},
 		{
 			name: "rate-limiting with proxy-cache omitted methods rejected",
 			json: `{
 				"_format_version": "3.0",
-				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a"], "preserve_host": true, "plugins": [{"name": "rate-limiting", "config": {"minute": 3}}, {"name": "proxy-cache", "config": {"cache_ttl": 10}}]}]}]
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/a"], "preserve_host": true, "plugins": [{"name": "rate-limiting", "config": {"minute": 3, "limit_by": "ip"}}, {"name": "proxy-cache", "config": {"cache_ttl": 10}}]}]}]
 			}`,
-			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
-			allowSegmentPrefix: true,
+			wantCode:              "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix:    true,
+			allowGcraRateLimiting: true,
 		},
 		{
 			name: "consistent-hashing hash_fallback rejected",
@@ -907,28 +984,30 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{
 					"name": "s",
 					"url": "http://127.0.0.1:9000",
-					"plugins": [{"name": "rate-limiting", "config": {"minute": 3}}],
+					"plugins": [{"name": "rate-limiting", "config": {"minute": 3, "limit_by": "ip"}}],
 					"routes": [
 						{"name": "r1", "paths": ["/a"], "methods": ["GET"]},
 						{"name": "r2", "paths": ["/b"], "methods": ["GET"]}
 					]
 				}]
 			}`,
-			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
-			allowSegmentPrefix: true,
+			wantCode:              "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix:    true,
+			allowGcraRateLimiting: true,
 		},
 		{
 			name: "global rate-limiting inherited by two routes rejected",
 			json: `{
 				"_format_version": "3.0",
-				"plugins": [{"name": "rate-limiting", "config": {"minute": 3}}],
+				"plugins": [{"name": "rate-limiting", "config": {"minute": 3, "limit_by": "ip"}}],
 				"services": [
 					{"name": "s1", "url": "http://127.0.0.1:9000", "routes": [{"name": "r1", "paths": ["/a"], "methods": ["GET"]}]},
 					{"name": "s2", "url": "http://127.0.0.1:9001", "routes": [{"name": "r2", "paths": ["/b"], "methods": ["GET"]}]}
 				]
 			}`,
-			wantCode:           "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
-			allowSegmentPrefix: true,
+			wantCode:              "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
+			allowSegmentPrefix:    true,
+			allowGcraRateLimiting: true,
 		},
 		{
 			name: "request-transformer template expression rejected",
@@ -1012,7 +1091,10 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
-			res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: tc.allowSegmentPrefix})
+			res, err := Translate(cfg, Options{
+				AllowSegmentPrefixPaths: tc.allowSegmentPrefix,
+				AllowGcraRateLimiting:   tc.allowGcraRateLimiting,
+			})
 			if err == nil {
 				t.Fatalf("expected diagnostic %s, got success:\n%s", tc.wantCode, res.RutSource)
 			}

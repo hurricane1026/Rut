@@ -23,8 +23,8 @@ idiomatic `.rut` source code.
 | `request-termination` | `return response(status, body: b"...")` (exact-byte literal) + `chain after` `resp.set("Content-Type", ...)` when `content_type` is set |
 | `key-auth` + `consumers` | Header-only lookup across every configured `key_names` entry (`key_in_query: false` required), optional `hide_credentials`, `anonymous` fallback, trusted `X-Consumer-Username` / `X-Consumer-Custom-ID`, scrubs `X-Consumer-ID` / `X-Credential-Identifier` / `X-Anonymous` / `X-Anonymous-Consumer` / `X-Consumer-Groups` |
 | `acl` | Enforced after `key-auth` against consumer groups (`allow` / `deny`), `403` on mismatch |
-| `ip-restriction` | `ipInCidr(req.remoteAddr, "...")` allow/deny guards |
-| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (`limit_by: "consumer"` and multi-route/inherited scopes fail closed) |
+| `ip-restriction` | `ipInCidr(req.remoteAddr, "...")` allow/deny guards (exact-byte `b"..."` message literal) |
+| `rate-limiting` | `@rateLimit(limit: N, window: 1s\|1m\|1h, burst: N, by: ip, scope: global)` (requires explicit `limit_by: "ip"` and `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by` and multi-route/inherited scopes fail closed) |
 | `cors` | `OPTIONS` preflight `204` (only with `Origin` + `Access-Control-Request-Method`, else `404`; routes accepting `OPTIONS` fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` omitted; multi-origin and `credentials: true` with `*`/omitted origin fail closed) |
 | `proxy-cache` | `@cache(ttl: Ns)` on `GET` routes (plus uncached fallback `route` when `methods` is omitted; `request_method`/`response_code`/`content_type` filters fail closed) |
 | `correlation-id` | `uuid()` generation when absent + optional `chain after` downstream echo |
@@ -40,6 +40,7 @@ go build ./cmd/rut-kong-translate
   --out-rut gateway.rut \
   --listen 127.0.0.1:8080
 # Pass --allow-segment-prefix-paths to accept non-root paths (Rut normalizes trailing slashes and uses segment-prefix matching)
+# Pass --allow-gcra-rate-limiting to lower Kong rate-limiting to Rut continuous GCRA @rateLimit
 ```
 
 ## Verification

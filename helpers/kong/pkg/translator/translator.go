@@ -37,8 +37,12 @@ type Options struct {
 	// HashSeed overrides DefaultHashSeed for consistent-hashing upstreams.
 	HashSeed string
 	// AllowSegmentPrefixPaths allows non-root paths without a trailing '/'
-	// (Kong uses byte-prefix matching; Rut uses segment-prefix matching).
+	// (Kong uses byte-prefix matching; Rut normalizes trailing slashes and uses
+	// segment-prefix matching).
 	AllowSegmentPrefixPaths bool
+	// AllowGcraRateLimiting allows lowering Kong rate-limiting plugins to Rut's
+	// continuous GCRA @rateLimit instead of Kong's calendar-aligned fixed window.
+	AllowGcraRateLimiting bool
 }
 
 // Diagnostic describes a fail-closed validation or translation error.
@@ -483,6 +487,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			if !preserveHost && eff.proxyCache != nil && eff.requestTermination == nil {
 				addDiag(rloc+".preserve_host", "UNSUPPORTED_PRESERVE_HOST",
 					fmt.Sprintf("route %q sets preserve_host=false (default) with proxy-cache, which would emit req.set(\"Host\", ...) and bypass Rut @cache; set preserve_host: true", rt.Name))
+			}
+			if eff.rateLimiting != nil && !opts.AllowGcraRateLimiting {
+				addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
+					fmt.Sprintf("route %q uses rate-limiting, but Rut @rateLimit uses continuous GCRA token replenishment instead of Kong calendar-aligned fixed-window counters; pass --allow-gcra-rate-limiting / Options{AllowGcraRateLimiting: true} to opt in", rt.Name))
 			}
 			if up.algorithm == "consistent-hashing" && up.hashOn == "header" && eff.requestTermination == nil {
 				if source := mutatedHashHeaderSource(up.hashOnHeader, eff, preserveHost); source != "" {
@@ -1206,9 +1214,12 @@ func parseEffectivePlugins(
 					fmt.Sprintf("rate-limiting policy %q unsupported in standalone translator (only local)", cfg.Policy))
 				continue
 			}
-			if cfg.LimitBy != "" && cfg.LimitBy != "ip" {
+			if cfg.LimitBy == "" {
+				cfg.LimitBy = "consumer"
+			}
+			if cfg.LimitBy != "ip" {
 				addDiag(ploc+".limit_by", "UNSUPPORTED_LIMIT_BY",
-					fmt.Sprintf("rate-limiting limit_by %q unsupported (only ip supported; @rateLimit evaluates before handler authentication)", cfg.LimitBy))
+					fmt.Sprintf("rate-limiting limit_by %q unsupported (only explicit \"ip\" supported; Kong defaults to \"consumer\", and @rateLimit evaluates before handler authentication)", cfg.LimitBy))
 				continue
 			}
 			eff.rateLimiting = &cfg
@@ -1429,8 +1440,8 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 			conds = append(conds, fmt.Sprintf("ipInCidr(req.remoteAddr, %q)", cidr))
 		}
 		if cfg.Message != "" {
-			b.WriteString(fmt.Sprintf("    guard %s else { return response(%d, body: %q) }\n",
-				strings.Join(conds, " || "), status, cfg.Message))
+			b.WriteString(fmt.Sprintf("    guard %s else { return response(%d, body: %s) }\n",
+				strings.Join(conds, " || "), status, formatRutByteLiteral(cfg.Message)))
 		} else {
 			b.WriteString(fmt.Sprintf("    guard %s else { return %d }\n",
 				strings.Join(conds, " || "), status))
@@ -1440,8 +1451,8 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 		for _, raw := range cfg.Deny {
 			cidr, _ := normalizeCIDR(raw)
 			if cfg.Message != "" {
-				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return response(%d, body: %q) }\n",
-					cidr, status, cfg.Message))
+				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return response(%d, body: %s) }\n",
+					cidr, status, formatRutByteLiteral(cfg.Message)))
 			} else {
 				b.WriteString(fmt.Sprintf("    guard !ipInCidr(req.remoteAddr, %q) else { return %d }\n",
 					cidr, status))
@@ -1667,7 +1678,7 @@ func resolveServiceEndpoint(svc model.Service) (proto, host string, port int, pa
 		} else {
 			port = 80
 		}
-		path = u.Path
+		path = u.EscapedPath()
 		return proto, host, port, path, nil
 	}
 	proto = svc.Protocol

@@ -297,7 +297,7 @@ def build_classic_kong_config(ports):
                         "methods": ["GET"],
                         "strip_path": False,
                         "plugins": [
-                            {"name": "rate-limiting", "config": {"minute": 3, "policy": "local"}}
+                            {"name": "rate-limiting", "config": {"minute": 3, "policy": "local", "limit_by": "ip"}}
                         ],
                     },
                     {
@@ -394,6 +394,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 [
                     translator_bin,
                     "--allow-segment-prefix-paths",
+                    "--allow-gcra-rate-limiting",
                     "--input",
                     str(kong_json),
                     "--out-rut",

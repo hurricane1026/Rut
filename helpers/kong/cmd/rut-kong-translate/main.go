@@ -19,6 +19,7 @@ func main() {
 	hashSeed := flag.String("hash-seed", "", "Optional 32-char lowercase hex seed for consistent-hashing upstreams")
 	reportPath := flag.String("report", "", "Optional path to write JSON translation summary")
 	allowSegmentPrefix := flag.Bool("allow-segment-prefix-paths", false, "Allow non-root paths using Rut segment-prefix matching and trailing-slash normalization instead of Kong byte-prefix matching")
+	allowGcraRateLimiting := flag.Bool("allow-gcra-rate-limiting", false, "Allow lowering Kong rate-limiting plugins to Rut continuous GCRA @rateLimit instead of Kong calendar-aligned fixed-window counters")
 	flag.Parse()
 
 	if *inputPath == "" {
@@ -42,6 +43,7 @@ func main() {
 		ListenAddr:              *listenAddr,
 		HashSeed:                *hashSeed,
 		AllowSegmentPrefixPaths: *allowSegmentPrefix,
+		AllowGcraRateLimiting:   *allowGcraRateLimiting,
 	})
 	if *reportPath != "" && res != nil {
 		repBytes, _ := json.MarshalIndent(res, "", "  ")

@@ -126,7 +126,7 @@
           "methods": ["GET"],
           "strip_path": false,
           "plugins": [
-            { "name": "rate-limiting", "config": { "minute": 60, "policy": "local" } }
+            { "name": "rate-limiting", "config": { "minute": 60, "policy": "local", "limit_by": "ip" } }
           ]
         }
       ]
