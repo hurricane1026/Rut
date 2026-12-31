@@ -594,10 +594,48 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			wantCode: "OVERLAPPING_HEADER_ROUTE",
 		},
 		{
+			name: "overlapping header route shadows trailing-slash canonical duplicate",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "hdr", "paths": ["/api"], "headers": {"X-Variant": ["blue"]}},
+						{"name": "fallback", "paths": ["/api/"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HEADER_ROUTE",
+		},
+		{
+			name: "duplicate route key across trailing slash canonicalization",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r1", "paths": ["/api"], "methods": ["GET"]},
+						{"name": "r2", "paths": ["/api/"], "methods": ["GET"]}
+					]
+				}]
+			}`,
+			wantCode: "DUPLICATE_ROUTE_KEY",
+		},
+		{
 			name: "service connect_timeout rejected",
 			json: `{
 				"_format_version": "3.0",
 				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "connect_timeout": 1000, "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+		},
+		{
+			name: "service explicit connect_timeout zero rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "connect_timeout": 0, "routes": [{"paths": ["/"]}]}]
 			}`,
 			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
 		},

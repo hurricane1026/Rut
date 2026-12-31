@@ -26,9 +26,9 @@ type Service struct {
 	Host           string   `json:"host,omitempty"`
 	Port           int      `json:"port,omitempty"`
 	Path           string   `json:"path,omitempty"`
-	ConnectTimeout int      `json:"connect_timeout,omitempty"`
-	ReadTimeout    int      `json:"read_timeout,omitempty"`
-	WriteTimeout   int      `json:"write_timeout,omitempty"`
+	ConnectTimeout *int     `json:"connect_timeout,omitempty"`
+	ReadTimeout    *int     `json:"read_timeout,omitempty"`
+	WriteTimeout   *int     `json:"write_timeout,omitempty"`
 	Retries        *int     `json:"retries,omitempty"`
 	Routes         []Route  `json:"routes,omitempty"`
 	Plugins        []Plugin `json:"plugins,omitempty"`

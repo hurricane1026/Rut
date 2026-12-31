@@ -479,10 +479,8 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             assert edata["corr_id"] == "client-corr-42", f"correlation-id preserve failed: {edata['corr_id']}"
             assert elower.get("x-request-id") == "client-corr-42", f"correlation-id echo failed: {elower}"
 
-            # 3c. Account for the extra authenticated calls above (8 + 2 = 10; 3:1 ratio -> 7:3 or 8:2 depending on phase)
-            # Check exact 3:1:0 ratio on a fresh offset window by asserting w3==0 and sum==10
-            assert origin_counts["w3"] == 0 and sum(origin_counts.values()) == 8
-            results.append(f"weighted LB (w3=0) + multi key_names + strip_path + preserve_host + auth/acl + transformers + correlation-id: OK ({origin_counts})")
+            assert origin_counts == {"w1": 6, "w2": 2, "w3": 0}, f"weighted LB mismatch: {origin_counts}"
+            results.append(f"weighted LB (3:1:0) + multi key_names + strip_path + preserve_host + auth/acl + transformers + correlation-id: OK ({origin_counts})")
 
             # 4. CORS preflight OPTIONS
             st, hdrs, _ = http_req(listen_port, "OPTIONS", "/api/orders/")

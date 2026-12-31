@@ -323,19 +323,19 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			continue
 		}
 		transportUnsupported := false
-		if svc.ConnectTimeout != 0 {
+		if svc.ConnectTimeout != nil {
 			addDiag(sloc+".connect_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
-				fmt.Sprintf("service %q connect_timeout=%d is not supported by the translator", svc.Name, svc.ConnectTimeout))
+				fmt.Sprintf("service %q connect_timeout=%d is not supported by the translator", svc.Name, *svc.ConnectTimeout))
 			transportUnsupported = true
 		}
-		if svc.ReadTimeout != 0 {
+		if svc.ReadTimeout != nil {
 			addDiag(sloc+".read_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
-				fmt.Sprintf("service %q read_timeout=%d is not supported by the translator", svc.Name, svc.ReadTimeout))
+				fmt.Sprintf("service %q read_timeout=%d is not supported by the translator", svc.Name, *svc.ReadTimeout))
 			transportUnsupported = true
 		}
-		if svc.WriteTimeout != 0 {
+		if svc.WriteTimeout != nil {
 			addDiag(sloc+".write_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
-				fmt.Sprintf("service %q write_timeout=%d is not supported by the translator", svc.Name, svc.WriteTimeout))
+				fmt.Sprintf("service %q write_timeout=%d is not supported by the translator", svc.Name, *svc.WriteTimeout))
 			transportUnsupported = true
 		}
 		if svc.Retries != nil {
@@ -715,7 +715,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		if rs.plugins.cors != nil {
 			for _, h := range hosts {
 				for _, p := range paths {
-					rk := routeKey{host: h, method: "OPTIONS", path: p}
+					rk := routeKey{host: h, method: "OPTIONS", path: canonicalRoutePath(p)}
 					if _, exists := seenRouteKeys[rk]; !exists {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
 						selfPreflight[rk] = true
@@ -739,7 +739,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							fmt.Sprintf("route %q path %q must start with '/'", rs.route.Name, p))
 						continue
 					}
-					rk := routeKey{host: h, method: methodUpper, path: p}
+					rk := routeKey{host: h, method: methodUpper, path: canonicalRoutePath(p)}
 					if methodUpper == "OPTIONS" && selfPreflight[rk] {
 						continue
 					}
@@ -1615,12 +1615,19 @@ func hasHeaderPredicate(headers map[string][]string) bool {
 	return false
 }
 
+func canonicalRoutePath(path string) string {
+	trimmed := strings.TrimRight(path, "/")
+	if trimmed == "" {
+		return "/"
+	}
+	return trimmed
+}
+
 func routePathCovers(fallbackPath, candidatePath string) bool {
-	if fallbackPath == "/" || fallbackPath == candidatePath {
+	normFallback := canonicalRoutePath(fallbackPath)
+	normCandidate := canonicalRoutePath(candidatePath)
+	if normFallback == "/" || normFallback == normCandidate {
 		return true
 	}
-	if strings.HasSuffix(fallbackPath, "/") {
-		return strings.HasPrefix(candidatePath, fallbackPath)
-	}
-	return strings.HasPrefix(candidatePath, fallbackPath+"/")
+	return strings.HasPrefix(normCandidate, normFallback+"/")
 }
