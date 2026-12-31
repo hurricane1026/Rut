@@ -2880,6 +2880,11 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"methods": ["GET"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["*"], "exposed_headers": ["X-Ok\r\nX-Bad"]}}]}]}]}`,
 			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
 		},
+		{
+			name:     "correlation-id header_name Host rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "preserve_host": false, "plugins": [{"name": "correlation-id", "config": {"header_name": "Host", "generator": "uuid"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_CORRELATION_ID_HOST_HEADER",
+		},
 	}
 
 	for _, tc := range cases {

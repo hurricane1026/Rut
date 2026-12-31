@@ -105,6 +105,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   (`UNSUPPORTED_CORRELATION_ID_GENERATOR`; Kong defaults to `"uuid#counter"`),
   `correlation-id` `header_name` colliding with `key-auth`/`acl` identity or
   credential headers (`UNSUPPORTED_CORRELATION_ID_AUTH_HEADER_CONFLICT`),
+  `correlation-id` `header_name: "Host"` (`UNSUPPORTED_CORRELATION_ID_HOST_HEADER`;
+  `req.header("Host")` reads the original request and would overwrite the
+  service `Host` rewrite),
   `key-auth` `anonymous` combined with `correlation-id` or a
   `request-transformer` mutating `X-Anonymous` / `X-Anonymous-Consumer`
   (`UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET`, due to Rut's 2-effect
@@ -144,7 +147,7 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | `rate-limiting` (`local`, `second`/`minute`/`hour`, explicit `limit_by: "ip"`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (requires `--allow-gcra-rate-limiting`; omitted/`"consumer"` `limit_by`, multi-route/inherited scopes, and combinations with pre-metering guards fail closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
 | `cors` | Explicit `OPTIONS` preflight (`204` only when `Origin` + `Access-Control-Request-Method` present, else `404`; routes accepting `OPTIONS` and conflicting shared/overlapping preflight policies fail closed) + `chain after` CORS headers (reflects `Access-Control-Request-Headers` when `headers` is omitted; regex origins, multi-origin, and `credentials: true` with `*`/omitted origin fail closed) | Verified (`204` preflight + reflected `Access-Control-Allow-Headers` + non-preflight `404`) |
 | `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted (requires `--allow-broad-proxy-cache`; explicit `request_method` / `response_code` / `content_type` filters fail closed) | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
-| `correlation-id` (explicit `generator: "uuid"`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` ops targeting the correlation header; unrelated transformer headers stay pre-guard; 2+ transformer effects on the correlation header, omitted/`"uuid#counter"` generator, and `echo_downstream: true` fail closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
+| `correlation-id` (explicit `generator: "uuid"`) | `uuid()` + `req.set(...)` (emitted before `request-transformer` ops targeting the correlation header; unrelated transformer headers stay pre-guard; 2+ transformer effects on the correlation header, `header_name: "Host"`, omitted/`"uuid#counter"` generator, and `echo_downstream: true` fail closed) | Verified (generates 36-char UUID to upstream; preserves client-supplied ID) |
 
 ## Observed Rut Semantic Boundaries (Important Notes)
 

@@ -1877,6 +1877,11 @@ func parseEffectivePlugins(
 					fmt.Sprintf("correlation-id header_name %q is reserved or invalid in Rut (Content-Length, Transfer-Encoding, Connection, and non-token names are rejected)", cidHdr))
 				continue
 			}
+			if strings.EqualFold(cidHdr, "host") {
+				addDiag(ploc+".header_name", "UNSUPPORTED_CORRELATION_ID_HOST_HEADER",
+					"correlation-id header_name \"Host\" is unsupported because Rut req.header(\"Host\") reads the original incoming request and would overwrite the service Host rewrite")
+				continue
+			}
 			eff.correlationID = &cfg
 		}
 	}
