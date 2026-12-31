@@ -68,12 +68,13 @@
       "routes": [
         {
           "name": "orders-api",
+          "hosts": ["shop.example.test"],
           "paths": ["/api/orders/"],
           "methods": ["GET"],
           "strip_path": true,
           "preserve_host": true,
           "plugins": [
-            { "name": "key-auth", "config": { "key_names": ["apikey"], "hide_credentials": true } },
+            { "name": "key-auth", "config": { "key_names": ["apikey"], "key_in_query": false, "hide_credentials": true } },
             { "name": "acl", "config": { "allow": ["orders"] } },
             { "name": "ip-restriction", "config": { "allow": ["127.0.0.0/8"] } },
             {
@@ -97,6 +98,7 @@
         },
         {
           "name": "orders-override",
+          "hosts": ["shop.example.test"],
           "paths": ["/api/override"],
           "strip_path": false,
           "plugins": [
@@ -111,6 +113,7 @@
         },
         {
           "name": "orders-admin-blocked",
+          "hosts": ["shop.example.test"],
           "paths": ["/api/admin"],
           "plugins": [
             { "name": "request-termination", "config": { "status_code": 403, "body": "blocked" } }
@@ -118,6 +121,7 @@
         },
         {
           "name": "orders-limited",
+          "hosts": ["shop.example.test"],
           "paths": ["/api/limited"],
           "methods": ["GET"],
           "strip_path": false,
@@ -133,9 +137,11 @@
       "routes": [
         {
           "name": "cached-catalog",
+          "hosts": ["shop.example.test"],
           "paths": ["/api/catalog"],
           "methods": ["GET"],
           "strip_path": false,
+          "preserve_host": true,
           "plugins": [
             { "name": "request-transformer", "enabled": false },
             { "name": "proxy-cache", "config": { "cache_ttl": 30, "strategy": "memory" } }
@@ -161,7 +167,7 @@
       "name": "fallback",
       "url": "http://127.0.0.1:9300",
       "routes": [
-        { "name": "root-fallback", "paths": ["/"], "strip_path": false }
+        { "name": "root-fallback", "hosts": ["shop.example.test"], "paths": ["/"], "strip_path": false }
       ]
     }
   ]

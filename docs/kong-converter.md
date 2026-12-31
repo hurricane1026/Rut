@@ -13,8 +13,13 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 
 - Strict JSON decoding (`DisallowUnknownFields`) rejects unrecognized fields.
 - Unsupported Kong plugins, conflicting `allow`/`deny` lists, invalid CIDRs,
-  all-zero target weights, ACL without authentication, or colliding route keys
-  fail closed with structured diagnostics rather than being silently dropped.
+  all-zero target weights, ACL without authentication, colliding route keys,
+  overlapping header-constrained routes shadowing a broader fallback,
+  `rate-limiting` `limit_by: "consumer"`, `key-auth` `hide_credentials: true`
+  with `key_in_query` enabled, `preserve_host: false` combined with
+  `proxy-cache`, and explicit service transport settings (`connect_timeout`,
+  `read_timeout`, `write_timeout`, `retries`) fail closed with structured
+  diagnostics rather than being silently dropped.
 - Plugin scope precedence matches Kong (`route` > `service` > `global`), and
   `enabled: false` at a narrower scope disables an inherited plugin.
 
@@ -23,16 +28,16 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
 | Kong Capability | Rut Lowering | Live E2E Status (`epoll` & `io_uring`) |
 |---|---|---|
 | Weighted `upstreams` + weight `0` disablement | `upstream { backends: ["ip:port": w, ...] }` + `.roundRobin` | Verified (`3:1:0` -> `6:2:0` across 8 requests) |
-| `consistent-hashing` (`hash_on: header`) | `forward(..., load_balance: .consistentHash, hash_key:, hash_seed:)` | Verified (6/6 sticky to same backend) |
-| Host / Method / Header / Path routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.header(...)`, `target_transform: { ..., mode: .rawPrefix }` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items/sku-9` -> `/sku-9`, `Host` preserved) |
-| `request-transformer` (global / service / route override) | Pre-guard `req.remove(...)` / `req.set(...)` | Verified (`global` < `service` < `route`, spoofed headers stripped) |
-| `response-transformer` | `chain ... { after ... }` (`resp.remove`, `resp.set`) | Verified (`X-Internal` stripped, `X-Powered-By` added) |
-| `request-termination` | `return response(status, body: ...)` | Verified (`403 blocked`, zero upstream hits) |
-| `key-auth` + `consumers` + `acl` | Top-level lookup funcs + `guard` (401/403) + `hide_credentials` + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` | Verified (missing/bad key -> 401, unauthorized group -> 403, authorized -> 200) |
+| `consistent-hashing` (`hash_on: header` / `ip`) | `forward(..., load_balance: .consistentHash, hash_key: hash_key \| req.remoteAddr, hash_seed:)` | Verified (6/6 sticky to same backend for `header`; unit-verified for `ip`) |
+| Host / Method / Header / Path routing + `strip_path` + `preserve_host` | `@host(...)`, `route [METHOD] "/path"`, `req.header(...)` (rejects overlapping broader fallback routes), `target_transform: { ..., mode: .rawPrefix }` (branches on `req.pathOnly` for non-trailing-slash `strip_path`), `req.set("Host", ...)` when `preserve_host: false` | Verified (`/api/orders/item-0` -> `/item-0`, `/v1/items` -> `/`, `/v1/items?a=1` -> `/?a=1`, `/v1/items/sku-9` -> `/sku-9`, `Host` preserved or rewritten) |
+| `request-transformer` (global / service / route override, `append`) | Pre-guard `req.remove(...)` / `req.set(...)` / `req.add(...)` | Verified (`global` < `service` < `route`, spoofed headers stripped) |
+| `response-transformer` (`remove`, `replace`, `add`, `append`) | `chain ... { after ... }` (`resp.remove`, `resp.set`, `resp.add`) | Verified (`X-Internal` stripped, `X-Powered-By` added, multiple `Set-Cookie` appends preserved) |
+| `request-termination` | `return response(status, body: b"...")` (exact-byte literal) | Verified (`403 {"message":"denied"}`, zero upstream hits) |
+| `key-auth` + `consumers` + `acl` | Top-level lookup funcs across all `key_names` + `guard` (401/403) + `hide_credentials` (requires `key_in_query: false`) + trusted `X-Consumer-Username` / `X-Consumer-Custom-ID` | Verified (missing/bad key -> 401, secondary `X-API-Key` -> 200 & stripped, unauthorized group -> 403, authorized -> 200) |
 | `ip-restriction` (`allow` / `deny` IPv4/CIDR) | `ipInCidr(req.remoteAddr, "...")` guards | Verified (`allow` admits loopback, `deny` returns 403) |
-| `rate-limiting` (`local`, `second`/`minute`/`hour`) | `@rateLimit(limit:, window:, burst:, by:, scope: global)` | Verified (`3/min` -> `[200, 200, 200, 429]`) |
-| `cors` | Explicit `OPTIONS` preflight (`204`) + `chain after` CORS headers | Verified (`204` preflight + `Access-Control-*` headers) |
-| `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes | Verified (2 GETs -> 1 upstream hit) |
+| `rate-limiting` (`local`, `second`/`minute`/`hour`, `limit_by: ip`) | `@rateLimit(limit:, window:, burst:, by: ip, scope: global)` (`limit_by: "consumer"` fails closed) | Verified (`3/min` -> `[200, 200, 200, 429]`) |
+| `cors` | Explicit `OPTIONS` preflight (`204`, deduplicated when `methods` includes `OPTIONS`) + `chain after` CORS headers | Verified (`204` preflight + `Access-Control-*` headers) |
+| `proxy-cache` (`memory`, `cache_ttl`) | `@cache(ttl: Ns)` on `GET` routes + uncached fallback `route` when `methods` is omitted | Verified (2 GETs -> 1 upstream hit, POST reaches upstream uncached) |
 | `correlation-id` (`uuid`, `echo_downstream`) | `uuid()` + `req.set(...)` + `chain after` echo | Verified (generates 36-char UUID to upstream; preserves & echoes client-supplied ID) |
 
 ## Observed Rut Semantic Boundaries (Important Notes)
@@ -56,7 +61,9 @@ concrete Rut compiler/runtime behaviors that the translator accounts for:
 3. **`@cache` with request mutations**: Rut's `@cache` conservatively bypasses
    caching when a route mutates outgoing request headers (`req.set`), and
    honors RFC 9111 `Cache-Control` response headers. Cached routes should
-   disable inherited `request-transformer` if caching is intended.
+   disable inherited `request-transformer` if caching is intended, and must set
+   `preserve_host: true` (otherwise `preserve_host: false` would emit
+   `req.set("Host", ...)` and fails closed with `UNSUPPORTED_PRESERVE_HOST`).
 4. **`correlation-id` `echo_downstream`**: Rut's `chain after` helpers read
    incoming `req.header(...)` and cannot read runtime `uuid()` results directly;
    client-supplied correlation IDs are echoed downstream automatically, while
@@ -76,9 +83,10 @@ go build -o /tmp/rut-kong-translate ./cmd/rut-kong-translate
   --listen 127.0.0.1:8080
 
 # 3. Live Rut E2E verification across both epoll and io_uring
+# (registered in CTest as test_kong_converter_e2e_epoll / test_kong_converter_e2e_io_uring;
+# omitting --translator auto-builds helpers/kong via go)
 cd ../..
 python3 tests/test_kong_converter_e2e.py \
   --rut build/src/rut \
-  --translator /tmp/rut-kong-translate \
   --backends epoll io_uring
 ```

@@ -5,6 +5,7 @@
 package translator
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
@@ -84,12 +85,14 @@ type parsedRequestTransformer struct {
 	remove  []string
 	replace []headerKV
 	add     []headerKV
+	append  []headerKV
 }
 
 type parsedResponseTransformer struct {
 	remove  []string
 	replace []headerKV
 	add     []headerKV
+	append  []headerKV
 }
 
 type effectivePlugins struct {
@@ -286,15 +289,16 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 	// 4. Parse Services & collect emitted upstreams and route specs.
 	type routeSpec struct {
-		serviceName    string
-		servicePath    string
-		upstream       *resolvedUpstream
-		route          model.Route
-		routeLoc       string
-		plugins        effectivePlugins
-		effectiveNames []string
-		stripPath      bool
-		preserveHost   bool
+		serviceName       string
+		serviceHostHeader string
+		servicePath       string
+		upstream          *resolvedUpstream
+		route             model.Route
+		routeLoc          string
+		plugins           effectivePlugins
+		effectiveNames    []string
+		stripPath         bool
+		preserveHost      bool
 	}
 
 	var emittedUpstreams []*resolvedUpstream
@@ -317,6 +321,34 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			addDiag(sloc+".protocol", "UNSUPPORTED_PROTOCOL",
 				fmt.Sprintf("service %q uses protocol %q (translator currently supports http)", svc.Name, proto))
 			continue
+		}
+		transportUnsupported := false
+		if svc.ConnectTimeout != 0 {
+			addDiag(sloc+".connect_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+				fmt.Sprintf("service %q connect_timeout=%d is not supported by the translator", svc.Name, svc.ConnectTimeout))
+			transportUnsupported = true
+		}
+		if svc.ReadTimeout != 0 {
+			addDiag(sloc+".read_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+				fmt.Sprintf("service %q read_timeout=%d is not supported by the translator", svc.Name, svc.ReadTimeout))
+			transportUnsupported = true
+		}
+		if svc.WriteTimeout != 0 {
+			addDiag(sloc+".write_timeout", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+				fmt.Sprintf("service %q write_timeout=%d is not supported by the translator", svc.Name, svc.WriteTimeout))
+			transportUnsupported = true
+		}
+		if svc.Retries != nil {
+			addDiag(sloc+".retries", "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+				fmt.Sprintf("service %q retries=%d is not supported by the translator", svc.Name, *svc.Retries))
+			transportUnsupported = true
+		}
+		if transportUnsupported {
+			continue
+		}
+		svcHostHeader := host
+		if port != 80 {
+			svcHostHeader = net.JoinHostPort(host, strconv.Itoa(port))
 		}
 		var up *resolvedUpstream
 		if ku, ok := kongUpstreams[host]; ok {
@@ -407,17 +439,22 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			if rt.PreserveHost != nil {
 				preserveHost = *rt.PreserveHost
 			}
+			if !preserveHost && eff.proxyCache != nil && eff.requestTermination == nil {
+				addDiag(rloc+".preserve_host", "UNSUPPORTED_PRESERVE_HOST",
+					fmt.Sprintf("route %q sets preserve_host=false (default) with proxy-cache, which would emit req.set(\"Host\", ...) and bypass Rut @cache; set preserve_host: true", rt.Name))
+			}
 
 			routeSpecs = append(routeSpecs, routeSpec{
-				serviceName:    svc.Name,
-				servicePath:    svcPath,
-				upstream:       up,
-				route:          rt,
-				routeLoc:       rloc,
-				plugins:        eff,
-				effectiveNames: names,
-				stripPath:      stripPath,
-				preserveHost:   preserveHost,
+				serviceName:       svc.Name,
+				serviceHostHeader: svcHostHeader,
+				servicePath:       svcPath,
+				upstream:          up,
+				route:             rt,
+				routeLoc:          rloc,
+				plugins:           eff,
+				effectiveNames:    names,
+				stripPath:         stripPath,
+				preserveHost:      preserveHost,
 			})
 		}
 	}
@@ -425,6 +462,88 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	if len(emittedUpstreams) > MaxUpstreams {
 		addDiag("upstreams", "TOO_MANY_UPSTREAMS",
 			fmt.Sprintf("emitted %d upstreams (max %d)", len(emittedUpstreams), MaxUpstreams))
+	}
+
+	// Reject header-constrained routes that would shadow a broader fallback route,
+	// because Rut selects routes by host/method/path before running header guards.
+	expandRouteHosts := func(rt model.Route) []string {
+		if len(rt.Hosts) == 0 {
+			return []string{""}
+		}
+		return rt.Hosts
+	}
+	expandRoutePaths := func(rt model.Route) []string {
+		if len(rt.Paths) == 0 {
+			return []string{"/"}
+		}
+		return rt.Paths
+	}
+	expandRouteMethods := func(rs routeSpec) []string {
+		if len(rs.route.Methods) == 0 {
+			if rs.plugins.proxyCache != nil {
+				return []string{"GET", ""}
+			}
+			return []string{""}
+		}
+		out := make([]string, len(rs.route.Methods))
+		for i, m := range rs.route.Methods {
+			out[i] = strings.ToUpper(m)
+		}
+		return out
+	}
+	for i, rs := range routeSpecs {
+		if !hasHeaderPredicate(rs.route.Headers) {
+			continue
+		}
+		for j, other := range routeSpecs {
+			if i == j {
+				continue
+			}
+			reported := false
+			for _, hA := range expandRouteHosts(rs.route) {
+				if reported {
+					break
+				}
+				for _, mA := range expandRouteMethods(rs) {
+					if reported {
+						break
+					}
+					for _, pA := range expandRoutePaths(rs.route) {
+						if reported {
+							break
+						}
+						for _, hB := range expandRouteHosts(other.route) {
+							if hB != "" && hB != hA {
+								continue
+							}
+							for _, mB := range expandRouteMethods(other) {
+								if mB != "" && mA != "" && mB != mA {
+									continue
+								}
+								for _, pB := range expandRoutePaths(other.route) {
+									if hB == hA && mB == mA && pB == pA {
+										continue
+									}
+									if routePathCovers(pB, pA) {
+										addDiag(rs.routeLoc, "OVERLAPPING_HEADER_ROUTE",
+											fmt.Sprintf("route %q has header predicates on (host=%q, method=%q, path=%q) which shadow broader fallback route %q on (host=%q, method=%q, path=%q)",
+												rs.route.Name, hA, mA, pA, other.route.Name, hB, mB, pB))
+										reported = true
+										break
+									}
+								}
+								if reported {
+									break
+								}
+							}
+							if reported {
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 
 	if len(diags) > 0 {
@@ -585,32 +704,21 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 	for _, idx := range order {
 		rs := routeSpecs[idx]
-		paths := rs.route.Paths
-		if len(paths) == 0 {
-			paths = []string{"/"}
-		}
-		hosts := rs.route.Hosts
-		if len(hosts) == 0 {
-			hosts = []string{""}
-		}
-		methods := rs.route.Methods
-		if len(methods) == 0 {
-			// If proxy-cache is enabled, Rut requires explicit GET method on @cache routes.
-			if rs.plugins.proxyCache != nil {
-				methods = []string{"GET"}
-			} else {
-				methods = []string{""}
-			}
-		}
+		paths := expandRoutePaths(rs.route)
+		hosts := expandRouteHosts(rs.route)
+		methods := expandRouteMethods(rs)
 
 		// If CORS is enabled, also emit an explicit OPTIONS preflight route per (host, path)
-		// if not already covered by methods.
+		// if not already covered, and avoid colliding with an explicit OPTIONS entry on the
+		// same route.
+		selfPreflight := make(map[routeKey]bool)
 		if rs.plugins.cors != nil {
 			for _, h := range hosts {
 				for _, p := range paths {
 					rk := routeKey{host: h, method: "OPTIONS", path: p}
 					if _, exists := seenRouteKeys[rk]; !exists {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
+						selfPreflight[rk] = true
 						if h != "" {
 							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
 						}
@@ -632,6 +740,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						continue
 					}
 					rk := routeKey{host: h, method: methodUpper, path: p}
+					if methodUpper == "OPTIONS" && selfPreflight[rk] {
+						continue
+					}
 					if prev, exists := seenRouteKeys[rk]; exists {
 						addDiag(rs.routeLoc, "DUPLICATE_ROUTE_KEY",
 							fmt.Sprintf("route %q collides with %q on (host=%q, method=%q, path=%q)",
@@ -647,7 +758,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					if rs.plugins.rateLimiting != nil {
 						emitRateLimitDecorator(&b, rs.plugins.rateLimiting)
 					}
-					if rs.plugins.proxyCache != nil && (methodUpper == "GET" || methodUpper == "") {
+					if rs.plugins.proxyCache != nil && methodUpper == "GET" {
 						ttl := rs.plugins.proxyCache.CacheTTL
 						if ttl <= 0 {
 							ttl = 300
@@ -676,6 +787,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// Because Rut's req.set(k, v) replaces any existing header k, skip redundant
 					// req.remove(k) calls when k is immediately overwritten by req.set(k, v).
 					if rs.plugins.requestTermination == nil {
+						overwritten := make(map[string]bool)
+						if rs.plugins.requestTransformer != nil {
+							for _, kv := range rs.plugins.requestTransformer.replace {
+								overwritten[strings.ToLower(kv.name)] = true
+							}
+							for _, kv := range rs.plugins.requestTransformer.add {
+								overwritten[strings.ToLower(kv.name)] = true
+							}
+						}
+						if !rs.preserveHost && !overwritten["host"] {
+							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %q)\n", rs.serviceHostHeader))
+						}
 						if rs.plugins.keyAuth != nil {
 							if rs.plugins.keyAuth.HideCredentials {
 								for _, kn := range rs.plugins.keyAuth.KeyNames {
@@ -691,13 +814,6 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							}
 						}
 						if rs.plugins.requestTransformer != nil {
-							overwritten := make(map[string]bool)
-							for _, kv := range rs.plugins.requestTransformer.replace {
-								overwritten[strings.ToLower(kv.name)] = true
-							}
-							for _, kv := range rs.plugins.requestTransformer.add {
-								overwritten[strings.ToLower(kv.name)] = true
-							}
 							for _, h := range rs.plugins.requestTransformer.remove {
 								if !overwritten[strings.ToLower(h)] {
 									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", h))
@@ -868,6 +984,7 @@ func parseEffectivePlugins(
 				remove:  parsed.remove,
 				replace: parsed.replace,
 				add:     parsed.add,
+				append:  parsed.append,
 			}
 
 		case "request-termination":
@@ -894,6 +1011,30 @@ func parseEffectivePlugins(
 			}
 			if len(cfg.KeyNames) == 0 {
 				cfg.KeyNames = []string{"apikey"}
+			}
+			emptyKeyName := false
+			for _, kn := range cfg.KeyNames {
+				if strings.TrimSpace(kn) == "" {
+					addDiag(ploc+".key_names", "EMPTY_KEY_NAME",
+						"key-auth key_names entries must be non-empty")
+					emptyKeyName = true
+					break
+				}
+			}
+			if emptyKeyName {
+				continue
+			}
+			inHeader := cfg.KeyInHeader == nil || *cfg.KeyInHeader
+			inQuery := cfg.KeyInQuery == nil || *cfg.KeyInQuery
+			if !inHeader && !inQuery {
+				addDiag(ploc, "INVALID_KEY_AUTH_SOURCE",
+					"key-auth requires at least one of key_in_header or key_in_query to be true")
+				continue
+			}
+			if cfg.HideCredentials && inQuery {
+				addDiag(ploc+".hide_credentials", "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
+					"key-auth hide_credentials=true is unsupported when key_in_query is enabled (set key_in_query: false)")
+				continue
 			}
 			if cfg.Anonymous != "" {
 				if _, ok := consumerByName[cfg.Anonymous]; !ok {
@@ -967,9 +1108,9 @@ func parseEffectivePlugins(
 					fmt.Sprintf("rate-limiting policy %q unsupported in standalone translator (only local)", cfg.Policy))
 				continue
 			}
-			if cfg.LimitBy != "" && cfg.LimitBy != "ip" && cfg.LimitBy != "consumer" {
+			if cfg.LimitBy != "" && cfg.LimitBy != "ip" {
 				addDiag(ploc+".limit_by", "UNSUPPORTED_LIMIT_BY",
-					fmt.Sprintf("rate-limiting limit_by %q unsupported (supported: ip, consumer)", cfg.LimitBy))
+					fmt.Sprintf("rate-limiting limit_by %q unsupported (only ip supported; @rateLimit evaluates before handler authentication)", cfg.LimitBy))
 				continue
 			}
 			eff.rateLimiting = &cfg
@@ -1050,11 +1191,9 @@ func parseTransformerHeaders(remove, replace, add, appendSpec *model.HeaderListS
 	if out.add, err = parsePairs(add); err != nil {
 		return nil, err
 	}
-	appended, err := parsePairs(appendSpec)
-	if err != nil {
+	if out.append, err = parsePairs(appendSpec); err != nil {
 		return nil, err
 	}
-	out.add = append(out.add, appended...)
 	return out, nil
 }
 
@@ -1093,6 +1232,9 @@ func emitResponseTransformerBody(b *strings.Builder, rt *parsedResponseTransform
 	for _, kv := range rt.add {
 		b.WriteString(fmt.Sprintf("    resp.set(%q, %q)\n", kv.name, kv.value))
 	}
+	for _, kv := range rt.append {
+		b.WriteString(fmt.Sprintf("    resp.add(%q, %q)\n", kv.name, kv.value))
+	}
 }
 
 func emitRateLimitDecorator(b *strings.Builder, rl *model.RateLimitingConfig) {
@@ -1109,12 +1251,8 @@ func emitRateLimitDecorator(b *strings.Builder, rl *model.RateLimitingConfig) {
 		limit = rl.Hour
 		window = "1h"
 	}
-	by := "ip"
-	if rl.LimitBy == "consumer" {
-		by = `header("X-Consumer-Username")`
-	}
-	b.WriteString(fmt.Sprintf("@rateLimit(limit: %d, window: %s, burst: %d, by: %s, scope: global)\n",
-		limit, window, limit, by))
+	b.WriteString(fmt.Sprintf("@rateLimit(limit: %d, window: %s, burst: %d, by: ip, scope: global)\n",
+		limit, window, limit))
 }
 
 func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
@@ -1151,21 +1289,28 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 }
 
 func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUserFn string) {
-	// Extract credential from configured key_names (header first, then query if enabled)
-	// in a single expression to keep Rut per-route local count minimal.
+	// Extract credential from every configured key_names entry (headers in order,
+	// then queries in order if enabled) in a single expression to keep Rut
+	// per-route local count minimal.
 	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
 	inQuery := ka.KeyInQuery == nil || *ka.KeyInQuery
 
+	var candidates []string
+	if inHeader {
+		for _, kn := range ka.KeyNames {
+			candidates = append(candidates, fmt.Sprintf("req.header(%q).or(\"\")", kn))
+		}
+	}
+	if inQuery {
+		for _, kn := range ka.KeyNames {
+			candidates = append(candidates, fmt.Sprintf("req.query(%q).or(\"\")", kn))
+		}
+	}
 	keyExpr := `""`
-	if len(ka.KeyNames) > 0 {
-		kn := ka.KeyNames[0]
-		switch {
-		case inHeader && inQuery:
-			keyExpr = fmt.Sprintf("kongPickNonEmpty(req.header(%q).or(\"\"), req.query(%q).or(\"\"))", kn, kn)
-		case inHeader:
-			keyExpr = fmt.Sprintf("req.header(%q).or(\"\")", kn)
-		case inQuery:
-			keyExpr = fmt.Sprintf("req.query(%q).or(\"\")", kn)
+	if len(candidates) > 0 {
+		keyExpr = candidates[len(candidates)-1]
+		for i := len(candidates) - 2; i >= 0; i-- {
+			keyExpr = fmt.Sprintf("kongPickNonEmpty(%s, %s)", candidates[i], keyExpr)
 		}
 	}
 	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyExpr))
@@ -1213,13 +1358,48 @@ func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {
 func emitRequestTermination(b *strings.Builder, rt *model.RequestTerminationConfig) {
 	body := rt.Body
 	if body == "" && rt.Message != "" {
-		body = fmt.Sprintf(`{"message":%q}`, rt.Message)
+		encoded, err := json.Marshal(struct {
+			Message string `json:"message"`
+		}{Message: rt.Message})
+		if err == nil {
+			body = string(encoded)
+		} else {
+			body = fmt.Sprintf(`{"message":%q}`, rt.Message)
+		}
 	}
 	if body != "" {
-		b.WriteString(fmt.Sprintf("    return response(%d, body: %q)\n", rt.StatusCode, body))
+		b.WriteString(fmt.Sprintf("    return response(%d, body: %s)\n", rt.StatusCode, formatRutByteLiteral(body)))
 	} else {
 		b.WriteString(fmt.Sprintf("    return %d\n", rt.StatusCode))
 	}
+}
+
+func formatRutByteLiteral(s string) string {
+	var b strings.Builder
+	b.WriteString(`b"`)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch c {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if c >= 0x20 && c <= 0x7e {
+				b.WriteByte(c)
+			} else {
+				fmt.Fprintf(&b, `\x%02x`, c)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func emitRequestTransformerSet(b *strings.Builder, rt *parsedRequestTransformer) {
@@ -1228,6 +1408,9 @@ func emitRequestTransformerSet(b *strings.Builder, rt *parsedRequestTransformer)
 	}
 	for _, kv := range rt.add {
 		b.WriteString(fmt.Sprintf("    req.set(%q, %q)\n", kv.name, kv.value))
+	}
+	for _, kv := range rt.append {
+		b.WriteString(fmt.Sprintf("    req.add(%q, %q)\n", kv.name, kv.value))
 	}
 }
 
@@ -1250,30 +1433,47 @@ func emitForwardIndented(
 			b.WriteString(fmt.Sprintf("%sguard let hash_key = req.header(%q) else { return 400 }\n", indent, up.hashOnHeader))
 			args = append(args, "hash_key: hash_key")
 		} else {
-			args = append(args, "hash_key: req.path")
+			args = append(args, "hash_key: req.remoteAddr")
 		}
 		args = append(args, fmt.Sprintf("hash_seed: %q", hashSeed))
 	} else {
 		args = append(args, "load_balance: .roundRobin")
 	}
 
-	// Note: Rut's native forward() preserves the client's Host header by default,
-	// so preserve_host=true works natively alongside chain after and target_transform.
+	// preserve_host=false is handled via pre-guard req.set("Host", ...).
 	_ = preserveHost
 
 	// Emit target_transform when strip_path is true (and routePath != "/") or servicePath is set.
+	// For non-trailing-slash paths (e.g. "/api"), branch on req.pathOnly so both exact
+	// "/api" (or "/api?x=1") and descendant "/api/..." requests rewrite cleanly.
 	if stripPath && routePath != "/" {
-		stripPrefix := routePath
-		if !strings.HasSuffix(stripPrefix, "/") {
-			stripPrefix += "/"
-		}
-		replacePrefix := "/"
+		replaceDesc := "/"
+		replaceExact := "/"
 		if servicePath != "" && servicePath != "/" {
-			replacePrefix = strings.TrimRight(servicePath, "/") + "/"
+			sp := servicePath
+			if !strings.HasPrefix(sp, "/") {
+				sp = "/" + sp
+			}
+			replaceExact = sp
+			replaceDesc = strings.TrimRight(sp, "/") + "/"
+		}
+		if !strings.HasSuffix(routePath, "/") {
+			b.WriteString(fmt.Sprintf("%sif req.pathOnly == %q {\n", indent, routePath))
+			exactArgs := append(append([]string{}, args...), fmt.Sprintf(
+				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
+				routePath, replaceExact))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(exactArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
+			descArgs := append(append([]string{}, args...), fmt.Sprintf(
+				"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
+				routePath+"/", replaceDesc))
+			b.WriteString(fmt.Sprintf("%s    return forward(%s)\n", indent, strings.Join(descArgs, ", ")))
+			b.WriteString(fmt.Sprintf("%s}\n", indent))
+			return
 		}
 		args = append(args, fmt.Sprintf(
 			"target_transform: { strip_prefix: %q, replace_prefix: %q, mode: .rawPrefix }",
-			stripPrefix, replacePrefix))
+			routePath, replaceDesc))
 	} else if !stripPath && servicePath != "" && servicePath != "/" {
 		args = append(args, fmt.Sprintf(
 			"target_transform: { strip_prefix: \"/\", replace_prefix: %q, mode: .rawPrefix }",
@@ -1404,4 +1604,23 @@ func firstPath(paths []string) string {
 		return "/"
 	}
 	return paths[0]
+}
+
+func hasHeaderPredicate(headers map[string][]string) bool {
+	for _, vals := range headers {
+		if len(vals) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func routePathCovers(fallbackPath, candidatePath string) bool {
+	if fallbackPath == "/" || fallbackPath == candidatePath {
+		return true
+	}
+	if strings.HasSuffix(fallbackPath, "/") {
+		return strings.HasPrefix(candidatePath, fallbackPath)
+	}
+	return strings.HasPrefix(candidatePath, fallbackPath+"/")
 }

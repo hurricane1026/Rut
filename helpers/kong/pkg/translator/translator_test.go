@@ -81,9 +81,9 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
           "paths": ["/api/orders/"],
           "methods": ["GET"],
           "strip_path": true,
-          "preserve_host": false,
+          "preserve_host": true,
           "plugins": [
-            {"name": "key-auth", "config": {"key_names": ["apikey"], "hide_credentials": true}},
+            {"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false, "hide_credentials": true}},
             {"name": "acl", "config": {"allow": ["orders"]}},
             {"name": "ip-restriction", "config": {"allow": ["127.0.0.0/8"]}},
             {"name": "rate-limiting", "config": {"minute": 60, "policy": "local"}},
@@ -158,7 +158,8 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`guard auth_user == "alice" else { return response(403, body: "You cannot consume this service") }`,
 		`req.set("X-Policy", "service")`,
 		`req.set("X-Policy", "route")`,
-		`return response(403, body: "blocked")`,
+		`req.set("Host", "orders-pool")`,
+		`return response(403, body: b"blocked")`,
 		`@host("tenants.example.test")`,
 		`guard req.header("X-Variant").or("") == "blue" else { return 404 }`,
 		`load_balance: .consistentHash, hash_key: hash_key`,
@@ -210,6 +211,253 @@ func TestPluginScopeOverrideAndDisable(t *testing.T) {
 	if strings.Count(res.RutSource, `req.set("X-Scope", "global")`) != 1 {
 		t.Fatalf("expected X-Scope:global exactly once (disabled on /disabled, inherited on /inherited), got:\n%s", res.RutSource)
 	}
+}
+
+func TestReviewFixesBehavior(t *testing.T) {
+	t.Run("strip_path non-trailing slash handles exact and descendant", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{"name": "api", "paths": ["/api"], "strip_path": true, "preserve_host": true}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		for _, want := range []string{
+			`if req.pathOnly == "/api"`,
+			`strip_prefix: "/api", replace_prefix: "/", mode: .rawPrefix`,
+			`strip_prefix: "/api/", replace_prefix: "/", mode: .rawPrefix`,
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
+		}
+	})
+
+	t.Run("proxy-cache without methods retains uncached fallback", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "cached",
+					"paths": ["/cache"],
+					"preserve_host": true,
+					"plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 15, "strategy": "memory"}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		for _, want := range []string{
+			"@cache(ttl: 15s)\nroute GET \"/cache\"",
+			"\nroute \"/cache\"",
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
+		}
+		if strings.Contains(res.RutSource, "@cache(ttl: 15s)\nroute \"/cache\"") {
+			t.Errorf("fallback route must not carry @cache:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("preserve_host false emits Host rewrite", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{"name": "r", "paths": ["/"], "preserve_host": false, "strip_path": false}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `req.set("Host", "127.0.0.1:9000")`) {
+			t.Fatalf("expected Host rewrite, got:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("cors route with explicit OPTIONS emits preflight once", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/cors"],
+					"methods": ["GET", "OPTIONS"],
+					"preserve_host": true,
+					"plugins": [{"name": "cors", "config": {"origins": ["https://a.example"], "methods": ["GET", "OPTIONS"]}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if got := strings.Count(res.RutSource, `route OPTIONS "/cors"`); got != 1 {
+			t.Fatalf("expected exactly 1 OPTIONS route, got %d:\n%s", got, res.RutSource)
+		}
+	})
+
+	t.Run("consistent-hashing hash_on ip uses req.remoteAddr", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"upstreams": [{
+				"name": "ip-pool",
+				"algorithm": "consistent-hashing",
+				"hash_on": "ip",
+				"targets": [{"target": "127.0.0.1:9101", "weight": 100}]
+			}],
+			"services": [{
+				"name": "s",
+				"host": "ip-pool",
+				"routes": [{"name": "r", "paths": ["/"], "preserve_host": true, "strip_path": false}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if !strings.Contains(res.RutSource, "load_balance: .consistentHash, hash_key: req.remoteAddr") {
+			t.Fatalf("expected hash_key: req.remoteAddr, got:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("transformer append emits req.add and resp.add", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/append"],
+					"preserve_host": true,
+					"strip_path": false,
+					"plugins": [
+						{"name": "request-transformer", "config": {
+							"remove": {"headers": ["X-Tag"]},
+							"append": {"headers": ["X-Tag:one", "X-Tag:two"]}
+						}},
+						{"name": "response-transformer", "config": {
+							"append": {"headers": ["Set-Cookie:a=1", "Set-Cookie:b=2"]}
+						}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		for _, want := range []string{
+			`req.remove("X-Tag")`,
+			`req.add("X-Tag", "one")`,
+			`req.add("X-Tag", "two")`,
+			`resp.add("Set-Cookie", "a=1")`,
+			`resp.add("Set-Cookie", "b=2")`,
+		} {
+			if !strings.Contains(res.RutSource, want) {
+				t.Errorf("missing %q in:\n%s", want, res.RutSource)
+			}
+		}
+	})
+
+	t.Run("key-auth extracts every configured key_names entry", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "secret"}]}],
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/auth"],
+					"preserve_host": true,
+					"strip_path": false,
+					"plugins": [{
+						"name": "key-auth",
+						"config": {"key_names": ["apikey", "X-API-Key"], "key_in_query": true, "hide_credentials": false}
+					}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `kongPickNonEmpty(req.header("apikey").or(""), kongPickNonEmpty(req.header("X-API-Key").or(""), kongPickNonEmpty(req.query("apikey").or(""), req.query("X-API-Key").or(""))))`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
+
+	t.Run("request-termination encodes exact-byte b literal", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/deny"],
+					"plugins": [{"name": "request-termination", "config": {"status_code": 403, "message": "denied"}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		want := `return response(403, body: b"{\"message\":\"denied\"}")`
+		if !strings.Contains(res.RutSource, want) {
+			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -279,6 +527,103 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "DUPLICATE_ROUTE_KEY",
+		},
+		{
+			name: "rate-limiting consumer limit_by rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "rate-limiting", "config": {"minute": 10, "limit_by": "consumer"}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_LIMIT_BY",
+		},
+		{
+			name: "key-auth hide_credentials with default key_in_query rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"hide_credentials": true}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
+		},
+		{
+			name: "key-auth hide_credentials with explicit key_in_query true rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"key_in_query": true, "hide_credentials": true}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_HIDE_QUERY_CREDENTIALS",
+		},
+		{
+			name: "preserve_host false with proxy-cache rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"paths": ["/"], "preserve_host": false, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 10}}]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_PRESERVE_HOST",
+		},
+		{
+			name: "overlapping header route shadows broader fallback",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "hdr", "paths": ["/api"], "headers": {"X-Variant": ["blue"]}},
+						{"name": "fallback", "paths": ["/"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HEADER_ROUTE",
+		},
+		{
+			name: "service connect_timeout rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "connect_timeout": 1000, "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+		},
+		{
+			name: "service read_timeout rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 1000, "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+		},
+		{
+			name: "service write_timeout rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "write_timeout": 1000, "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
+		},
+		{
+			name: "service explicit retries zero rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{"name": "s", "url": "http://127.0.0.1:9000", "retries": 0, "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_SERVICE_TRANSPORT_OPTION",
 		},
 	}
 
