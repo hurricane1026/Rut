@@ -92,6 +92,7 @@
           "name": "orders-override",
           "hosts": ["shop.example.test"],
           "paths": ["/api/override"],
+          "methods": ["GET", "POST"],
           "strip_path": false,
           "plugins": [
             {
@@ -107,6 +108,7 @@
           "name": "orders-admin-blocked",
           "hosts": ["shop.example.test"],
           "paths": ["/api/admin"],
+          "methods": ["GET", "POST"],
           "plugins": [
             { "name": "request-termination", "config": { "status_code": 403, "body": "blocked" } }
           ]
@@ -167,7 +169,7 @@
         }
       ],
       "routes": [
-        { "name": "root-fallback", "hosts": ["shop.example.test"], "paths": ["/"], "strip_path": false }
+        { "name": "root-fallback", "hosts": ["shop.example.test"], "methods": ["GET", "POST"], "paths": ["/"], "strip_path": false }
       ]
     }
   ]

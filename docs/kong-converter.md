@@ -63,6 +63,9 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   explicit `host:port` `host_header` is forwarded verbatim),
   route paths exceeding 127 bytes (`UNSUPPORTED_ROUTE_PATH_TOO_LONG`, matching
   `RouteEntry::kMaxPathLen - 1` enforced by `register_verified_jit_routes`),
+  modules exceeding 16 distinct non-empty `@host` scopes
+  (`UNSUPPORTED_HOST_SCOPE_BUDGET`, matching `RouteConfig::kMaxHostScopes` and
+  `route_host_equal`),
   generated `target_transform` `strip_prefix` / `replace_prefix` exceeding
   128 bytes or failing `forward_target_valid`
   (`UNSUPPORTED_TARGET_TRANSFORM_PREFIX`, matching
@@ -103,6 +106,8 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `origins` (`UNSUPPORTED_CORS_REGEX_ORIGIN`), multi-origin
   `cors`, `cors` `credentials: true` with wildcard `"*"` or omitted `origins`,
   `cors` on routes accepting `OPTIONS` (`UNSUPPORTED_CORS_WITH_OPTIONS_METHOD`),
+  synthetic `cors` `OPTIONS` preflights overlapping existing `OPTIONS`-accepting
+  routes (`CONFLICTING_CORS_PREFLIGHT_OPTIONS_ROUTE`),
   any non-root route path (`p != "/"`, including trailing-slash paths) unless
   `--allow-segment-prefix-paths` / `Options{AllowSegmentPrefixPaths: true}` is
   passed (Rut normalizes trailing slashes and uses segment-prefix rather than

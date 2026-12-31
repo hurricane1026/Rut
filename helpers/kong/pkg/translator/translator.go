@@ -64,6 +64,9 @@ const (
 	// MaxRoutePatternBytes matches Rut's strict bound RouteEntry::kMaxPathLen - 1
 	// enforced by register_verified_jit_routes (include/rut/runtime/compile_to_config.h).
 	MaxRoutePatternBytes = 127
+	// MaxHostScopes matches Rut's RouteConfig::kMaxHostScopes limit on distinct
+	// non-empty @host scopes (include/rut/runtime/route_table.h).
+	MaxHostScopes = 16
 )
 
 // Options controls translation output details.
@@ -1160,6 +1163,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	seenRouteKeys := make(map[routeKey]string)
 	preflightPolicies := make(map[routeKey]preflightEntry)
 	seenTargetTransforms := make(map[targetTransformSpec]bool)
+	seenHostScopes := make(map[string]bool)
 	targetTransformBytes := 0
 	routesEmitted := 0
 
@@ -1218,11 +1222,40 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					if conflict {
 						continue
 					}
+					for otherIdx, other := range routeSpecs {
+						if otherIdx == idx || !routeAcceptsOptions(other.route) {
+							continue
+						}
+						for _, oh := range expandRouteHosts(other.route) {
+							if !hostsOverlap(h, oh) {
+								continue
+							}
+							for _, op := range expandRoutePaths(other.route) {
+								if pathsOverlap(p, op) {
+									addDiag(rs.routeLoc+".plugins.cors", "CONFLICTING_CORS_PREFLIGHT_OPTIONS_ROUTE",
+										fmt.Sprintf("route %q synthetic CORS OPTIONS preflight (host=%q, path=%q) overlaps existing OPTIONS-accepting route %q (host=%q, path=%q)",
+											rs.route.Name, h, p, other.route.Name, oh, op))
+									conflict = true
+									break
+								}
+							}
+							if conflict {
+								break
+							}
+						}
+						if conflict {
+							break
+						}
+					}
+					if conflict {
+						continue
+					}
 					if _, exists := seenRouteKeys[rk]; !exists {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
 						preflightPolicies[rk] = preflightEntry{routeName: rs.route.Name, policy: curPolicy}
 						if h != "" {
 							b.WriteString(fmt.Sprintf("@host(%s)\n", formatRutStringLiteral(h)))
+							seenHostScopes[strings.ToLower(h)] = true
 						}
 						b.WriteString(fmt.Sprintf("route OPTIONS %s use chain %s {\n", formatRutStringLiteral(p), routeChains[idx].chainName))
 						b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
@@ -1277,6 +1310,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// Emit decorators.
 					if h != "" {
 						b.WriteString(fmt.Sprintf("@host(%s)\n", formatRutStringLiteral(h)))
+						seenHostScopes[strings.ToLower(h)] = true
 					}
 					if rs.plugins.rateLimiting != nil {
 						emitRateLimitDecorator(&b, rs.plugins.rateLimiting)
@@ -1562,6 +1596,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	if targetTransformBytes > MaxTargetTransformStorageBytes {
 		addDiag("module", "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
 			fmt.Sprintf("emitted %d bytes of distinct target_transform prefixes (max %d = kForwardTargetTransformBytes)", targetTransformBytes, MaxTargetTransformStorageBytes))
+	}
+	if len(seenHostScopes) > MaxHostScopes {
+		addDiag("module", "UNSUPPORTED_HOST_SCOPE_BUDGET",
+			fmt.Sprintf("emitted %d distinct host scopes (max %d = RouteConfig::kMaxHostScopes)", len(seenHostScopes), MaxHostScopes))
 	}
 
 	rutSource := b.String()

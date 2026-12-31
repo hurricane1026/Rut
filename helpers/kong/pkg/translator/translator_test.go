@@ -1424,14 +1424,15 @@ func TestReviewFixesBehavior(t *testing.T) {
 	t.Run("80 authenticated routes emitting 320 helper functions do not exceed function budget", func(t *testing.T) {
 		var routes []string
 		for i := 0; i < 80; i++ {
-			routes = append(routes, `{"name": "r`+string(rune('a'+i/26))+string(rune('a'+i%26))+`", "hosts": ["h`+string(rune('a'+i/26))+string(rune('a'+i%26))+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
+			tag := string(rune('a'+i/26)) + string(rune('a'+i%26))
+			routes = append(routes, `{"name": "r`+tag+`", "methods": ["GET"], "paths": ["/p`+tag+`/"], "strip_path": false, "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
 		}
 		raw := `{"_format_version": "3.0", "consumers": [{"username": "alice", "custom_id": "c1", "keyauth_credentials": [{"key": "k"}], "acls": [{"group": "orders"}]}], "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
 		cfg, err := model.ParseConfig([]byte(raw))
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err == nil {
 			t.Fatalf("expected 80 full authenticated routes to hit UNSUPPORTED_TOKEN_BUDGET")
 		}
@@ -1452,14 +1453,15 @@ func TestReviewFixesBehavior(t *testing.T) {
 	t.Run("81 authenticated routes emitting 324 helper functions rejected", func(t *testing.T) {
 		var routes []string
 		for i := 0; i < 81; i++ {
-			routes = append(routes, `{"name": "r`+string(rune('a'+i/26))+string(rune('a'+i%26))+`", "hosts": ["h`+string(rune('a'+i/26))+string(rune('a'+i%26))+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
+			tag := string(rune('a'+i/26)) + string(rune('a'+i%26))
+			routes = append(routes, `{"name": "r`+tag+`", "methods": ["GET"], "paths": ["/p`+tag+`/"], "strip_path": false, "preserve_host": true, "plugins": [{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}}, {"name": "acl", "config": {"allow": ["orders"]}}, {"name": "response-transformer", "config": {"remove": {"headers": ["X-Internal"]}}}]}`)
 		}
 		raw := `{"_format_version": "3.0", "consumers": [{"username": "alice", "custom_id": "c1", "keyauth_credentials": [{"key": "k"}], "acls": [{"group": "orders"}]}], "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
 		cfg, err := model.ParseConfig([]byte(raw))
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err == nil {
 			t.Fatalf("expected UNSUPPORTED_FUNCTION_BUDGET, got success")
 		}
@@ -1582,18 +1584,18 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("64 distinct-host CORS routes exceeding 6144 tokens rejected", func(t *testing.T) {
+	t.Run("64 single-host CORS routes exceeding 6144 tokens rejected", func(t *testing.T) {
 		var routes []string
 		for i := 0; i < 64; i++ {
 			tag := string(rune('a'+i/26)) + string(rune('a'+i%26))
-			routes = append(routes, `{"name": "r`+tag+`", "hosts": ["h`+tag+`.example.test"], "methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]}`)
+			routes = append(routes, `{"name": "r`+tag+`", "hosts": ["api.example.test"], "methods": ["GET"], "paths": ["/p`+tag+`/"], "strip_path": false, "preserve_host": true, "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]}`)
 		}
 		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
 		cfg, err := model.ParseConfig([]byte(raw))
 		if err != nil {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
-		res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
 		if err == nil {
 			t.Fatalf("expected UNSUPPORTED_TOKEN_BUDGET, got success")
 		}
@@ -1752,6 +1754,43 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if strings.Contains(res.RutSource, "Service unavailable") || strings.Contains(res.RutSource, "application/json") {
 			t.Fatalf("unexpected default JSON message/content-type for explicit empty body:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("16 distinct host scopes allowed", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 16; i++ {
+			routes = append(routes, fmt.Sprintf(`{"name": "r%d", "hosts": ["h%d.example.test"], "methods": ["GET"], "paths": ["/"]}`, i, i))
+		}
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{}); err != nil {
+			t.Fatalf("expected 16 distinct host scopes to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("CORS GET /public/ alongside GET / fallback allowed", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"read_timeout": 30000,
+				"routes": [
+					{"name": "pub", "methods": ["GET"], "paths": ["/public/"], "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]},
+					{"name": "fb", "methods": ["GET"], "paths": ["/"], "strip_path": false}
+				]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true}); err != nil {
+			t.Fatalf("expected CORS GET /public/ + GET / fallback to succeed, got: %v", err)
 		}
 	})
 }
@@ -3074,6 +3113,52 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			name:               "request-termination route path with 128 bytes rejected",
 			json:               `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/` + strings.Repeat("a", 127) + `"], "plugins": [{"name": "request-termination", "config": {"status_code": 204}}]}]}]}`,
 			wantCode:           "UNSUPPORTED_ROUTE_PATH_TOO_LONG",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "17 distinct host scopes rejected",
+			json: func() string {
+				var routes []string
+				for i := 0; i < 17; i++ {
+					routes = append(routes, fmt.Sprintf(`{"name": "r%d", "hosts": ["h%d.example.test"], "methods": ["GET"], "paths": ["/"]}`, i, i))
+				}
+				return `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [` + strings.Join(routes, ",") + `]}]}`
+			}(),
+			wantCode: "UNSUPPORTED_HOST_SCOPE_BUDGET",
+		},
+		{
+			name: "CORS GET /public/ conflicts with key-auth OPTIONS / fallback",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"read_timeout": 30000,
+					"routes": [
+						{"name": "pub", "methods": ["GET"], "paths": ["/public/"], "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]},
+						{"name": "fb", "methods": ["OPTIONS"], "paths": ["/"], "strip_path": false, "plugins": [{"name": "key-auth", "config": {"key_in_query": false}}]}
+					]
+				}]
+			}`,
+			wantCode:           "CONFLICTING_CORS_PREFLIGHT_OPTIONS_ROUTE",
+			allowSegmentPrefix: true,
+		},
+		{
+			name: "CORS GET /public/ conflicts with all-method / fallback",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"read_timeout": 30000,
+					"routes": [
+						{"name": "pub", "methods": ["GET"], "paths": ["/public/"], "plugins": [{"name": "cors", "config": {"origins": ["*"]}}]},
+						{"name": "fb", "paths": ["/"], "strip_path": false}
+					]
+				}]
+			}`,
+			wantCode:           "CONFLICTING_CORS_PREFLIGHT_OPTIONS_ROUTE",
 			allowSegmentPrefix: true,
 		},
 	}

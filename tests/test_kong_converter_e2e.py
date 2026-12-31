@@ -248,6 +248,7 @@ def build_classic_kong_config(ports):
                         "name": "orders-override",
                         "hosts": ["shop.example.test"],
                         "paths": ["/api/override"],
+                        "methods": ["GET", "POST"],
                         "strip_path": False,
                         "plugins": [
                             {
@@ -263,6 +264,7 @@ def build_classic_kong_config(ports):
                         "name": "orders-admin-blocked",
                         "hosts": ["shop.example.test"],
                         "paths": ["/api/admin"],
+                        "methods": ["GET", "POST"],
                         "plugins": [
                             {
                                 "name": "request-termination",
@@ -274,6 +276,7 @@ def build_classic_kong_config(ports):
                         "name": "orders-ip-denied",
                         "hosts": ["shop.example.test"],
                         "paths": ["/api/denied-ip"],
+                        "methods": ["GET", "POST"],
                         "strip_path": False,
                         "plugins": [
                             {
@@ -296,6 +299,7 @@ def build_classic_kong_config(ports):
                         "name": "orders-https-only",
                         "hosts": ["shop.example.test"],
                         "paths": ["/api/https-only"],
+                        "methods": ["GET", "POST"],
                         "protocols": ["https"],
                         "strip_path": False,
                         "preserve_host": True,
@@ -326,7 +330,7 @@ def build_classic_kong_config(ports):
                 "routes": [
                     {
                         "name": "cached-catalog",
-                        "hosts": ["shop.example.test"],
+                        "hosts": ["cache.example.test"],
                         "paths": ["/api/catalog"],
                         "strip_path": False,
                         "preserve_host": True,
@@ -366,6 +370,7 @@ def build_classic_kong_config(ports):
                     {
                         "name": "root-fallback",
                         "hosts": ["shop.example.test"],
+                        "methods": ["GET", "POST"],
                         "paths": ["/"],
                         "strip_path": False,
                     }
@@ -648,12 +653,12 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             results.append(f"rate-limiting (3/min -> {rl_statuses}): OK")
 
             # 9. proxy-cache with omitted methods (2 GETs -> 1 upstream hit; POST still reaches upstream uncached)
-            st1, _, b1 = http_req(listen_port, "GET", "/api/catalog")
-            st2, _, b2 = http_req(listen_port, "GET", "/api/catalog")
+            st1, _, b1 = http_req(listen_port, "GET", "/api/catalog", headers={"Host": "cache.example.test"})
+            st2, _, b2 = http_req(listen_port, "GET", "/api/catalog", headers={"Host": "cache.example.test"})
             assert st1 == 200 and st2 == 200
             assert json.loads(b1)["hit"] == 1 and json.loads(b2)["hit"] == 1
             assert origins["cache"].hits == 1, f"proxy-cache did not cache: hits={origins['cache'].hits}"
-            stp, _, bp = http_req(listen_port, "POST", "/api/catalog", body="ping")
+            stp, _, bp = http_req(listen_port, "POST", "/api/catalog", headers={"Host": "cache.example.test"}, body="ping")
             assert stp == 200 and json.loads(bp)["method"] == "POST" and json.loads(bp)["body"] == "ping"
             assert origins["cache"].hits == 2, f"proxy-cache POST fallback mismatch: hits={origins['cache'].hits}"
             results.append("proxy-cache (2 GETs -> 1 hit, POST uncached fallback): OK")
