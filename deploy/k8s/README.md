@@ -12,9 +12,10 @@ sidecar.
   `ingresses`, `services`, `endpointslices`; status-only writes to
   `gateways/status` and `httproutes/status`), and `ClusterRoleBinding`.
 - `deployment.yaml`: Two-container Pod (`rut-serve` + `rut-gateway-controller`)
+  with a `rut-gateway-bootstrap` `initContainer` that generates initial
+  `/run/rut/routes.rut` and `/run/rut/endpoints.bin` before `rut-serve` starts,
   sharing an in-memory `emptyDir` volume at `/run/rut` for the `0600` UDS
-  control socket (`/run/rut/hotload.sock`) and atomic `.rut` / `endpoints.bin`
-  artifacts.
+  control socket (`/run/rut/hotload.sock`) and atomic artifacts.
 
 ## Security Model
 

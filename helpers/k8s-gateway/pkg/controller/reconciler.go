@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,7 +22,14 @@ import (
 const (
 	DefaultPollInterval = 500 * time.Millisecond
 	DefaultDebounce     = 200 * time.Millisecond
+	maxRetryBackoff     = 5 * time.Second
 )
+
+// ErrRouteReloadUnsupported is returned in live UDS endpoint-only mode when a
+// new ClusterSnapshot changes the compiled .rut route program (listeners,
+// routes, filters, or upstream bindings), which requires a data-plane reload
+// rather than an endpoint-only UDS snapshot push.
+var ErrRouteReloadUnsupported = errors.New("reconcile: route program (.rut) changed in UDS endpoint-only mode; data-plane reload required")
 
 // Config configures the debounced snapshot reconciler and UDS pusher.
 type Config struct {
@@ -51,6 +59,7 @@ type Result struct {
 type Status struct {
 	Ready                 bool
 	LastAppliedGeneration uint64
+	LastPushedGeneration  uint64
 	LastSnapshotHash      string
 	ReconcilesTotal       uint64
 	ReconcileErrorsTotal  uint64
@@ -69,19 +78,28 @@ type Reconciler struct {
 	// writes never race, while mu protects Status reads for HTTP probes.
 	reconcileMu sync.Mutex
 
-	mu                    sync.RWMutex
-	ready                 bool
-	lastAppliedGeneration uint64
-	lastSnapshotHash      [sha256.Size]byte
-	hasSnapshotHash       bool
-	reconcilesTotal       uint64
-	reconcileErrorsTotal  uint64
-	udsPushesTotal        uint64
-	udsPushErrorsTotal    uint64
-	lastError             string
+	mu                      sync.RWMutex
+	ready                   bool
+	lastAppliedGeneration   uint64
+	lastPushedGeneration    uint64
+	generationFloor         uint64
+	lastPushedEndpointsHash [sha256.Size]byte
+	hasPushedEndpoints      bool
+	lastSnapshotHash        [sha256.Size]byte
+	hasSnapshotHash         bool
+	appliedRutHash          [sha256.Size]byte
+	hasAppliedRut           bool
+	reconcilesTotal         uint64
+	reconcileErrorsTotal    uint64
+	udsPushesTotal          uint64
+	udsPushErrorsTotal      uint64
+	lastError               string
 }
 
 // NewReconciler creates a Reconciler with defaults applied for omitted durations.
+// If OutEndpointsPath or OutRutPath already exist on disk (e.g. from a bootstrap
+// initContainer or prior controller run), it seeds the monotonic generation floor
+// and applied route-program hash from them.
 func NewReconciler(cfg Config) *Reconciler {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = DefaultPollInterval
@@ -96,10 +114,27 @@ func NewReconciler(cfg Config) *Reconciler {
 			Timeout:    cfg.UdsTimeout,
 		}
 	}
-	return &Reconciler{
+	r := &Reconciler{
 		cfg:       cfg,
 		udsClient: client,
 	}
+
+	if cfg.OutEndpointsPath != "" {
+		if data, err := os.ReadFile(cfg.OutEndpointsPath); err == nil {
+			if epSnap, decErr := snapshot.DecodeEndpointSnapshot(data); decErr == nil && epSnap.Generation > 0 {
+				r.lastAppliedGeneration = epSnap.Generation
+				r.lastPushedGeneration = epSnap.Generation
+				r.generationFloor = epSnap.Generation
+			}
+		}
+	}
+	if cfg.OutRutPath != "" {
+		if data, err := os.ReadFile(cfg.OutRutPath); err == nil && len(data) > 0 {
+			r.appliedRutHash = canonicalRouteProgramHash(string(data))
+			r.hasAppliedRut = true
+		}
+	}
+	return r
 }
 
 // Status returns a consistent snapshot of the reconciler's readiness and counters.
@@ -114,6 +149,7 @@ func (r *Reconciler) Status() Status {
 	return Status{
 		Ready:                 r.ready,
 		LastAppliedGeneration: r.lastAppliedGeneration,
+		LastPushedGeneration:  r.lastPushedGeneration,
 		LastSnapshotHash:      hashHex,
 		ReconcilesTotal:       r.reconcilesTotal,
 		ReconcileErrorsTotal:  r.reconcileErrorsTotal,
@@ -123,14 +159,27 @@ func (r *Reconciler) Status() Status {
 	}
 }
 
+func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash
+}
+
 // ReconcileOnce processes rawSnapshot end-to-end.
 //
 // Fail-closed guarantees:
 //   - If rawSnapshot's SHA-256 matches the last applied snapshot, it returns a
 //     no-op (Changed: false) without incrementing generation or pushing over UDS.
-//   - Decode, translation, snapshot build/encode, or UDS push errors leave the
-//     previous LastAppliedGeneration, LastSnapshotHash, Ready state, and on-disk
-//     outputs untouched.
+//   - In live UDS endpoint-only mode, if the compiled .rut route program changes
+//     relative to the active/bootstrapped .rut program, it fails closed with
+//     ErrRouteReloadUnsupported without pushing or overwriting disk outputs.
+//   - Acknowledged UDS generations are preserved independently of disk-write
+//     failures so retries do not re-push identical endpoint snapshots or collide
+//     with the runtime's active generation.
+//   - If the UDS server rejects a generation as non-monotonic (e.g. after a
+//     controller restart without persisted endpoints.bin), the generation floor
+//     is bumped to max(nextGen, time.Now().UnixMicro()) so the next retry
+//     recovers automatically.
 func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Result, error) {
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
@@ -144,13 +193,19 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	r.mu.RLock()
 	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest
-	curGen := r.lastAppliedGeneration
+	curAppliedGen := r.lastAppliedGeneration
+	curPushedGen := r.lastPushedGeneration
+	curGenFloor := r.generationFloor
+	hasPushedEps := r.hasPushedEndpoints
+	lastPushedEpsHash := r.lastPushedEndpointsHash
+	hasAppliedRut := r.hasAppliedRut
+	appliedRutHash := r.appliedRutHash
 	r.mu.RUnlock()
 
 	if unchanged {
 		return Result{
 			Changed:      false,
-			Generation:   curGen,
+			Generation:   curAppliedGen,
 			SnapshotHash: hashHex,
 		}, nil
 	}
@@ -177,7 +232,20 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(fmt.Errorf("reconcile: translate: %w", err))
 	}
 
-	nextGen := curGen + 1
+	rutHash := canonicalRouteProgramHash(translated.RutSource)
+	if r.udsClient != nil && hasAppliedRut && rutHash != appliedRutHash {
+		return recordErr(ErrRouteReloadUnsupported)
+	}
+
+	baseGen := curAppliedGen
+	if curPushedGen > baseGen {
+		baseGen = curPushedGen
+	}
+	if curGenFloor > baseGen {
+		baseGen = curGenFloor
+	}
+	nextGen := baseGen + 1
+
 	epSnap, err := snapshot.BuildEndpointSnapshotWithServices(
 		nextGen,
 		clusterSnap.EndpointSlices,
@@ -193,20 +261,55 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: encode endpoint snapshot: %w", err))
 	}
+	endpointsContentHash := endpointSnapshotContentHash(ruteBytes)
 
+	effectiveGen := nextGen
 	udsPushed := false
 	if r.udsClient != nil {
-		r.mu.Lock()
-		r.udsPushesTotal++
-		r.mu.Unlock()
-
-		if err := r.udsClient.PushEndpointSnapshot(ctx, nextGen, ruteBytes); err != nil {
+		if hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
+			// Live runtime already acknowledged these exact endpoints at curPushedGen
+			// (e.g. a previous attempt's disk write failed). Skip re-pushing and
+			// re-encode at curPushedGen so any on-disk endpoints.bin matches.
+			effectiveGen = curPushedGen
+			epSnap.Generation = effectiveGen
+			ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
+			if err != nil {
+				return recordErr(fmt.Errorf("reconcile: re-encode endpoint snapshot: %w", err))
+			}
+		} else {
 			r.mu.Lock()
-			r.udsPushErrorsTotal++
+			r.udsPushesTotal++
 			r.mu.Unlock()
-			return recordErr(fmt.Errorf("reconcile: push endpoint snapshot gen %d: %w", nextGen, err))
+
+			if err := r.udsClient.PushEndpointSnapshot(ctx, nextGen, ruteBytes); err != nil {
+				r.mu.Lock()
+				r.udsPushErrorsTotal++
+				var nackErr *uds.NackError
+				if errors.As(err, &nackErr) && nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+					floor := nextGen
+					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+						floor = nowMicro
+					}
+					if floor > r.generationFloor {
+						r.generationFloor = floor
+					}
+				}
+				r.mu.Unlock()
+				return recordErr(fmt.Errorf("reconcile: push endpoint snapshot gen %d: %w", nextGen, err))
+			}
+
+			// Preserve acknowledged generation immediately so subsequent disk
+			// write failures never lose track of what the runtime accepted.
+			r.mu.Lock()
+			r.lastPushedGeneration = nextGen
+			if nextGen > r.generationFloor {
+				r.generationFloor = nextGen
+			}
+			r.lastPushedEndpointsHash = endpointsContentHash
+			r.hasPushedEndpoints = true
+			r.mu.Unlock()
+			udsPushed = true
 		}
-		udsPushed = true
 	}
 
 	if r.cfg.OutRutPath != "" {
@@ -221,16 +324,21 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	}
 
 	r.mu.Lock()
-	r.lastAppliedGeneration = nextGen
+	r.lastAppliedGeneration = effectiveGen
+	if effectiveGen > r.generationFloor {
+		r.generationFloor = effectiveGen
+	}
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
+	r.appliedRutHash = rutHash
+	r.hasAppliedRut = true
 	r.ready = true
 	r.lastError = ""
 	r.mu.Unlock()
 
 	return Result{
 		Changed:       true,
-		Generation:    nextGen,
+		Generation:    effectiveGen,
 		SnapshotHash:  hashHex,
 		RouteCount:    len(translated.Routes),
 		BackendCount:  len(translated.OrderedBackends),
@@ -256,14 +364,21 @@ func (r *Reconciler) ReconcileFile(ctx context.Context) (Result, error) {
 	return r.ReconcileOnce(ctx, raw)
 }
 
-// WatchFile polls cfg.SnapshotFile at cfg.PollInterval and coalesces rapid bursts
-// of file updates over cfg.Debounce before calling ReconcileOnce.
+// WatchFile polls cfg.SnapshotFile at cfg.PollInterval, coalesces rapid bursts
+// of file updates over cfg.Debounce before calling ReconcileOnce, and retries
+// failed reconciliations with bounded exponential backoff until applied or
+// superseded by a newer file update.
 func (r *Reconciler) WatchFile(ctx context.Context) error {
 	if r.cfg.SnapshotFile == "" {
 		return errors.New("watch file: empty snapshot file path")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	maxBackoff := maxRetryBackoff
+	if r.cfg.PollInterval > maxBackoff {
+		maxBackoff = r.cfg.PollInterval
 	}
 
 	var (
@@ -273,30 +388,70 @@ func (r *Reconciler) WatchFile(ctx context.Context) error {
 		hasPending   bool
 		debounceT    *time.Timer
 		debounceCh   <-chan time.Time
+		retryT       *time.Timer
+		retryCh      <-chan time.Time
+		retryDelay   time.Duration
 	)
 
-	stopDebounce := func() {
-		if debounceT != nil {
-			if !debounceT.Stop() {
+	stopTimer := func(t **time.Timer, ch *<-chan time.Time) {
+		if *t != nil {
+			if !(*t).Stop() {
 				select {
-				case <-debounceT.C:
+				case <-(*t).C:
 				default:
 				}
 			}
-			debounceT = nil
-			debounceCh = nil
+			*t = nil
+			*ch = nil
 		}
 	}
-	defer stopDebounce()
+	defer func() {
+		stopTimer(&debounceT, &debounceCh)
+		stopTimer(&retryT, &retryCh)
+	}()
+
+	scheduleRetry := func() {
+		if retryDelay <= 0 {
+			retryDelay = r.cfg.PollInterval
+		} else {
+			retryDelay *= 2
+			if retryDelay > maxBackoff {
+				retryDelay = maxBackoff
+			}
+		}
+		if retryT == nil {
+			retryT = time.NewTimer(retryDelay)
+			retryCh = retryT.C
+		} else {
+			if !retryT.Stop() {
+				select {
+				case <-retryT.C:
+				default:
+				}
+			}
+			retryT.Reset(retryDelay)
+		}
+	}
+
+	attemptReconcile := func(data []byte) {
+		res, err := r.ReconcileOnce(ctx, data)
+		r.logReconcile(res, err)
+		if err != nil {
+			scheduleRetry()
+			return
+		}
+		retryDelay = 0
+		stopTimer(&retryT, &retryCh)
+	}
 
 	scheduleDebounce := func(raw []byte) {
 		pendingData = raw
 		hasPending = true
 		if r.cfg.Debounce <= 0 {
-			res, err := r.ReconcileOnce(ctx, pendingData)
+			data := pendingData
 			hasPending = false
 			pendingData = nil
-			r.logReconcile(res, err)
+			attemptReconcile(data)
 			return
 		}
 		if debounceT == nil {
@@ -320,12 +475,19 @@ func (r *Reconciler) WatchFile(ctx context.Context) error {
 			return
 		}
 		digest := sha256.Sum256(raw)
-		if hasObserved && digest == observedHash {
+		if !hasObserved || digest != observedHash {
+			hasObserved = true
+			observedHash = digest
+			retryDelay = 0
+			stopTimer(&retryT, &retryCh)
+			scheduleDebounce(raw)
 			return
 		}
-		hasObserved = true
-		observedHash = digest
-		scheduleDebounce(raw)
+		// File bytes unchanged since last poll: if not yet applied and no
+		// debounce or retry timer is already armed, arm a retry.
+		if appliedHash, ok := r.appliedHash(); (!ok || appliedHash != digest) && !hasPending && retryT == nil {
+			scheduleRetry()
+		}
 	}
 
 	// Perform an immediate initial poll so startup readiness is fast.
@@ -347,11 +509,85 @@ func (r *Reconciler) WatchFile(ctx context.Context) error {
 				data := pendingData
 				hasPending = false
 				pendingData = nil
-				res, err := r.ReconcileOnce(ctx, data)
-				r.logReconcile(res, err)
+				attemptReconcile(data)
 			}
+		case <-retryCh:
+			retryT = nil
+			retryCh = nil
+			if hasPending {
+				continue
+			}
+			raw, err := os.ReadFile(r.cfg.SnapshotFile)
+			if err != nil {
+				r.logf("watch: retry read %s failed: %v", r.cfg.SnapshotFile, err)
+				scheduleRetry()
+				continue
+			}
+			digest := sha256.Sum256(raw)
+			hasObserved = true
+			observedHash = digest
+			if appliedHash, ok := r.appliedHash(); ok && appliedHash == digest {
+				retryDelay = 0
+				continue
+			}
+			attemptReconcile(raw)
 		}
 	}
+}
+
+// endpointSnapshotContentHash hashes the generation-independent portion of an
+// encoded RUTE v1 binary snapshot (group/endpoint counts, payload length, and
+// sorted group + endpoint records).
+func endpointSnapshotContentHash(ruteBytes []byte) [sha256.Size]byte {
+	h := sha256.New()
+	if len(ruteBytes) >= snapshot.EndpointSnapshotHeaderBytes {
+		h.Write(ruteBytes[16:28])
+		h.Write(ruteBytes[snapshot.EndpointSnapshotHeaderBytes:])
+	} else {
+		h.Write(ruteBytes)
+	}
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// canonicalRouteProgramHash hashes a generated .rut program after normalizing
+// static IPv4 endpoint literals inside `upstream <name>` blocks. This keeps
+// listeners, upstream ID/service bindings, 0-endpoint comments, and all route
+// rules exact while allowing pure EndpointSlice IP/scale updates to flow over
+// the live UDS endpoint snapshot channel.
+func canonicalRouteProgramHash(rutSource string) [sha256.Size]byte {
+	lines := strings.Split(rutSource, "\n")
+	var b strings.Builder
+	b.Grow(len(rutSource))
+
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, "upstream ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[2] == "at" {
+				b.WriteString("upstream ")
+				b.WriteString(fields[1])
+				b.WriteString(" <endpoints>\n")
+				continue
+			}
+			if len(fields) == 3 && fields[2] == "{" {
+				b.WriteString("upstream ")
+				b.WriteString(fields[1])
+				b.WriteString(" <endpoints>\n")
+				for i+1 < len(lines) {
+					i++
+					if strings.TrimSpace(lines[i]) == "}" {
+						break
+					}
+				}
+				continue
+			}
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	return sha256.Sum256([]byte(b.String()))
 }
 
 func (r *Reconciler) logf(format string, args ...any) {

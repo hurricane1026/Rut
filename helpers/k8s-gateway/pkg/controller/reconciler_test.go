@@ -374,3 +374,278 @@ func TestWatchFileDebounceCoalescing(t *testing.T) {
 		t.Fatalf("expected coalesced final IP 10.1.0.3, got %v", lastEp.Endpoints[0].Addr[:4])
 	}
 }
+
+func sampleSnapshotWithPathJSON(pathValue, endpointIP string) []byte {
+	return []byte(`{
+  "gateways": [
+    {
+      "metadata": { "name": "edge", "namespace": "default" },
+      "spec": {
+        "gatewayClassName": "rut",
+        "listeners": [
+          { "name": "http", "port": 8080, "protocol": "HTTP" }
+        ]
+      }
+    }
+  ],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "api", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [
+          {
+            "matches": [{ "path": { "type": "PathPrefix", "value": "` + pathValue + `" } }],
+            "backendRefs": [{ "name": "api-svc", "port": 80 }]
+          }
+        ]
+      }
+    }
+  ],
+  "services": [
+    {
+      "metadata": { "name": "api-svc", "namespace": "default" },
+      "spec": {
+        "ports": [{ "port": 80, "targetPort": 8080, "protocol": "TCP" }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": {
+        "name": "api-svc-1",
+        "namespace": "default",
+        "labels": { "kubernetes.io/service-name": "api-svc" }
+      },
+      "addressType": "IPv4",
+      "ports": [{ "port": 8080, "protocol": "TCP" }],
+      "endpoints": [
+        { "addresses": ["` + endpointIP + `"], "conditions": { "ready": true } }
+      ]
+    }
+  ]
+}`)
+}
+
+func TestWatchFileRetriesAfterTransientUdsFailure(t *testing.T) {
+	dir := t.TempDir()
+	snapPath := filepath.Join(dir, "snapshot.json")
+	srv := newMockHotloadServer(t)
+	srv.setForceNack(true, uds.StatusBusyRetiredFull)
+
+	if err := os.WriteFile(snapPath, sampleSnapshotJSON("10.2.0.1"), 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+
+	rec := NewReconciler(Config{
+		SnapshotFile:  snapPath,
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		PollInterval:  20 * time.Millisecond,
+		Debounce:      10 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- rec.WatchFile(ctx)
+	}()
+
+	// Wait for at least one failed attempt while the server is Nacking.
+	failDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(failDeadline) {
+		if rec.Status().ReconcileErrorsTotal >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rec.Status().ReconcileErrorsTotal == 0 {
+		t.Fatal("expected at least one reconcile error while UDS server Nacks")
+	}
+	if rec.Status().Ready {
+		t.Fatal("expected reconciler to remain not ready during Nack")
+	}
+
+	// Clear Nack WITHOUT changing the snapshot file; WatchFile must retry and succeed.
+	srv.setForceNack(false, uds.StatusOk)
+	readyDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(readyDeadline) {
+		if rec.Status().Ready {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	cancel()
+	<-done
+
+	st := rec.Status()
+	if !st.Ready || st.LastAppliedGeneration != 1 {
+		t.Fatalf("expected WatchFile retry to succeed with gen 1, got %+v", st)
+	}
+}
+
+func TestGenerationRecoveryFromExistingEndpointsBinAndNonMonotonicNack(t *testing.T) {
+	dir := t.TempDir()
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+
+	// 1. Seed disk with generation 10 via an offline reconciler (like initContainer).
+	bootstrapRec := NewReconciler(Config{
+		OutEndpointsPath: outEndpoints,
+	})
+	// Advance mock server to gen 10 as well.
+	srv.mu.Lock()
+	srv.activeGen = 10
+	srv.mu.Unlock()
+	epSnap, err := snapshot.BuildEndpointSnapshot(10, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("build seed snapshot: %v", err)
+	}
+	seedBytes, err := snapshot.EncodeEndpointSnapshot(epSnap)
+	if err != nil {
+		t.Fatalf("encode seed snapshot: %v", err)
+	}
+	if err := snapshot.WriteAtomicSnapshot(outEndpoints, seedBytes); err != nil {
+		t.Fatalf("write seed endpoints.bin: %v", err)
+	}
+	_ = bootstrapRec
+
+	// Restarted controller with OutEndpointsPath must start at generation 11.
+	restarted := NewReconciler(Config{
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+	res, err := restarted.ReconcileOnce(context.Background(), sampleSnapshotJSON("10.3.0.1"))
+	if err != nil {
+		t.Fatalf("restarted ReconcileOnce failed: %v", err)
+	}
+	if res.Generation != 11 {
+		t.Fatalf("restarted generation = %d, want 11", res.Generation)
+	}
+
+	// 2. Restarted controller WITHOUT persisted endpoints.bin against a server
+	// already at generation 11: first push gets NonMonotonicGeneration Nack,
+	// bumps generation floor, and second attempt recovers above 11.
+	stateless := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+	})
+	if _, err := stateless.ReconcileOnce(context.Background(), sampleSnapshotJSON("10.3.0.2")); err == nil {
+		t.Fatal("expected first push from stateless controller to fail with NonMonotonicGeneration")
+	}
+	resRecovered, err := stateless.ReconcileOnce(context.Background(), sampleSnapshotJSON("10.3.0.2"))
+	if err != nil {
+		t.Fatalf("recovery ReconcileOnce failed: %v", err)
+	}
+	if resRecovered.Generation <= 11 {
+		t.Fatalf("recovered generation = %d, want > 11", resRecovered.Generation)
+	}
+}
+
+func TestPreserveAckedGenerationAcrossOutputWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	// Make OutEndpointsPath a directory so WriteAtomicSnapshot rename fails.
+	badOutPath := filepath.Join(dir, "endpoints-is-a-dir")
+	if err := os.Mkdir(badOutPath, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	srv := newMockHotloadServer(t)
+
+	rec := NewReconciler(Config{
+		OutEndpointsPath: badOutPath,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+
+	snap1 := sampleSnapshotJSON("10.4.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snap1); err == nil {
+		t.Fatal("expected write failure when OutEndpointsPath is a directory")
+	}
+
+	stAfterErr := rec.Status()
+	if stAfterErr.LastPushedGeneration != 1 {
+		t.Fatalf("LastPushedGeneration = %d, want 1", stAfterErr.LastPushedGeneration)
+	}
+	if stAfterErr.LastAppliedGeneration != 0 || stAfterErr.Ready {
+		t.Fatalf("expected unapplied state after disk write failure, got %+v", stAfterErr)
+	}
+
+	// Fix the destination path and retry the exact same snapshot: should NOT
+	// re-push over UDS, and should complete disk write at generation 1.
+	if err := os.Remove(badOutPath); err != nil {
+		t.Fatalf("remove dir: %v", err)
+	}
+	res, err := rec.ReconcileOnce(context.Background(), snap1)
+	if err != nil {
+		t.Fatalf("retry after fixing output path failed: %v", err)
+	}
+	if res.Generation != 1 || res.UdsPushed {
+		t.Fatalf("expected retry to reuse acked gen 1 without re-pushing, got %+v", res)
+	}
+	_, gens, _ := srv.snapshotStats()
+	if len(gens) != 1 || gens[0] != 1 {
+		t.Fatalf("expected exactly 1 UDS push [1], got %v", gens)
+	}
+}
+
+func TestFailClosedOnRouteProgramChangeInLiveUdsMode(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+
+	// Initial bootstrap reconcile succeeds.
+	snap1 := sampleSnapshotWithPathJSON("/api", "10.5.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snap1); err != nil {
+		t.Fatalf("initial reconcile failed: %v", err)
+	}
+	rutBefore, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read initial routes.rut: %v", err)
+	}
+
+	// Pure EndpointSlice IP update (same route program) succeeds over UDS.
+	snap2 := sampleSnapshotWithPathJSON("/api", "10.5.0.2")
+	res2, err := rec.ReconcileOnce(context.Background(), snap2)
+	if err != nil {
+		t.Fatalf("pure endpoint update failed: %v", err)
+	}
+	if res2.Generation != 2 || !res2.UdsPushed {
+		t.Fatalf("unexpected pure endpoint update result: %+v", res2)
+	}
+	rutAfterEP, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read updated routes.rut: %v", err)
+	}
+	_ = rutBefore
+
+	// Changing route path changes the .rut program -> must fail closed!
+	snapRouteChange := sampleSnapshotWithPathJSON("/v2", "10.5.0.3")
+	_, err = rec.ReconcileOnce(context.Background(), snapRouteChange)
+	if err == nil || !strings.Contains(err.Error(), ErrRouteReloadUnsupported.Error()) {
+		t.Fatalf("expected ErrRouteReloadUnsupported, got %v", err)
+	}
+
+	// Verify state and disk files were NOT mutated and no UDS push occurred.
+	st := rec.Status()
+	if st.LastAppliedGeneration != 2 {
+		t.Fatalf("LastAppliedGeneration = %d, want 2", st.LastAppliedGeneration)
+	}
+	_, gens, _ := srv.snapshotStats()
+	if len(gens) != 2 {
+		t.Fatalf("expected no UDS push on route-program change, got gens=%v", gens)
+	}
+	rutAfterReject, err := os.ReadFile(outRut)
+	if err != nil || string(rutAfterReject) != string(rutAfterEP) {
+		t.Fatalf("routes.rut was overwritten despite ErrRouteReloadUnsupported")
+	}
+}

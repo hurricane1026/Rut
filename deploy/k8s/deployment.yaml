@@ -26,6 +26,35 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        - name: rut-gateway-bootstrap
+          image: ghcr.io/hurricane1026/rut-gateway-controller:latest
+          imagePullPolicy: IfNotPresent
+          args:
+            - --snapshot=/etc/rut/snapshot.json
+            - --out-rut=/run/rut/routes.rut
+            - --out-endpoints=/run/rut/endpoints.bin
+            - --once
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: rut-run
+              mountPath: /run/rut
+            - name: rut-config
+              mountPath: /etc/rut
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
       containers:
         - name: rut-serve
           image: ghcr.io/hurricane1026/rut:latest
