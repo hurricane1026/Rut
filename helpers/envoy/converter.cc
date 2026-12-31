@@ -1,6 +1,7 @@
 #include "rut/envoy/converter.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/route_host.h"
 #include "safecpp/checked_index_range.h"
 
 // Codex round-6 review (P1): only `LexedTokens::kMaxTokens` is used from this
@@ -354,59 +355,8 @@ bool put_upstream_name(Writer& w, i64 cluster_index, i64 weighted_upstream_id) {
     return w.put_cstr("envoy_cluster_") && w.put_i64(cluster_index);
 }
 
-// The `forward(envoy_cluster_<cluster_index>, ...)` call body shared by every
-// node's arms and by PR1's single-route milestone-S golden. Byte-identical to
-// PR1's `put_forward_route` kwargs except for the upstream identifier;
-// `include_head_mode` is true only for the HEAD variant of a node's body.
-bool put_forward_call(Writer& w,
-                      i64 cluster_index,
-                      i64 weighted_upstream_id,
-                      const Route& route,
-                      const Bootstrap& model,
-                      bool include_head_mode) {
-    const RouteAction& action = route.action;
-    // prefix_rewrite uses target_transform (mutually exclusive with request_policy
-    // host: .preserve in Rut's parser).
-    if (action.prefix_rewrite.len > 0u) {
-        const Str strip =
-            route.match.kind == RouteMatchKind::Prefix ? route.match.prefix : route.match.path;
-        return w.put_cstr("    return forward(") &&
-               put_upstream_name(w, cluster_index, weighted_upstream_id) &&
-               w.put_cstr(
-                   ", load_balance: .roundRobin, target_transform: {\n"
-                   "        strip_prefix: \"") &&
-               w.put_escaped(strip) && w.put_cstr("\", replace_prefix: \"") &&
-               w.put_escaped(action.prefix_rewrite) && w.put_cstr("\", mode: .rawPrefix\n    })\n");
-    }
-    // host_rewrite_literal uses set_header: { "Host": "..." } (mutually exclusive
-    // with request_policy in Rut's parser).
-    if (action.host_rewrite_literal.len > 0u) {
-        return w.put_cstr("    return forward(") &&
-               put_upstream_name(w, cluster_index, weighted_upstream_id) &&
-               w.put_cstr(
-                   ", load_balance: .roundRobin, set_header: {\n"
-                   "        \"Host\": \"") &&
-               w.put_escaped(action.host_rewrite_literal) && w.put_cstr("\"\n    })\n");
-    }
-    // Multi-endpoint, weighted, or IPv6 clusters use ordinary forward(..., load_balance:
-    // .roundRobin) because Envoy H1 head_mode: .suppressBody is bounded to single IPv4 upstreams.
-    if (!route_uses_envoy_h1_policy(route, model)) {
-        return w.put_cstr("    return forward(") &&
-               put_upstream_name(w, cluster_index, weighted_upstream_id) &&
-               w.put_cstr(", load_balance: .roundRobin)\n");
-    }
-    if (!w.put_cstr("    return forward(")) return false;
-    if (!put_upstream_name(w, cluster_index, weighted_upstream_id)) return false;
-    if (!w.put_cstr(", load_balance: .roundRobin, request_policy: {\n"
-                    "            version: .http11,\n"
-                    "            host: .preserve,\n"
-                    "            connection: .omit,\n"
-                    "            header_names: .lowercase,\n"
-                    "            forwarded_proto: .http,\n"
-                    "            strip_headers: [.connection, .keepAlive, .te, .expect, "
-                    ".upgrade, .proxyConnection]\n"
-                    "        },\n"
-                    "        response_policy: {\n"
+bool put_envoy_response_and_failure_policies(Writer& w, bool include_head_mode) {
+    if (!w.put_cstr("        response_policy: {\n"
                     "            version: .http11,\n"
                     "            framing: .contentLength,\n"
                     "            connection: .request,\n"))
@@ -435,6 +385,75 @@ bool put_forward_call(Writer& w,
     if (include_head_mode && !w.put_cstr("            head_mode: .suppressBody,\n")) return false;
     return w.put_cstr("            body: b\"") && w.put_cstr(kEnvoyConnectFailureBody) &&
            w.put_cstr("\"\n        }\n    )\n");
+}
+
+// The `forward(envoy_cluster_<cluster_index>, ...)` call body shared by every
+// node's arms and by PR1's single-route milestone-S golden. Byte-identical to
+// PR1's `put_forward_route` kwargs except for the upstream identifier;
+// `include_head_mode` is true only for the HEAD variant of a node's body.
+bool put_forward_call(Writer& w,
+                      i64 cluster_index,
+                      i64 weighted_upstream_id,
+                      const Route& route,
+                      const Bootstrap& model,
+                      bool include_head_mode) {
+    const RouteAction& action = route.action;
+    // prefix_rewrite combines target_transform (mode: .rawPrefix) with the
+    // Envoy H1 request/response/failure policies (without head_mode, which
+    // analyze.cc forbids alongside target_transform).
+    if (action.prefix_rewrite.len > 0u) {
+        const Str strip =
+            route.match.kind == RouteMatchKind::Prefix ? route.match.prefix : route.match.path;
+        if (!w.put_cstr("    return forward(") ||
+            !put_upstream_name(w, cluster_index, weighted_upstream_id) ||
+            !w.put_cstr(", load_balance: .roundRobin, target_transform: {\n"
+                        "        strip_prefix: \"") ||
+            !w.put_escaped(strip) || !w.put_cstr("\", replace_prefix: \"") ||
+            !w.put_escaped(action.prefix_rewrite) ||
+            !w.put_cstr("\", mode: .rawPrefix\n"
+                        "        },\n"
+                        "        request_policy: {\n"
+                        "            version: .http11,\n"
+                        "            host: .preserve,\n"
+                        "            connection: .omit,\n"
+                        "            header_names: .lowercase,\n"
+                        "            forwarded_proto: .http,\n"
+                        "            strip_headers: [.connection, .keepAlive, .te, .expect, "
+                        ".upgrade, .proxyConnection]\n"
+                        "        },\n"))
+            return false;
+        return put_envoy_response_and_failure_policies(w, false);
+    }
+    // host_rewrite_literal uses set_header: { "Host": "..." } (mutually
+    // exclusive with request_policy in Rut's parser) while retaining the Envoy
+    // H1 response_policy and 503 failure_policy.
+    if (action.host_rewrite_literal.len > 0u) {
+        if (!w.put_cstr("    return forward(") ||
+            !put_upstream_name(w, cluster_index, weighted_upstream_id) ||
+            !w.put_cstr(", load_balance: .roundRobin, set_header: {\n"
+                        "        \"Host\": \"") ||
+            !w.put_escaped(action.host_rewrite_literal) || !w.put_cstr("\"\n        },\n"))
+            return false;
+        return put_envoy_response_and_failure_policies(w, false);
+    }
+    if (!route_uses_envoy_h1_policy(route, model)) {
+        return w.put_cstr("    return forward(") &&
+               put_upstream_name(w, cluster_index, weighted_upstream_id) &&
+               w.put_cstr(", load_balance: .roundRobin)\n");
+    }
+    if (!w.put_cstr("    return forward(")) return false;
+    if (!put_upstream_name(w, cluster_index, weighted_upstream_id)) return false;
+    if (!w.put_cstr(", load_balance: .roundRobin, request_policy: {\n"
+                    "            version: .http11,\n"
+                    "            host: .preserve,\n"
+                    "            connection: .omit,\n"
+                    "            header_names: .lowercase,\n"
+                    "            forwarded_proto: .http,\n"
+                    "            strip_headers: [.connection, .keepAlive, .te, .expect, "
+                    ".upgrade, .proxyConnection]\n"
+                    "        },\n"))
+        return false;
+    return put_envoy_response_and_failure_policies(w, include_head_mode);
 }
 
 bool put_direct_response_call(Writer& w, const DirectResponse& dr) {
@@ -1648,6 +1667,43 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 }
             }
 
+            // Validate header and query matcher array metadata (public-API
+            // models can populate lengths without backing pointers) and reject
+            // exact header matchers because Rut req.header() returns only the
+            // first physical occurrence rather than Envoy's comma-joined list.
+            if (match.headers_len < 0 || match.headers_len > kMaxEnvoyHeaderMatchers)
+                return invalid(match.span, lit_str("route header matcher count is invalid"));
+            if (match.headers_len > 0 && match.headers == nullptr)
+                return invalid(match.span, lit_str("route headers pointer is null"));
+            for (::safecpp::range_int<0, kMaxEnvoyHeaderMatchers + 1> hi; hi < match.headers_len;
+                 ++hi) {
+                const HeaderMatcher& hm = match.headers[hi.index()];
+                if (hm.name.len == 0u || hm.name.ptr == nullptr)
+                    return invalid(hm.span, lit_str("header matcher name must be non-empty"));
+                if (hm.kind == ValueMatchKind::Exact)
+                    return unsupported(
+                        hm.span,
+                        lit_str("BLOCKED_BY_RUT: exact header matching requires comma-joining "
+                                "duplicate physical headers, which Rut req.header() does not "
+                                "perform; use present_match instead"));
+                if (hm.kind != ValueMatchKind::Present)
+                    return invalid(hm.span, lit_str("header matcher kind is not recognized"));
+            }
+            if (match.query_parameters_len < 0 ||
+                match.query_parameters_len > kMaxEnvoyQueryMatchers)
+                return invalid(match.span, lit_str("route query matcher count is invalid"));
+            if (match.query_parameters_len > 0 && match.query_parameters == nullptr)
+                return invalid(match.span, lit_str("route query_parameters pointer is null"));
+            for (::safecpp::range_int<0, kMaxEnvoyQueryMatchers + 1> qi;
+                 qi < match.query_parameters_len;
+                 ++qi) {
+                const QueryParamMatcher& qm = match.query_parameters[qi.index()];
+                if (qm.name.len == 0u || qm.name.ptr == nullptr)
+                    return invalid(qm.span, lit_str("query matcher name must be non-empty"));
+                if (qm.kind != ValueMatchKind::Exact && qm.kind != ValueMatchKind::Present)
+                    return invalid(qm.span, lit_str("query matcher kind is not recognized"));
+            }
+
             const RouteAction& action = vh.routes[ri.index()].action;
             if (action.kind == RouteActionKind::DirectResponse) {
                 if (action.direct_response.status < 200u || action.direct_response.status > 599u)
@@ -1951,6 +2007,9 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 return unsupported(vhosts[vi.index()].domains_span,
                                    lit_str("too many virtual host domains"));
             if (!dom.eq(lit_str("*"))) {
+                if (!route_host_pattern_valid(dom))
+                    return invalid(vhosts[vi.index()].domains_span,
+                                   lit_str("virtual host domain is not a valid Rut @host pattern"));
                 if (!rc.ignore_port_in_host_matching)
                     return unsupported(
                         vhosts[vi.index()].domains_span,

@@ -795,6 +795,10 @@ TEST(envoy_parser, rejects_shapes_outside_the_milestone_boundary) {
          "\"domains\": [\"*.*\"]",
          FrontendError::UnsupportedSyntax,
          "domain must be"},
+        {"\"domains\": [\"*\"]",
+         "\"domains\": [\"-api.example.com\"]",
+         FrontendError::UnsupportedSyntax,
+         "domain must be"},
         {"\"domains\": [\"*\"]", "\"domains\": []", FrontendError::UnexpectedEof, "domains"},
         // An empty route object ahead of the (still valid) existing route: no
         // longer "multiple routes are unsupported" now that route lists are

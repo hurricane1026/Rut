@@ -3457,6 +3457,13 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     CHECK(emitted.find("\"Location\": \"https://secure.example.com/login\"") != std::string::npos);
     CHECK(emitted.find("target_transform:") != std::string::npos);
     CHECK(emitted.find("set_header:") != std::string::npos);
+    // Rewritten forwards must retain Envoy's 503 connect-failure policy.
+    const size_t tt_pos = emitted.find("target_transform:");
+    REQUIRE(tt_pos != std::string::npos);
+    CHECK(emitted.find("failure_policy:", tt_pos) != std::string::npos);
+    const size_t sh_pos = emitted.find("set_header:");
+    REQUIRE(sh_pos != std::string::npos);
+    CHECK(emitted.find("failure_policy:", sh_pos) != std::string::npos);
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
@@ -3482,8 +3489,9 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
             "domains": ["api.example.com"],
             "routes": [
               {"match": {"prefix": "/",
-                         "headers": [{"name": "X-Canary", "exact_match": "true"}],
-                         "query_parameters": [{"name": "debug", "present_match": true}]},
+                         "headers": [{"name": "X-Canary", "present_match": true}],
+                         "query_parameters": [{"name": "debug", "present_match": true},
+                                              {"name": "env", "string_match": {"exact": "canary"}}]},
                "direct_response": {"status": 202, "body": {"inline_string": "canary"}}},
               {"match": {"prefix": "/"}, "route": {"cluster": "c1", "timeout": "0s"}}
             ]
@@ -3524,9 +3532,11 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
     REQUIRE(*lowered);
     const std::string emitted = to_string(lowered->value().view());
     CHECK(emitted.find("@host(\"api.example.com\")") != std::string::npos);
-    CHECK(emitted.find("(req.header(\"X-Canary\") != nil && req.header(\"X-Canary\").or(\"\") == "
-                       "\"true\")") != std::string::npos);
+    CHECK(emitted.find("req.header(\"X-Canary\") != nil") != std::string::npos);
     CHECK(emitted.find("req.query(\"debug\") != nil") != std::string::npos);
+    CHECK(
+        emitted.find("(req.query(\"env\") != nil && req.query(\"env\").or(\"\") == \"canary\")") !=
+        std::string::npos);
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
@@ -3769,12 +3779,30 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         CHECK(to_string(lowered->error().detail).find("host_redirect without strip_query") !=
               std::string::npos);
     }
-    // Exact empty header matcher and inverted exact header matcher preserve
-    // presence semantics and compile cleanly through rut_compiler.
+    // Exact header matchers fail closed (Rut req.header() returns the first
+    // physical occurrence instead of Envoy's comma-joined duplicate headers),
+    // while present_match / inverted present_match compile cleanly through RIR.
     {
         const std::string routes = R"([
 {"match": {"prefix": "/", "headers": [{"name": "X-Empty", "exact_match": ""}]}, "direct_response": {"status": 200}},
-{"match": {"prefix": "/", "headers": [{"name": "X-Role", "exact_match": "admin", "invert_match": true}]}, "direct_response": {"status": 403}},
+{"match": {"prefix": "/"}, "direct_response": {"status": 204}}
+])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("exact header matching") !=
+              std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+    }
+    {
+        const std::string routes = R"([
+{"match": {"prefix": "/", "headers": [{"name": "X-Auth", "present_match": true}]}, "direct_response": {"status": 200}},
+{"match": {"prefix": "/", "headers": [{"name": "X-Block", "present_match": true, "invert_match": true}]}, "direct_response": {"status": 403}},
 {"match": {"prefix": "/"}, "direct_response": {"status": 204}}
 ])";
         const std::string text = route_list_json(routes, "[]");
@@ -3784,10 +3812,8 @@ TEST(envoy_convert, e2_codex_review_redirect_and_header_presence_and_descendant_
         auto* lowered = lower_heap(parsed.value());
         REQUIRE(*lowered);
         const std::string emitted = to_string(lowered->value().view());
-        CHECK(emitted.find("(req.header(\"X-Empty\") != nil && req.header(\"X-Empty\").or(\"\") "
-                           "== \"\")") != std::string::npos);
-        CHECK(emitted.find("(req.header(\"X-Role\") == nil || req.header(\"X-Role\").or(\"\") != "
-                           "\"admin\")") != std::string::npos);
+        CHECK(emitted.find("req.header(\"X-Auth\") != nil") != std::string::npos);
+        CHECK(emitted.find("req.header(\"X-Block\") == nil") != std::string::npos);
         CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
     }
     // Trailing exact arm without an unconditional covering prefix must fail closed
@@ -3904,6 +3930,50 @@ TEST(envoy_convert, e2_codex_round2_edge_cases) {
         CHECK(emitted.find("return response(204, body: \"\")") != std::string::npos);
         CHECK(emitted.find("return response(200, body: \"\")") != std::string::npos);
         CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+    }
+}
+
+TEST(envoy_convert, e2_codex_round3_forged_metadata_and_host_validation) {
+    const std::string text = milestone_s_json();
+    static envoy::JsonDocument doc;
+    auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+    REQUIRE(parsed);
+
+    // Forged headers_len > 0 with null headers pointer fails closed without dereferencing null.
+    {
+        envoy::Bootstrap forged = parsed.value();
+        forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0].match.headers_len = 1;
+        forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0].match.headers =
+            nullptr;
+        auto* lowered = lower_heap(forged);
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("headers pointer is null") !=
+              std::string::npos);
+    }
+    // Forged query_parameters_len > 0 with null pointer fails closed.
+    {
+        envoy::Bootstrap forged = parsed.value();
+        forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0]
+            .match.query_parameters_len = 1;
+        forged.listener.filter_chain.hcm.route_config.virtual_host.routes[0]
+            .match.query_parameters = nullptr;
+        auto* lowered = lower_heap(forged);
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("query_parameters pointer is null") !=
+              std::string::npos);
+    }
+    // Forged invalid @host domain ("-api.example.com") fails closed even when
+    // ignore_port_in_host_matching is true.
+    {
+        envoy::Bootstrap forged = parsed.value();
+        static constexpr Str kBadDomain = lit_str("-api.example.com");
+        forged.listener.filter_chain.hcm.route_config.ignore_port_in_host_matching = true;
+        forged.listener.filter_chain.hcm.route_config.virtual_host.domains = &kBadDomain;
+        forged.listener.filter_chain.hcm.route_config.virtual_host.domains_len = 1;
+        auto* lowered = lower_heap(forged);
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("valid Rut @host pattern") !=
+              std::string::npos);
     }
 }
 

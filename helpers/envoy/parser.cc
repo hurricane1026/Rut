@@ -1,6 +1,7 @@
 #include "rut/envoy/parser.h"
 
 #include "rut/common/checked_arithmetic.h"
+#include "rut/common/route_host.h"
 #include "safecpp/checked_index_range.h"
 
 namespace rut::envoy {
@@ -163,45 +164,7 @@ bool safe_literal_value_ok(Str text) {
 bool safe_host_pattern_ok(Str text) {
     if (text.len == 0u || text.len.value() > kMaxEnvoyHostLen) return false;
     if (text.eq(lit_str("*"))) return true;
-    // Bracketed IPv6 literal e.g. "[::1]"
-    if (text.ptr[0] == '[') {
-        if (text.len.value() < 4u || text.ptr[(text.len - ::rut::range_constant<1>())
-                                                  .max(::rut::range_constant<0>())
-                                                  .index()] != ']')
-            return false;
-        for (const char *p = text.ptr + 1, *end = text.ptr + text.len.value() - 1; p != end; ++p) {
-            const char c = *p;
-            const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
-                             (c >= 'A' && c <= 'F') || c == ':' || c == '.';
-            if (!hex) return false;
-        }
-        return true;
-    }
-    // Exact DNS host or single edge wildcard (*.example or example.*)
-    i64 star_count = 0;
-    const char* const end = text.ptr + text.len.value();
-    for (const char* p = text.ptr; p != end; ++p) {
-        const char c = *p;
-        if (c == '*') {
-            if (!try_add_to(&star_count, 1)) return false;
-            const bool leading = (p == text.ptr && p + 1 != end && p[1] == '.');
-            const bool trailing = (p + 1 == end && p != text.ptr && p[-1] == '.');
-            if (!leading && !trailing) return false;
-            continue;
-        }
-        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || c == '-' || c == '.';
-        if (!ok) return false;
-    }
-    if (star_count > 1) return false;
-    if (text.ptr[0] == '.' ||
-        text.ptr[(text.len - ::rut::range_constant<1>()).max(::rut::range_constant<0>()).index()] ==
-            '.')
-        return false;
-    for (const char* p = text.ptr; p != end && p + 1 != end; ++p) {
-        if (*p == '.' && p[1] == '.') return false;
-    }
-    return true;
+    return route_host_pattern_valid(text);
 }
 
 class Parser {
