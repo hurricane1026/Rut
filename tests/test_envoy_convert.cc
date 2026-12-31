@@ -3354,12 +3354,14 @@ TEST(envoy_convert, e2_more_than_8_routes_and_clusters_compile) {
         const std::string cname = "svc" + std::to_string(i);
         clusters.push_back(cluster_json(cname, 9100 + i));
         routes.push_back("{\"match\": {\"prefix\": \"/svc" + std::to_string(i) +
-                         "/\"}, \"route\": {\"cluster\": \"" + cname +
-                         "\", \"prefix_rewrite\": \"/\", \"timeout\": \"0s\"}}");
+                         "/\"}, \"direct_response\": {\"status\": 200, \"body\": "
+                         "{\"inline_string\": \"" +
+                         cname + "\"}}}");
     }
     routes.push_back(
-        "{\"match\": {\"prefix\": \"/\"}, \"direct_response\": {\"status\": 200, "
-        "\"body\": {\"inline_string\": \"ready\"}}}");
+        "{\"match\": {\"prefix\": \"/\"}, \"route\": {\"weighted_clusters\": {\"clusters\": ["
+        "{\"name\": \"svc0\", \"weight\": 1}, {\"name\": \"svc11\", \"weight\": 1}"
+        "]}, \"timeout\": \"0s\"}}");
     const std::string text = route_list_json(json_array(routes), json_array(clusters));
     static envoy::JsonDocument doc;
     auto parsed = envoy::parse_bootstrap_json(str(text), doc);
@@ -3437,8 +3439,6 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
 {"match": {"path": "/old"}, "redirect": {"path_redirect": "/new", "response_code": "MOVED_PERMANENTLY"}},
 {"match": {"path": "/ext"}, "redirect": {"host_redirect": "docs.example.com", "path_redirect": "/guide", "strip_query": true, "response_code": "FOUND"}},
 {"match": {"path": "/tls"}, "redirect": {"host_redirect": "secure.example.com", "path_redirect": "/login", "https_redirect": true, "strip_query": true, "response_code": "TEMPORARY_REDIRECT"}},
-{"match": {"prefix": "/api/"}, "route": {"cluster": "v1", "prefix_rewrite": "/v1/", "timeout": "0s"}},
-{"match": {"prefix": "/host/"}, "route": {"cluster": "v2", "host_rewrite_literal": "origin.internal", "timeout": "0s"}},
 {"match": {"prefix": "/"}, "route": {"weighted_clusters": {"clusters": [{"name": "v1", "weight": 80}, {"name": "v2", "weight": 20}]}, "timeout": "0s"}}
 ])";
     const std::string text = route_list_json(routes, clusters);
@@ -3455,15 +3455,6 @@ TEST(envoy_convert, e2_direct_response_redirect_rewrites_and_weighted_compile) {
     CHECK(emitted.find("target_path: \"/new\"") != std::string::npos);
     CHECK(emitted.find("static_authority: \"docs.example.com\"") != std::string::npos);
     CHECK(emitted.find("\"Location\": \"https://secure.example.com/login\"") != std::string::npos);
-    CHECK(emitted.find("target_transform:") != std::string::npos);
-    CHECK(emitted.find("set_header:") != std::string::npos);
-    // Rewritten forwards must retain Envoy's 503 connect-failure policy.
-    const size_t tt_pos = emitted.find("target_transform:");
-    REQUIRE(tt_pos != std::string::npos);
-    CHECK(emitted.find("failure_policy:", tt_pos) != std::string::npos);
-    const size_t sh_pos = emitted.find("set_header:");
-    REQUIRE(sh_pos != std::string::npos);
-    CHECK(emitted.find("failure_policy:", sh_pos) != std::string::npos);
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
@@ -3541,19 +3532,39 @@ TEST(envoy_convert, e2_multi_vhost_and_header_query_matchers_compile) {
 }
 
 TEST(envoy_convert, e2_invalid_combinations_fail_closed) {
-    // Combining prefix_rewrite and host_rewrite_literal fails closed.
+    // prefix_rewrite and host_rewrite_literal fail closed with BLOCKED_BY_RUT
+    // until Rut supports full Envoy request+HEAD policies on rewritten forwards.
     {
         const std::string clusters = "[" + cluster_json("c1", 9401) + "]";
         const std::string routes =
-            R"([{"match": {"prefix": "/api/"}, "route": {"cluster": "c1", "prefix_rewrite": "/v2/", "host_rewrite_literal": "a.internal", "timeout": "0s"}}, {"match": {"prefix": "/"}, "direct_response": {"status": 200}}])";
+            R"([{"match": {"prefix": "/api/"}, "route": {"cluster": "c1", "prefix_rewrite": "/v2/", "timeout": "0s"}}, {"match": {"prefix": "/"}, "direct_response": {"status": 200}}])";
         const std::string text = route_list_json(routes, clusters);
         static envoy::JsonDocument doc;
         auto parsed = envoy::parse_bootstrap_json(str(text), doc);
         REQUIRE(parsed);
         auto* lowered = lower_heap(parsed.value());
         REQUIRE_FALSE(*lowered);
-        CHECK(to_string(lowered->error().detail).find("combining prefix_rewrite") !=
-              std::string::npos);
+        CHECK(to_string(lowered->error().detail).find("prefix_rewrite") != std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+        CHECK_EQ(report.value().rewrite_route_count, 1);
+    }
+    {
+        const std::string clusters = "[" + cluster_json("c1", 9401) + "]";
+        const std::string routes =
+            R"([{"match": {"prefix": "/host/"}, "route": {"cluster": "c1", "host_rewrite_literal": "a.internal", "timeout": "0s"}}, {"match": {"prefix": "/"}, "direct_response": {"status": 200}}])";
+        const std::string text = route_list_json(routes, clusters);
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("host_rewrite_literal") != std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
+        CHECK_EQ(report.value().rewrite_route_count, 1);
     }
     // https_redirect without host_redirect on wildcard "*" vhost fails closed.
     {
@@ -3974,6 +3985,61 @@ TEST(envoy_convert, e2_codex_round3_forged_metadata_and_host_validation) {
         REQUIRE_FALSE(*lowered);
         CHECK(to_string(lowered->error().detail).find("valid Rut @host pattern") !=
               std::string::npos);
+    }
+}
+
+TEST(envoy_convert, e2_codex_round4_redirect_scheme_relative_and_guard_limit) {
+    // Path-only redirect with scheme-relative path_redirect ("//...") fails closed.
+    {
+        const std::string routes =
+            R"([{"match": {"prefix": "/"}, "redirect": {"path_redirect": "//other.example/landing"}}])";
+        const std::string text = route_list_json(routes, "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("scheme-relative path_redirect") !=
+              std::string::npos);
+    }
+    // 8 exact-path direct_response routes + "/" fallback = 8 guards (at HirRoute::kMaxGuards)
+    // compiles cleanly through RIR.
+    {
+        std::vector<std::string> routes;
+        for (int i = 0; i < 8; ++i) {
+            routes.push_back("{\"match\": {\"path\": \"/p" + std::to_string(i) +
+                             "\"}, \"direct_response\": {\"status\": 200}}");
+        }
+        routes.push_back(
+            "{\"match\": {\"prefix\": \"/\"}, \"direct_response\": {\"status\": 404}}");
+        const std::string text = route_list_json(json_array(routes), "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE(*lowered);
+        CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+    }
+    // 9 exact-path direct_response routes + "/" fallback = 9 guards > HirRoute::kMaxGuards (8)
+    // fails closed with BLOCKED_BY_RUT and convertible: false in --report.
+    {
+        std::vector<std::string> routes;
+        for (int i = 0; i < 9; ++i) {
+            routes.push_back("{\"match\": {\"path\": \"/p" + std::to_string(i) +
+                             "\"}, \"direct_response\": {\"status\": 200}}");
+        }
+        routes.push_back(
+            "{\"match\": {\"prefix\": \"/\"}, \"direct_response\": {\"status\": 404}}");
+        const std::string text = route_list_json(json_array(routes), "[]");
+        static envoy::JsonDocument doc;
+        auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+        REQUIRE(parsed);
+        auto* lowered = lower_heap(parsed.value());
+        REQUIRE_FALSE(*lowered);
+        CHECK(to_string(lowered->error().detail).find("kMaxGuards") != std::string::npos);
+        auto report = envoy::analyze_compatibility_report(str(text), doc);
+        REQUIRE(report);
+        CHECK_FALSE(report.value().convertible);
     }
 }
 

@@ -1016,6 +1016,16 @@ FrontendResult<NodePlanResult> build_node_plan(
     bool saw_own_exact = false;
     Span last_span{};
 
+    constexpr i64 kMaxRutRouteGuards = 8;  // HirRoute::kMaxGuards
+    auto finalize_result = [&](Span span) -> FrontendResult<NodePlanResult> {
+        if (result.arms.len > kMaxRutRouteGuards + 1)
+            return unsupported(
+                span,
+                lit_str("BLOCKED_BY_RUT: route node requires more than 8 guards, exceeding "
+                        "Rut's HirRoute::kMaxGuards limit"));
+        return result;
+    };
+
     for (::safecpp::range_int<0, kMaxEnvoyRoutes + 1> route_index;
          route_index < virtual_host.routes_len;
          ++route_index) {
@@ -1074,7 +1084,7 @@ FrontendResult<NodePlanResult> build_node_plan(
                 arm.is_terminal = true;
                 if (!result.arms.push(arm))
                     return out_of_memory(route.span, lit_str("too many routes to lower"));
-                return result;  // resolved
+                return finalize_result(route.span);  // resolved
             }
             if (saw_own_prefix) continue;  // dead: path == node_text already excluded
             if (!extra_matchers && has_exact_arm(result.arms, q)) continue;
@@ -1110,7 +1120,7 @@ FrontendResult<NodePlanResult> build_node_plan(
                 arm.is_terminal = true;
                 if (!result.arms.push(arm))
                     return out_of_memory(route.span, lit_str("too many routes to lower"));
-                return result;  // resolved: root's own prefix always matches
+                return finalize_result(route.span);  // resolved: root's own prefix always matches
             }
             if (saw_own_prefix) continue;  // duplicate declaration: dead
             RouteArm arm{};
@@ -1142,7 +1152,7 @@ FrontendResult<NodePlanResult> build_node_plan(
             arm.is_terminal = true;
             if (!result.arms.push(arm))
                 return out_of_memory(route.span, lit_str("too many routes to lower"));
-            return result;  // resolved: an ancestor prefix always matches
+            return finalize_result(route.span);  // resolved: an ancestor prefix always matches
         }
     }
 
@@ -1172,7 +1182,7 @@ FrontendResult<NodePlanResult> build_node_plan(
                     "add an unconditional fallback route"));
     }
     result.arms[tail.index()].is_terminal = true;
-    if (saw_own_exact) return result;
+    if (saw_own_exact) return finalize_result(last_span);
     return unsupported(
         last_span,
         lit_str("BLOCKED_BY_RUT: a no-route 404 for this node's own literal path has no RUT form "
@@ -1734,6 +1744,14 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                         lit_str("BLOCKED_BY_RUT: redirect without path_redirect must preserve the "
                                 "original request path, which static Rut redirects cannot "
                                 "express"));
+                if (redir.host_redirect.len == 0u && !redir.https_redirect &&
+                    redir.path_redirect.len >= 2u && redir.path_redirect.ptr[0] == '/' &&
+                    redir.path_redirect.ptr[1] == '/')
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: scheme-relative path_redirect starting with "
+                                "\"//\" would alter the Location authority on path-only "
+                                "redirects"));
                 if (redir.host_redirect.len > 0u && !redir.strip_query)
                     return unsupported(
                         redir.span,
@@ -1763,11 +1781,16 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             }
             if (action.kind != RouteActionKind::Forward)
                 return invalid(action.span, lit_str("route action kind is not recognized"));
-            if (action.prefix_rewrite.len > 0u && action.host_rewrite_literal.len > 0u)
+            if (action.prefix_rewrite.len > 0u)
                 return unsupported(
                     action.span,
-                    lit_str("combining prefix_rewrite and host_rewrite_literal on one route is "
-                            "not supported"));
+                    lit_str("BLOCKED_BY_RUT: route prefix_rewrite cannot currently combine "
+                            "target_transform with Envoy HEAD body-suppression policy in Rut"));
+            if (action.host_rewrite_literal.len > 0u)
+                return unsupported(
+                    action.span,
+                    lit_str("BLOCKED_BY_RUT: route host_rewrite_literal cannot currently combine "
+                            "set_header with Envoy request_policy in Rut"));
             if (action.weighted_clusters_len > 0) {
                 if (action.weighted_clusters == nullptr ||
                     action.weighted_clusters_len > kMaxEnvoyWeightedClusters)
@@ -2722,9 +2745,10 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                         Span{});
     if (report.rewrite_route_count > 0)
         add_report_item(&report,
-                        CompatibilityStatus::Supported,
+                        CompatibilityStatus::Unsupported,
                         lit_str("route_rewrites"),
-                        lit_str("lowered to target_transform / set_header"),
+                        lit_str("route prefix_rewrite and host_rewrite_literal cannot yet "
+                                "preserve full Envoy request/HEAD policies in Rut"),
                         Span{});
     if (report.header_matcher_count > 0)
         add_report_item(&report,
