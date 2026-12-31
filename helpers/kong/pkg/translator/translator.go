@@ -31,6 +31,9 @@ const (
 	// MaxResponseHeaderEffects matches Rut's HirTerminator::kMaxHeaders limit
 	// on response-phase chain after helpers.
 	MaxResponseHeaderEffects = 16
+	// MaxRouteLocals matches Rut's HirRoute::kMaxLocals limit on top-level
+	// bindings and straight-line request header mutations per route.
+	MaxRouteLocals = 16
 )
 
 // Options controls translation output details.
@@ -489,6 +492,13 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				if protoName != "http" && protoName != "https" {
 					addDiag(rloc+".protocols", "UNSUPPORTED_ROUTE_PROTOCOL",
 						fmt.Sprintf("route %q has unsupported protocol %q", rt.Name, protoName))
+				}
+			}
+			for _, m := range rt.Methods {
+				methodUpper := strings.ToUpper(strings.TrimSpace(m))
+				if !isSupportedRutRouteMethod(methodUpper) {
+					addDiag(rloc+".methods", "UNSUPPORTED_ROUTE_METHOD",
+						fmt.Sprintf("route %q method %q is not supported by Rut route syntax (supported: GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS)", rt.Name, m))
 				}
 			}
 			for _, h := range rt.Hosts {
@@ -1179,10 +1189,19 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						b.WriteString(" use chain " + routeChains[idx].chainName)
 					}
 					b.WriteString(" {\n")
+					routeLocals := 0
+					checkRouteLocals := func() {
+						if routeLocals > MaxRouteLocals {
+							addDiag(rs.routeLoc, "UNSUPPORTED_ROUTE_LOCAL_BUDGET",
+								fmt.Sprintf("route %q requires %d HirLocals (max %d = HirRoute::kMaxLocals) across bindings, path/header guards, and pre-guard request mutations",
+									rs.route.Name, routeLocals, MaxRouteLocals))
+						}
+					}
 
 					// 1. Read any headers needed before mutations/guards.
 					if rs.plugins.keyAuth != nil {
 						emitKeyAuthExtract(&b, rs.plugins.keyAuth, routeKeyAuthHelpers[idx].resolveUserFn)
+						routeLocals++
 					}
 
 					// 2. Emit all pre-guard req.remove() and req.set() mutations (Rut compiler rule).
@@ -1205,30 +1224,36 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					if rs.plugins.requestTermination == nil {
 						if !rs.preserveHost && !overwritten["host"] {
 							b.WriteString(fmt.Sprintf("    req.set(\"Host\", %q)\n", rs.serviceHostHeader))
+							routeLocals++
 						}
 						if rs.plugins.keyAuth != nil {
 							if rs.plugins.keyAuth.HideCredentials {
 								for _, kn := range rs.plugins.keyAuth.KeyNames {
 									b.WriteString(fmt.Sprintf("    req.remove(%q)\n", kn))
+									routeLocals++
 								}
 							}
 							b.WriteString("    req.set(\"X-Consumer-Username\", auth_user)\n")
+							routeLocals++
 							if routeKeyAuthHelpers[idx].resolveCustomFn != "" {
 								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Custom-ID\", %s(auth_user))\n",
 									routeKeyAuthHelpers[idx].resolveCustomFn))
 							} else {
 								b.WriteString("    req.remove(\"X-Consumer-Custom-ID\")\n")
 							}
+							routeLocals++
 							b.WriteString("    req.remove(\"X-Consumer-ID\")\n")
 							b.WriteString("    req.remove(\"X-Credential-Identifier\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous\")\n")
 							b.WriteString("    req.remove(\"X-Anonymous-Consumer\")\n")
+							routeLocals += 4
 							if routeKeyAuthHelpers[idx].resolveGroupsFn != "" {
 								b.WriteString(fmt.Sprintf("    req.set(\"X-Consumer-Groups\", %s(auth_user))\n",
 									routeKeyAuthHelpers[idx].resolveGroupsFn))
 							} else {
 								b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 							}
+							routeLocals++
 						}
 						// When correlation-id is present, emit unrelated request-transformer
 						// ops here and defer only ops targeting correlation-id.header_name to
@@ -1239,6 +1264,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						// unrelated transformer ops here avoids the match arm limit as well.
 						if otherRequestOps != nil {
 							emitRequestTransformerOps(&b, "    ", otherRequestOps, overwritten)
+							routeLocals += countRequestTransformerEffects(otherRequestOps, overwritten)
 						}
 					}
 
@@ -1246,6 +1272,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// and unreserved percent-encodings before auth/policy/forwarding).
 					b.WriteString("    guard let norm_path = req.normalizedPath else { return 400 }\n")
 					b.WriteString("    guard req.pathOnly == norm_path else { return 400 }\n")
+					routeLocals++
 
 					// 4. Transport protocol restriction (route.protocols).
 					if protocolGuard != "" {
@@ -1268,6 +1295,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 							valIdent := fmt.Sprintf("kong_hdr_val_%d", hi)
 							b.WriteString(fmt.Sprintf("    let %s = req.header(%q).or(\"\").lower()\n", pendingIdent, hn))
 							b.WriteString(fmt.Sprintf("    guard let %s = %s else { return 503 }\n", valIdent, pendingIdent))
+							routeLocals += 2
 							var conds []string
 							for _, v := range vals {
 								conds = append(conds, fmt.Sprintf("%s == %q", valIdent, strings.ToLower(v)))
@@ -1284,6 +1312,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// 5. Key-Auth + ACL enforcement guards.
 					if rs.plugins.keyAuth != nil {
 						if emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers) {
+							checkRouteLocals()
 							b.WriteString("}\n\n")
 							routesEmitted++
 							continue
@@ -1293,6 +1322,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					// 6. Request-Termination (short-circuit).
 					if rs.plugins.requestTermination != nil {
 						emitRequestTermination(&b, rs.plugins.requestTermination)
+						checkRouteLocals()
 						b.WriteString("}\n\n")
 						routesEmitted++
 						continue
@@ -1304,6 +1334,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						// non-colliding " " sentinel without adding nested if branches
 						// inside match arms (Rut rejects 2-level nested if inside match arms).
 						b.WriteString(fmt.Sprintf("    let kong_hash_key = kongPickNonEmpty(req.header(%q).or(\"\"), \" \")\n", rs.upstream.hashOnHeader))
+						routeLocals++
 					}
 					if routeKeyAuthHelpers[idx].isAnonFn != "" {
 						keyExpr := keyAuthExtractExpr(rs.plugins.keyAuth)
@@ -1324,6 +1355,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						}
 						b.WriteString("    let pending_cid = uuid()\n")
 						b.WriteString("    guard let generated_cid = pending_cid else { return 503 }\n")
+						routeLocals += 2
 						b.WriteString("    match true {\n")
 						b.WriteString("        true => {\n")
 						b.WriteString(fmt.Sprintf("            req.set(%q, kongPickNonEmpty(req.header(%q).or(\"\"), generated_cid))\n", hdr, hdr))
@@ -1338,6 +1370,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						emitForwardIndented(&b, "    ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
 					}
 
+					checkRouteLocals()
 					b.WriteString("}\n\n")
 					routesEmitted++
 				}
@@ -2546,6 +2579,16 @@ func kongHostScore(h string) int {
 		return len(h) - 1
 	}
 	return 512
+}
+
+// isSupportedRutRouteMethod mirrors src/compiler/parser.cc:is_method_keyword.
+func isSupportedRutRouteMethod(methodUpper string) bool {
+	switch methodUpper {
+	case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS":
+		return true
+	default:
+		return false
+	}
 }
 
 // isValidRutRouteHost mirrors include/rut/common/route_host.h:route_host_pattern_valid.

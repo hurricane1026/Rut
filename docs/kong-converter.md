@@ -28,6 +28,11 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   whether `paths` was originally specified;
   `OVERLAPPING_METHOD_PATH_PRECEDENCE_CONFLICT`),
   invalid or port-qualified route hosts (`UNSUPPORTED_ROUTE_HOST_PATTERN`),
+  route methods outside Rut's 7 supported HTTP keywords (`GET`, `POST`, `PUT`,
+  `DELETE`, `PATCH`, `HEAD`, `OPTIONS`; `UNSUPPORTED_ROUTE_METHOD`),
+  routes exceeding 16 `HirLocal`s across bindings, path/header guards, and
+  pre-guard request mutations (`UNSUPPORTED_ROUTE_LOCAL_BUDGET`, matching
+  `HirRoute::kMaxLocals`),
   response-phase `chain after` helpers exceeding 16 header effects
   (`UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET`, matching
   `HirTerminator::kMaxHeaders`),

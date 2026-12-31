@@ -1312,6 +1312,31 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected 16 response header effects to succeed, got: %v", err)
 		}
 	})
+
+	t.Run("request-transformer with 15 remove headers plus norm_path equals 16 locals allowed", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [{"name": "request-transformer", "config": {
+						"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13","H14","H15"]}
+					}}]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true}); err != nil {
+			t.Fatalf("expected 16 route locals to succeed, got: %v", err)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
@@ -2354,6 +2379,59 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_ROUTE_HOST_PATTERN",
+		},
+		{
+			name: "request-transformer with 17 remove headers rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [{"name": "request-transformer", "config": {
+							"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8","H9","H10","H11","H12","H13","H14","H15","H16","H17"]}
+						}}]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ROUTE_LOCAL_BUDGET",
+		},
+		{
+			name: "request-transformer plus Host rewrite and key-auth exceeding 16 locals rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"plugins": [
+							{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+							{"name": "request-transformer", "config": {
+								"remove": {"headers": ["H1","H2","H3","H4","H5","H6","H7","H8"]}
+							}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ROUTE_LOCAL_BUDGET",
+		},
+		{
+			name: "unsupported route method PROPFIND rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{"methods": ["PROPFIND"], "paths": ["/"]}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ROUTE_METHOD",
 		},
 	}
 
