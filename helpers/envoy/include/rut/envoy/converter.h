@@ -51,12 +51,10 @@ struct RutSource {
     // generous headroom above that bound for later increments (PR 9/10 add
     // `direct_response`/`redirect` bodies).
     static constexpr u32 kCapacity = 131072;  // 128 KiB
-    // Named so tests/test_envoy_convert.cc's
-    // `capacity_covers_worst_case_node_arm_duplication` can check the emitted
-    // size of the actual worst-case model against the same bound the
-    // static_assert below enforces, rather than duplicating the arithmetic.
+    // Worst-case byte bound for 8 nested full-policy prefix routes (the max
+    // nested full-policy count that fits LexedTokens::kMaxTokens = 6144).
     static constexpr u32 kWorstCaseOrderedRouteListBytes =
-        2u * (2u * kMaxEnvoyRoutes - 1u) * 1500u + 2u * (kMaxEnvoyRoutes - 1u) * 100u + 2048u;
+        2u * (2u * 8u - 1u) * 1500u + 2u * (8u - 1u) * 100u + 2048u;
     static_assert(kCapacity >= kWorstCaseOrderedRouteListBytes,
                   "RutSource::kCapacity must cover the true per-node arm-duplication worst case "
                   "of the ordered route-list lowering");
@@ -147,5 +145,51 @@ inline constexpr const char* kH2cPrefaceWarningText =
     "though this bootstrap's codec_type is \"HTTP1\"; Envoy's HTTP1 codec would reject such a "
     "client before routing (see docs/envoy-compatibility.md, \"HTTP1-only HCM rejects a client "
     "that opens with the h2c connection preface\")\n";
+
+// Structured migration compatibility report produced by `--report` mode.
+enum class CompatibilityStatus : u8 {
+    Supported,
+    Warning,
+    Unsupported,
+};
+
+struct CompatibilityItem {
+    CompatibilityStatus status = CompatibilityStatus::Supported;
+    Str feature{};
+    Str detail{};
+    Span span{};
+};
+
+static constexpr i64 kMaxCompatibilityItems = 128;
+
+struct CompatibilityReport {
+    bool convertible = false;
+    i64 listener_count = 0;
+    i64 virtual_host_count = 0;
+    i64 route_count = 0;
+    i64 cluster_count = 0;
+    i64 endpoint_count = 0;
+    i64 ipv6_endpoint_count = 0;
+    i64 direct_response_count = 0;
+    i64 redirect_count = 0;
+    i64 weighted_route_count = 0;
+    i64 rewrite_route_count = 0;
+    i64 header_matcher_count = 0;
+    i64 query_matcher_count = 0;
+    i64 supported_count = 0;
+    i64 warning_count = 0;
+    i64 unsupported_count = 0;
+    FixedVec<CompatibilityItem, kMaxCompatibilityItems> items{};
+};
+
+// Analyze an Envoy bootstrap JSON document and classify its features into
+// supported, warning, and unsupported items. Never requires a clean parse —
+// unsupported Envoy fields/features are recorded as Unsupported items rather
+// than aborting with a single opaque error. Only malformed JSON fails with
+// an error result.
+FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, JsonDocument& doc);
+
+// Format a CompatibilityReport as deterministic JSON text into `out`.
+bool format_compatibility_report(const CompatibilityReport& report, RutSource* out);
 
 }  // namespace rut::envoy

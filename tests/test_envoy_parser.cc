@@ -637,16 +637,17 @@ TEST(envoy_parser, rejects_unknown_fields_at_their_key) {
          "\"stat_prefix\": \"ingress\", \"use_remote_address\": true,"},
         {"\"stat_prefix\": \"ingress\",", "\"stat_prefix\": \"ingress\", \"server_name\": \"x\","},
         {"\"name\": \"all\",", "\"name\": \"all\", \"request_headers_to_add\": [],"},
-        {"\"match\": {\"prefix\": \"/\"}", "\"match\": {\"prefix\": \"/\", \"headers\": []}"},
+        {"\"match\": {\"prefix\": \"/\"}",
+         "\"match\": {\"prefix\": \"/\", \"case_sensitive\": false}"},
         {"\"route\": {\"cluster\": \"backend\"}",
-         "\"route\": {\"cluster\": \"backend\", \"prefix_rewrite\": \"/\"}"},
+         "\"route\": {\"cluster\": \"backend\", \"regex_rewrite\": {}}"},
         {"\"route\": {\"cluster\": \"backend\"}",
          "\"route\": {\"cluster\": \"backend\", \"retry_policy\": {}}"},
         {"\"name\": \"backend\",", "\"name\": \"backend\", \"health_checks\": [],"},
         {"\"name\": \"backend\",", "\"name\": \"backend\", \"circuit_breakers\": {},"},
         {"\"name\": \"backend\",", "\"name\": \"backend\", \"transport_socket\": {},"},
         {"\"endpoints\": [{", "\"endpoints\": [{\"locality\": {},"},
-        {"\"endpoint\": {", "\"load_balancing_weight\": 1, \"endpoint\": {"},
+        {"\"endpoint\": {", "\"health_status\": \"HEALTHY\", \"endpoint\": {"},
         {"\"endpoint\": {\"address\"", "\"endpoint\": {\"health_check_config\": {}, \"address\""},
     };
     for (const Case& c : cases) {
@@ -682,9 +683,9 @@ TEST(envoy_parser, rejects_shapes_outside_the_milestone_boundary) {
          FrontendError::UnsupportedSyntax,
          "unsupported field"},
         {"\"address\": \"0.0.0.0\"",
-         "\"address\": \"::\"",
+         "\"address\": \"::1::2\"",
          FrontendError::UnsupportedSyntax,
-         "IPv4"},
+         "IPv4 or IPv6"},
         {"\"address\": \"0.0.0.0\"",
          "\"address\": \"localhost\"",
          FrontendError::UnsupportedSyntax,
@@ -783,17 +784,21 @@ TEST(envoy_parser, rejects_shapes_outside_the_milestone_boundary) {
          "unsupported field"},
         {"\"virtual_hosts\": [{",
          "\"virtual_hosts\": [{}, {",
-         FrontendError::UnsupportedSyntax,
-         "multiple virtual hosts"},
+         FrontendError::UnexpectedEof,
+         "virtual host name is required"},
         {"\"name\": \"all\",\n", "", FrontendError::UnexpectedEof, "virtual host name"},
         {"\"domains\": [\"*\"]",
-         "\"domains\": [\"example.com\"]",
+         "\"domains\": [\"bad host\"]",
          FrontendError::UnsupportedSyntax,
-         "host matching"},
+         "domain must be"},
         {"\"domains\": [\"*\"]",
-         "\"domains\": [\"*\", \"example.com\"]",
+         "\"domains\": [\"*.*\"]",
          FrontendError::UnsupportedSyntax,
-         "host matching"},
+         "domain must be"},
+        {"\"domains\": [\"*\"]",
+         "\"domains\": [\"-api.example.com\"]",
+         FrontendError::UnsupportedSyntax,
+         "domain must be"},
         {"\"domains\": [\"*\"]", "\"domains\": []", FrontendError::UnexpectedEof, "domains"},
         // An empty route object ahead of the (still valid) existing route: no
         // longer "multiple routes are unsupported" now that route lists are
@@ -821,8 +826,8 @@ TEST(envoy_parser, rejects_shapes_outside_the_milestone_boundary) {
          "excluding ?, #, and %"},
         {"\"route\": {\"cluster\": \"backend\"}",
          "\"route\": {\"weighted_clusters\": {}}",
-         FrontendError::UnsupportedSyntax,
-         "unsupported field"},
+         FrontendError::UnexpectedEof,
+         "weighted_clusters.clusters is required"},
         {"\"route\": {\"cluster\": \"backend\"}",
          "\"route\": {\"cluster\": \"other\"}",
          FrontendError::UnexpectedToken,
@@ -938,12 +943,12 @@ TEST(envoy_parser, rejects_shapes_outside_the_milestone_boundary) {
          "endpoints is required"},
         {"\"endpoints\": [{",
          "\"endpoints\": [{}, {",
-         FrontendError::UnsupportedSyntax,
-         "multiple localities"},
+         FrontendError::UnexpectedEof,
+         "lb_endpoints is required"},
         {"\"lb_endpoints\": [{",
          "\"lb_endpoints\": [{}, {",
-         FrontendError::UnsupportedSyntax,
-         "multiple endpoints"},
+         FrontendError::UnexpectedEof,
+         "lb endpoint endpoint is required"},
         {"\"lb_endpoints\": [{\n\"endpoint\": {",
          "\"lb_endpoints\": [{\n\"endpoint\": {\"hostname\": \"x\",",
          FrontendError::UnsupportedSyntax,
@@ -1386,7 +1391,7 @@ TEST(envoy_parser, routes_list_is_bounded_and_ordered) {
         too_many += "]";
         Bootstrap b2;
         REQUIRE(replace(&b2.listeners, kDefaultRoutesJson, "\"routes\": " + too_many));
-        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 8 routes");
+        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 32 routes");
     }
 }
 
@@ -1428,7 +1433,7 @@ TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
         Bootstrap b2;
         b2.clusters = too_many;
         REQUIRE(replace(&b2.listeners, "\"cluster\": \"backend\"", "\"cluster\": \"backend0\""));
-        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 8 clusters");
+        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 32 clusters");
     }
     // Duplicate cluster names are rejected at the duplicate's own span.
     {
@@ -1665,12 +1670,12 @@ TEST(envoy_parser, route_action_models_redirect) {
         expect_reject(b.render(), FrontendError::UnsupportedSyntax, "must be one of");
     }
     {
-        // Only path_redirect, host_redirect, response_code are modeled.
+        // Unsupported redirect fields (e.g. scheme_redirect) remain rejected.
         Bootstrap b;
         REQUIRE(replace(&b.listeners,
                         "\"route\": {\"cluster\": \"backend\"}",
                         "\"redirect\": {\"path_redirect\": \"/new\", \"response_code\": \"FOUND\", "
-                        "\"https_redirect\": true}"));
+                        "\"scheme_redirect\": \"https\"}"));
         expect_reject(b.render(), FrontendError::UnsupportedSyntax, "unsupported field");
     }
     {
@@ -1754,6 +1759,199 @@ TEST(envoy_parser, route_action_rejects_none_or_multiple) {
         expect_reject(b.render(),
                       FrontendError::UnexpectedToken,
                       "exactly one of route, direct_response, or redirect");
+    }
+}
+
+TEST(envoy_parser, ipv6_dual_stack_addresses) {
+    // Valid IPv6 listener and endpoints: wildcard, loopback, compressed, IPv4-mapped.
+    {
+        Bootstrap b;
+        REQUIRE(replace(&b.listeners, "\"address\": \"0.0.0.0\"", "\"address\": \"::\""));
+        REQUIRE(replace(&b.clusters, "\"address\": \"127.0.0.1\"", "\"address\": \"::1\""));
+        static envoy::JsonDocument doc;
+        const std::string source_text = b.render();
+        auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+        REQUIRE(result);
+        CHECK(result.value().listener.address.is_ipv6);
+        CHECK_EQ(result.value().listener.address.ipv6_bytes[15], 0u);
+        CHECK(result.value().clusters[0].endpoint.address.is_ipv6);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[15], 1u);
+    }
+    {
+        Bootstrap b;
+        REQUIRE(replace(&b.clusters, "\"address\": \"127.0.0.1\"", "\"address\": \"2001:db8::1\""));
+        static envoy::JsonDocument doc;
+        const std::string source_text = b.render();
+        auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+        REQUIRE(result);
+        CHECK(result.value().clusters[0].endpoint.address.is_ipv6);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[0], 0x20u);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[1], 0x01u);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[2], 0x0du);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[3], 0xb8u);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[15], 0x01u);
+    }
+    {
+        Bootstrap b;
+        REQUIRE(replace(
+            &b.clusters, "\"address\": \"127.0.0.1\"", "\"address\": \"::ffff:127.0.0.1\""));
+        static envoy::JsonDocument doc;
+        const std::string source_text = b.render();
+        auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+        REQUIRE(result);
+        CHECK(result.value().clusters[0].endpoint.address.is_ipv6);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[10], 0xffu);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[11], 0xffu);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[12], 127u);
+        CHECK_EQ(result.value().clusters[0].endpoint.address.ipv6_bytes[15], 1u);
+    }
+    // Invalid IPv6 literals fail closed.
+    for (const char* bad_ip : {"::1::2", "[::1]", "2001:db8:::1", "fe80::1%eth0", "gggg::1"}) {
+        Bootstrap b;
+        REQUIRE(replace(&b.clusters,
+                        "\"address\": \"127.0.0.1\"",
+                        std::string("\"address\": \"") + bad_ip + "\""));
+        expect_reject_labeled(b.render(), FrontendError::UnsupportedSyntax, "IPv4 or IPv6", bad_ip);
+    }
+}
+
+TEST(envoy_parser, multi_endpoint_and_weighted_endpoints) {
+    Bootstrap b;
+    b.clusters = R"([{
+"name": "backend",
+"type": "STATIC",
+"connect_timeout": "5s",
+"load_assignment": {
+  "cluster_name": "backend",
+  "endpoints": [
+    {"lb_endpoints": [
+      {"load_balancing_weight": 3, "endpoint": {"address": {"socket_address": {"address": "127.0.0.1", "port_value": 9001}}}},
+      {"load_balancing_weight": 1, "endpoint": {"address": {"socket_address": {"address": "::1", "port_value": 9002}}}}
+    ]},
+    {"lb_endpoints": [
+      {"endpoint": {"address": {"socket_address": {"address": "10.0.0.3", "port_value": 9003}}}}
+    ]}
+  ]
+}
+}])";
+    static envoy::JsonDocument doc;
+    const std::string source_text = b.render();
+    auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+    REQUIRE(result);
+    const envoy::Cluster& c = result.value().clusters[0];
+    CHECK_EQ(c.endpoints_len, 3);
+    CHECK_EQ(c.endpoints[0].weight, 3u);
+    CHECK_EQ(c.endpoints[0].address.port, 9001u);
+    CHECK(c.endpoints[1].address.is_ipv6);
+    CHECK_EQ(c.endpoints[1].weight, 1u);
+    CHECK_EQ(c.endpoints[2].address.port, 9003u);
+    CHECK_EQ(c.endpoints[2].weight, 0u);
+}
+
+TEST(envoy_parser, multi_vhost_and_domains) {
+    Bootstrap b;
+    const std::string vhosts = R"([
+{"name": "api", "domains": ["api.example.com", "*.internal.example"], "routes": [
+  {"match": {"prefix": "/"}, "route": {"cluster": "backend", "timeout": "0s"}}
+]},
+{"name": "ipv6_host", "domains": ["[::1]"], "routes": [
+  {"match": {"prefix": "/"}, "direct_response": {"status": 200}}
+]},
+{"name": "fallback", "domains": ["*"], "routes": [
+  {"match": {"prefix": "/"}, "direct_response": {"status": 404}}
+]}
+])";
+    REQUIRE(replace(&b.listeners,
+                    "\"virtual_hosts\": [{\n"
+                    "\"name\": \"all\",\n"
+                    "\"domains\": [\"*\"],\n"
+                    "\"routes\": [{\"match\": {\"prefix\": \"/\"}, \"route\": {\"cluster\": "
+                    "\"backend\"}}]\n"
+                    "}]",
+                    "\"virtual_hosts\": " + vhosts));
+    static envoy::JsonDocument doc;
+    const std::string source_text = b.render();
+    auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+    REQUIRE(result);
+    const envoy::RouteConfiguration& rc = result.value().listener.filter_chain.hcm.route_config;
+    CHECK_EQ(rc.virtual_host.domains_len, 2);
+    CHECK(rc.virtual_host.domains[0].eq(lit_str("api.example.com")));
+    CHECK(rc.virtual_host.domains[1].eq(lit_str("*.internal.example")));
+    CHECK_EQ(rc.extra_virtual_hosts_len, 2);
+    CHECK(rc.extra_virtual_hosts[0].domains[0].eq(lit_str("[::1]")));
+    CHECK(rc.extra_virtual_hosts[1].domains[0].eq(lit_str("*")));
+}
+
+TEST(envoy_parser, rewrites_weighted_clusters_and_header_query_matchers) {
+    Bootstrap b;
+    b.clusters = "[" + cluster_json("c1", 9001) + ", " + cluster_json("c2", 9002) + "]";
+    const std::string routes = R"([
+{"match": {"prefix": "/v1/",
+           "headers": [{"name": "X-Env", "exact_match": "canary"},
+                       {"name": "X-Debug", "present_match": true, "invert_match": true}],
+           "query_parameters": [{"name": "ver", "string_match": {"exact": "2"}},
+                                {"name": "trace", "present_match": true}]},
+ "route": {"weighted_clusters": {"clusters": [{"name": "c1", "weight": 80},
+                                              {"name": "c2", "weight": 20}],
+                                 "total_weight": 100},
+           "timeout": "0s"}},
+{"match": {"prefix": "/api/"},
+ "route": {"cluster": "c1", "prefix_rewrite": "/internal/", "timeout": "0s"}},
+{"match": {"prefix": "/"},
+ "route": {"cluster": "c2", "host_rewrite_literal": "origin.internal", "timeout": "0s"}}
+])";
+    REQUIRE(replace(&b.listeners, kDefaultRoutesJson, "\"routes\": " + routes));
+    static envoy::JsonDocument doc;
+    const std::string source_text = b.render();
+    auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+    REQUIRE(result);
+    const auto& parsed_routes =
+        result.value().listener.filter_chain.hcm.route_config.virtual_host.routes;
+    REQUIRE_EQ(parsed_routes.len, 3u);
+    CHECK_EQ(parsed_routes[0].match.headers_len, 2);
+    CHECK(parsed_routes[0].match.headers[0].name.eq(lit_str("X-Env")));
+    CHECK(parsed_routes[0].match.headers[0].exact_value.eq(lit_str("canary")));
+    CHECK(parsed_routes[0].match.headers[1].invert_match);
+    CHECK_EQ(parsed_routes[0].match.query_parameters_len, 2);
+    CHECK(parsed_routes[0].match.query_parameters[0].name.eq(lit_str("ver")));
+    CHECK(parsed_routes[0].match.query_parameters[0].exact_value.eq(lit_str("2")));
+    CHECK_EQ(parsed_routes[0].action.weighted_clusters_len, 2);
+    CHECK_EQ(parsed_routes[0].action.weighted_clusters[0].weight, 80u);
+    CHECK(parsed_routes[1].action.prefix_rewrite.eq(lit_str("/internal/")));
+    CHECK(parsed_routes[2].action.host_rewrite_literal.eq(lit_str("origin.internal")));
+}
+
+TEST(envoy_parser, redirect_extended_fields) {
+    {
+        Bootstrap b;
+        REQUIRE(replace(&b.listeners,
+                        "\"route\": {\"cluster\": \"backend\"}",
+                        "\"redirect\": {\"host_redirect\": \"secure.example.com\", "
+                        "\"prefix_rewrite\": \"/v2/\", \"https_redirect\": true, "
+                        "\"strip_query\": true, \"response_code\": \"PERMANENT_REDIRECT\"}"));
+        static envoy::JsonDocument doc;
+        const std::string source_text = b.render();
+        auto result = envoy::parse_bootstrap_json(str(source_text), doc);
+        REQUIRE(result);
+        const envoy::Redirect& redir =
+            result.value()
+                .listener.filter_chain.hcm.route_config.virtual_host.routes[0]
+                .action.redirect;
+        CHECK(redir.host_redirect.eq(lit_str("secure.example.com")));
+        CHECK(redir.prefix_rewrite.eq(lit_str("/v2/")));
+        CHECK(redir.https_redirect);
+        CHECK(redir.strip_query);
+        CHECK_EQ(redir.response_code, 308u);
+    }
+    {
+        // Mutually exclusive path_redirect and prefix_rewrite must fail closed.
+        Bootstrap b;
+        REQUIRE(replace(&b.listeners,
+                        "\"route\": {\"cluster\": \"backend\"}",
+                        "\"redirect\": {\"path_redirect\": \"/a\", \"prefix_rewrite\": \"/b\"}"));
+        expect_reject(b.render(),
+                      FrontendError::UnexpectedToken,
+                      "cannot set both path_redirect and prefix_rewrite");
     }
 }
 

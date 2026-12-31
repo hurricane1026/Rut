@@ -1,5 +1,6 @@
 #pragma once
 
+#include "rut/common/checked_arithmetic.h"
 #include "rut/common/types.h"
 #include "rut/compiler/diagnostic.h"
 
@@ -57,11 +58,17 @@ struct JsonNode {
     [[nodiscard]] bool is_plain() const { return kind == JsonKind::String && !has_escape; }
 };
 
-// A 1 MiB input could hold far more values than this, but the bootstrap
-// shapes this frontend admits are small. Overflow is a diagnostic, not a
+// Bounded JSON node capacity, sized for multi-vhost / multi-cluster /
+// multi-endpoint Envoy bootstraps (E2). Overflow is a diagnostic, not a
 // truncated tree.
-static constexpr u32 kMaxJsonNodes = 4096;
+static constexpr i64 kMaxJsonNodes = 16384;
 static constexpr u32 kMaxJsonDepth = 32;
+
+// Auxiliary bump-allocated pool owned by JsonDocument for variable-length
+// Envoy semantic model arrays (extra virtual hosts, multi-endpoints, domains,
+// weighted clusters, header/query matchers). Keeps Bootstrap small on the
+// stack with zero heap allocations.
+static constexpr i64 kMaxJsonAuxBytes = 262144;  // 256 KiB
 
 // Duplicate-key detection scans prior members of the same object with an
 // exact byte comparison (see JsonDocument::member). That scan is quadratic
@@ -76,6 +83,34 @@ static constexpr u32 kMaxJsonObjectMembers = 256;
 struct JsonDocument {
     FixedVec<JsonNode, kMaxJsonNodes> nodes{};
     u32 root = kJsonNoNode;
+    alignas(16) u8 aux_storage[kMaxJsonAuxBytes]{};
+    i64 aux_used = 0;
+
+    void reset_aux() { aux_used = 0; }
+
+    template <typename T>
+    T* aux_alloc(i64 count) {
+        if (count <= 0) return nullptr;
+        constexpr i64 align = range_constant<alignof(T)>().value();
+        constexpr i64 elem_size = range_constant<sizeof(T)>().value();
+        const i64 rem = bounded_remainder<align>(aux_used).value();
+        i64 pad = 0;
+        if (rem != 0 && sub_overflow(align, rem, &pad)) return nullptr;
+        i64 aligned = 0;
+        if (add_overflow(aux_used, pad, &aligned)) return nullptr;
+        i64 bytes = 0;
+        if (mul_overflow(count, elem_size, &bytes)) return nullptr;
+        i64 next_used = 0;
+        if (add_overflow(aligned, bytes, &next_used) || next_used > kMaxJsonAuxBytes)
+            return nullptr;
+        u8* ptr = aux_storage + aligned;
+        aux_used = next_used;
+        T* typed = reinterpret_cast<T*>(ptr);
+        for (::safecpp::range_int<0, kMaxJsonAuxBytes + 1> i; i < count; ++i) {
+            typed[i.index()] = T{};
+        }
+        return typed;
+    }
 
     [[nodiscard]] const JsonNode& at(u32 index) const { return nodes[index]; }
 
