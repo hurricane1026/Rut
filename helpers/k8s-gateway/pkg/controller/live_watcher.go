@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -73,6 +74,7 @@ type storedHTTPRoute struct {
 	generation      int64
 	resourceVersion string
 	existingParents []json.RawMessage
+	specErr         string
 }
 
 // LiveController watches Kubernetes networking resources concurrently, waits
@@ -576,11 +578,17 @@ func (c *LiveController) httpRouteHandler() k8sclient.ReflectorHandler {
 					continue
 				}
 				hdr, _ := k8sclient.ExtractObjectHeader(raw)
+				specErr := ""
+				if vErr := validateRawHTTPRouteSpec(raw); vErr != nil {
+					specErr = vErr.Error()
+					c.logf("rejecting HTTPRoute %s/%s with unsupported spec fields: %v", defaultNS(obj.Metadata.Namespace), obj.Metadata.Name, vErr)
+				}
 				next[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedHTTPRoute{
 					obj:             obj,
 					generation:      hdr.Generation,
 					resourceVersion: hdr.ResourceVersion,
 					existingParents: extractHTTPRouteStatusParents(raw),
+					specErr:         specErr,
 				}
 			}
 			c.storeMu.Lock()
@@ -617,12 +625,18 @@ func (c *LiveController) httpRouteHandler() k8sclient.ReflectorHandler {
 					return nil
 				}
 				hdr, _ := k8sclient.ExtractObjectHeader(ev.Object)
+				specErr := ""
+				if vErr := validateRawHTTPRouteSpec(ev.Object); vErr != nil {
+					specErr = vErr.Error()
+					c.logf("rejecting HTTPRoute %s/%s with unsupported spec fields: %v", defaultNS(obj.Metadata.Namespace), obj.Metadata.Name, vErr)
+				}
 				c.storeMu.Lock()
 				c.httpRoutes[namespacedKey(obj.Metadata.Namespace, obj.Metadata.Name)] = storedHTTPRoute{
 					obj:             obj,
 					generation:      hdr.Generation,
 					resourceVersion: hdr.ResourceVersion,
 					existingParents: extractHTTPRouteStatusParents(ev.Object),
+					specErr:         specErr,
 				}
 				synced := c.isSyncedLocked()
 				c.storeMu.Unlock()
@@ -1075,7 +1089,6 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 			}
 			continue
 		}
-		view.snapshot.HTTPRoutes = append(view.snapshot.HTTPRoutes, shr.obj)
 		view.routeGenerations[k] = shr.generation
 		view.routeResourceVers[k] = shr.resourceVersion
 		if len(shr.existingParents) > 0 {
@@ -1086,6 +1099,14 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 			view.routeExistingParent[k] = parentsCopy
 		}
 		view.routeParentRefs[k] = matchedRefs
+		if shr.specErr != "" {
+			view.rejectedRoutes = append(view.rejectedRoutes, rejectedHTTPRoute{
+				route:  shr.obj,
+				errMsg: shr.specErr,
+			})
+			continue
+		}
+		view.snapshot.HTTPRoutes = append(view.snapshot.HTTPRoutes, shr.obj)
 	}
 
 	// 5. Ingresses (filtered by IngressClassName, resolving only owned TLS Secret references).
@@ -1779,6 +1800,33 @@ type rawHTTPRouteStatusExtract struct {
 	Status struct {
 		Parents []json.RawMessage `json:"parents"`
 	} `json:"status"`
+}
+
+type rawHTTPRouteSpecExtract struct {
+	Spec json.RawMessage `json:"spec"`
+}
+
+// validateRawHTTPRouteSpec strictly decodes an HTTPRoute's spec with
+// DisallowUnknownFields so unsupported Gateway API fields (such as
+// rules[].matches[].queryParams, rules[].timeouts, rules[].retry,
+// rules[].sessionPersistence, rules[].backendRefs[].filters, or unsupported
+// filter sub-objects) are rejected fail-closed instead of being silently
+// dropped during json.Unmarshal.
+func validateRawHTTPRouteSpec(raw json.RawMessage) error {
+	var ext rawHTTPRouteSpecExtract
+	if err := json.Unmarshal(raw, &ext); err != nil {
+		return fmt.Errorf("decode HTTPRoute spec: %w", err)
+	}
+	if len(ext.Spec) == 0 || string(bytes.TrimSpace(ext.Spec)) == "null" {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(ext.Spec))
+	dec.DisallowUnknownFields()
+	var strictSpec model.HTTPRouteSpec
+	if err := dec.Decode(&strictSpec); err != nil {
+		return fmt.Errorf("unsupported HTTPRoute spec field: %w", err)
+	}
+	return nil
 }
 
 type rawParentControllerName struct {

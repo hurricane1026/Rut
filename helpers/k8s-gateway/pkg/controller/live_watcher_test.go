@@ -1433,6 +1433,96 @@ func TestLiveControllerInvalidIngressDoesNotPoisonValidHTTPRoute(t *testing.T) {
 	<-runErrCh
 }
 
+func TestLiveControllerRejectsUnsupportedHTTPRouteQueryParams(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"valid-api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"preview-query","namespace":"default","generation":2,"resourceVersion":"4"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"queryParams":[{"name":"preview","value":"true"}]}],"backendRefs":[{"name":"preview-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.11.1"),
+		makeEndpointSliceJSON("default", "preview-svc-1", "preview-svc", "6", "IPv4", 80, "10.0.11.99"),
+	)
+
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	rec := NewReconciler(Config{
+		OutRutPath:    outRut,
+		UdsSocketPath: udsSrv.sockPath,
+		UdsTimeout:    2 * time.Second,
+	})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	// Valid route + EndpointSlice push gen=1 to UDS, and all 3 objects get status patched.
+	waitUntil(t, 5*time.Second, "valid route UDS push and 3 status patches", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1 && len(k8sSrv.recordedPatches()) == 3
+	})
+
+	// Confirm preview-query was NOT emitted as an unconditional "/" route or backend in routes.rut.
+	rutBytes, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read routes.rut: %v", err)
+	}
+	if strings.Contains(string(rutBytes), "preview-svc") || strings.Contains(string(rutBytes), "10.0.11.99") {
+		t.Fatalf("queryParams HTTPRoute must not be emitted into routes.rut:\n%s", string(rutBytes))
+	}
+	if !strings.Contains(string(rutBytes), "10.0.11.1") {
+		t.Fatalf("valid-api backend missing from routes.rut:\n%s", string(rutBytes))
+	}
+
+	var sawValid, sawQuery bool
+	for _, p := range k8sSrv.recordedPatches() {
+		switch p.Path {
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/valid-api/status":
+			sawValid = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode valid-api status: %v", err)
+			}
+			assertCondition(t, body.Status.Parents[0].Conditions, "Accepted", "True", 1)
+			assertCondition(t, body.Status.Parents[0].Conditions, "Programmed", "True", 1)
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/preview-query/status":
+			sawQuery = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode preview-query status: %v", err)
+			}
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Accepted", "False", "UnsupportedValue", 2)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Programmed", "False", "UnsupportedValue", 2)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "ResolvedRefs", "False", "UnsupportedValue", 2)
+		}
+	}
+	if !sawValid || !sawQuery {
+		t.Fatalf("missing expected HTTPRoute patches: sawValid=%v sawQuery=%v", sawValid, sawQuery)
+	}
+
+	cancel()
+	<-runErrCh
+}
+
 func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus string, wantGen int64) {
 	t.Helper()
 	for _, c := range conds {
