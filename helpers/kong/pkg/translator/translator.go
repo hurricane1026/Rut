@@ -52,6 +52,9 @@ const (
 	// MaxTopLevelItems matches Rut's AstLimits::max_items limit on total
 	// top-level declarations per .rut file (include/rut/compiler/ast.h).
 	MaxTopLevelItems = 256
+	// MaxTargetTransformPrefixBytes matches Rut's kMaxForwardTargetTransformPrefixLen
+	// limit on strip_prefix and replace_prefix bytes (include/rut/common/forward_target_transform.h).
+	MaxTargetTransformPrefixBytes = 128
 )
 
 // Options controls translation output details.
@@ -292,6 +295,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		positiveCount := 0
 		activeAuthorities := make(map[string]bool)
 		singleActiveAuthority := ""
+		activePorts := make(map[int]bool)
+		singleActivePort := 0
 		for j, t := range u.Targets {
 			tloc := fmt.Sprintf("%s.targets[%d]", loc, j)
 			host, port, err := parseHostPort(t.Target)
@@ -327,6 +332,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				}
 				activeAuthorities[auth] = true
 				singleActiveAuthority = auth
+				activePorts[port] = true
+				singleActivePort = port
 			}
 			backends = append(backends, weightedBackend{
 				addr:   fmt.Sprintf("%s:%d", host, port),
@@ -345,6 +352,18 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				upHostHeader = singleActiveAuthority
 			} else if len(activeAuthorities) > 1 {
 				dynamicHost = true
+			}
+		} else {
+			// When host_header omits a port, Kong appends the selected backend's
+			// non-default port (kong/runloop/balancer/init.lua:405-418).
+			if _, _, err := net.SplitHostPort(upHostHeader); err != nil {
+				if len(activePorts) == 1 {
+					if singleActivePort != 80 {
+						upHostHeader = net.JoinHostPort(upHostHeader, strconv.Itoa(singleActivePort))
+					}
+				} else if len(activePorts) > 1 {
+					dynamicHost = true
+				}
 			}
 		}
 		ident := allocateIdent("up_"+u.Name, usedIdents)
@@ -608,9 +627,31 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".preserve_host", "UNSUPPORTED_PRESERVE_HOST",
 					fmt.Sprintf("route %q sets preserve_host=false (default) with proxy-cache, which would emit req.set(\"Host\", ...) and bypass Rut @cache; set preserve_host: true", rt.Name))
 			}
+			hasGetMethod := len(rt.Methods) == 0
+			for _, rm := range rt.Methods {
+				if strings.EqualFold(rm, "GET") {
+					hasGetMethod = true
+					break
+				}
+			}
+			if hasGetMethod && eff.proxyCache != nil && eff.requestTermination == nil {
+				mutSource := ""
+				switch {
+				case eff.keyAuth != nil:
+					mutSource = "key-auth"
+				case eff.correlationID != nil:
+					mutSource = "correlation-id"
+				case eff.requestTransformer != nil && countRequestTransformerEffects(eff.requestTransformer, requestTransformerOverwritten(eff.requestTransformer)) > 0:
+					mutSource = "request-transformer"
+				}
+				if mutSource != "" {
+					addDiag(rloc+".plugins.proxy-cache", "UNSUPPORTED_CACHE_WITH_REQUEST_MUTATION",
+						fmt.Sprintf("route %q combines proxy-cache with %s request-header mutations, which unconditionally bypass Rut @cache (http_cache_lookup returns Bypass when req_header_override_count != 0)", rt.Name, mutSource))
+				}
+			}
 			if !preserveHost && eff.requestTermination == nil && up.dynamicHost {
 				addDiag(rloc+".preserve_host", "UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER",
-					fmt.Sprintf("route %q sets preserve_host=false (default) against multi-target upstream %q without host_header; Kong derives Host from the selected backend target, which cannot be represented statically in Rut", rt.Name, up.kongName))
+					fmt.Sprintf("route %q sets preserve_host=false (default) against multi-target upstream %q whose Host authority varies across active backends (missing host_header or differing target ports without an explicit port); Kong derives Host from the selected backend target, which cannot be represented statically in Rut", rt.Name, up.kongName))
 			}
 			if eff.rateLimiting != nil && !opts.AllowGcraRateLimiting {
 				addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
@@ -1192,6 +1233,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						addDiag(rs.routeLoc+".paths", "INVALID_PATH",
 							fmt.Sprintf("route %q path %q must start with '/'", rs.route.Name, p))
 						continue
+					}
+					if rs.plugins.requestTermination == nil {
+						for _, tt := range collectForwardTargetTransforms(p, rs.servicePath, rs.stripPath) {
+							if !isValidTargetTransformPrefix(tt.stripPrefix, false) || !isValidTargetTransformPrefix(tt.replacePrefix, true) {
+								addDiag(rs.routeLoc+".paths", "UNSUPPORTED_TARGET_TRANSFORM_PREFIX",
+									fmt.Sprintf("route %q target_transform (strip_prefix=%q len=%d, replace_prefix=%q len=%d) is invalid or exceeds Rut's %d-byte limit (kMaxForwardTargetTransformPrefixLen)",
+										rs.route.Name, tt.stripPrefix, len(tt.stripPrefix), tt.replacePrefix, len(tt.replacePrefix), MaxTargetTransformPrefixBytes))
+							}
+						}
 					}
 					rk := routeKey{host: h, method: methodUpper, path: canonicalRoutePath(p)}
 					if prev, exists := seenRouteKeys[rk]; exists {
@@ -2653,6 +2703,35 @@ func emitForwardIndented(
 	// Emit target_transform when strip_path is true (and routePath != "/") or servicePath is set.
 	// For non-trailing-slash paths (e.g. "/api"), branch on req.pathOnly so both exact
 	// "/api" (or "/api?x=1") and descendant "/api/..." requests rewrite cleanly.
+	transforms := collectForwardTargetTransforms(routePath, servicePath, stripPath)
+	if len(transforms) == 2 {
+		b.WriteString(fmt.Sprintf("%sif req.pathOnly == %s {\n", indent, formatRutStringLiteral(routePath)))
+		emitForwardCall(indent+"    ", fmt.Sprintf(
+			"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+			formatRutStringLiteral(transforms[0].stripPrefix), formatRutStringLiteral(transforms[0].replacePrefix)))
+		b.WriteString(fmt.Sprintf("%s} else {\n", indent))
+		emitForwardCall(indent+"    ", fmt.Sprintf(
+			"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+			formatRutStringLiteral(transforms[1].stripPrefix), formatRutStringLiteral(transforms[1].replacePrefix)))
+		b.WriteString(fmt.Sprintf("%s}\n", indent))
+		return
+	}
+	if len(transforms) == 1 {
+		emitForwardCall(indent, fmt.Sprintf(
+			"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
+			formatRutStringLiteral(transforms[0].stripPrefix), formatRutStringLiteral(transforms[0].replacePrefix)))
+		return
+	}
+
+	emitForwardCall(indent)
+}
+
+type targetTransformSpec struct {
+	stripPrefix   string
+	replacePrefix string
+}
+
+func collectForwardTargetTransforms(routePath, servicePath string, stripPath bool) []targetTransformSpec {
 	if stripPath && routePath != "/" {
 		replaceDesc := "/"
 		replaceExact := "/"
@@ -2665,45 +2744,56 @@ func emitForwardIndented(
 			replaceDesc = strings.TrimRight(sp, "/") + "/"
 		}
 		if !strings.HasSuffix(routePath, "/") {
-			b.WriteString(fmt.Sprintf("%sif req.pathOnly == %s {\n", indent, formatRutStringLiteral(routePath)))
-			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
-				formatRutStringLiteral(routePath), formatRutStringLiteral(replaceExact)))
-			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
-			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
-				formatRutStringLiteral(routePath+"/"), formatRutStringLiteral(replaceDesc)))
-			b.WriteString(fmt.Sprintf("%s}\n", indent))
-			return
+			return []targetTransformSpec{
+				{stripPrefix: routePath, replacePrefix: replaceExact},
+				{stripPrefix: routePath + "/", replacePrefix: replaceDesc},
+			}
 		}
-		emitForwardCall(indent, fmt.Sprintf(
-			"target_transform: { strip_prefix: %s, replace_prefix: %s, mode: .rawPrefix }",
-			formatRutStringLiteral(routePath), formatRutStringLiteral(replaceDesc)))
-		return
-	} else if servicePath != "" && servicePath != "/" {
+		return []targetTransformSpec{
+			{stripPrefix: routePath, replacePrefix: replaceDesc},
+		}
+	}
+	if servicePath != "" && servicePath != "/" {
 		sp := servicePath
 		if !strings.HasPrefix(sp, "/") {
 			sp = "/" + sp
 		}
 		if routePath == "/" && !strings.HasSuffix(sp, "/") {
-			b.WriteString(fmt.Sprintf("%sif req.pathOnly == \"/\" {\n", indent))
-			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
-				formatRutStringLiteral(sp)))
-			b.WriteString(fmt.Sprintf("%s} else {\n", indent))
-			emitForwardCall(indent+"    ", fmt.Sprintf(
-				"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
-				formatRutStringLiteral(sp+"/")))
-			b.WriteString(fmt.Sprintf("%s}\n", indent))
-			return
+			return []targetTransformSpec{
+				{stripPrefix: "/", replacePrefix: sp},
+				{stripPrefix: "/", replacePrefix: sp + "/"},
+			}
 		}
-		emitForwardCall(indent, fmt.Sprintf(
-			"target_transform: { strip_prefix: \"/\", replace_prefix: %s, mode: .rawPrefix }",
-			formatRutStringLiteral(strings.TrimRight(sp, "/")+"/")))
-		return
+		return []targetTransformSpec{
+			{stripPrefix: "/", replacePrefix: strings.TrimRight(sp, "/") + "/"},
+		}
 	}
+	return nil
+}
 
-	emitForwardCall(indent)
+// isValidTargetTransformPrefix mirrors Rut's forward_target_transform_spec_valid
+// for RawPrefix mode (include/rut/common/forward_target_transform.h) and
+// forward_target_valid (include/rut/common/forward_target.h).
+func isValidTargetTransformPrefix(s string, allowQuery bool) bool {
+	if len(s) == 0 || len(s) > MaxTargetTransformPrefixBytes || s[0] != '/' {
+		return false
+	}
+	isHex := func(c byte) bool {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c == 0x7f || c == '#' || (!allowQuery && c == '?') {
+			return false
+		}
+		if c == '%' {
+			if i+2 >= len(s) || !isHex(s[i+1]) || !isHex(s[i+2]) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return true
 }
 
 func resolveServiceEndpoint(svc model.Service) (proto, host string, port int, path string, err error) {

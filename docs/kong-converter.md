@@ -57,9 +57,14 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   4096 bytes (`UNSUPPORTED_RESPONSE_BODY_TOO_LARGE`, matching
   `kMaxStrictLocalResponseBodyLen`),
   `preserve_host: false` against a multi-target declared upstream without
-  `host_header` (`UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER`; single-target
-  upstreams derive the backend authority, and explicit `host_header` is
-  forwarded verbatim),
+  `host_header` or with a port-less `host_header` across differing active
+  target ports (`UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER`; single-target and
+  shared-port upstreams append non-default backend ports per Kong, and
+  explicit `host:port` `host_header` is forwarded verbatim),
+  generated `target_transform` `strip_prefix` / `replace_prefix` exceeding
+  128 bytes or failing `forward_target_valid`
+  (`UNSUPPORTED_TARGET_TRANSFORM_PREFIX`, matching
+  `kMaxForwardTargetTransformPrefixLen`),
   IPv6 upstream targets or direct service endpoints
   (`UNSUPPORTED_IPV6_ENDPOINT`; static Rut upstreams support IPv4 only),
   route `headers` predicates without `--allow-first-header-match` /
@@ -80,7 +85,11 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   `Options{AllowHeaderOnlyHideCredentials: true}`
   (`UNSUPPORTED_HIDE_CREDENTIALS_QUERY_SCRUB`; Kong also clears query args even
   when `key_in_query` is false),
-  `preserve_host: false` combined with `proxy-cache`, `proxy-cache` without
+  `preserve_host: false` combined with `proxy-cache`, `proxy-cache` combined
+  with request-header mutations (`key-auth`, `correlation-id`, or
+  `request-transformer`; `UNSUPPORTED_CACHE_WITH_REQUEST_MUTATION`, since
+  `http_cache_lookup` returns `Bypass` when `req_header_override_count != 0`),
+  `proxy-cache` without
   `--allow-broad-proxy-cache` / `Options{AllowBroadProxyCache: true}`
   (`UNSUPPORTED_PROXY_CACHE_CONTENT_TYPE_FILTER`; Kong defaults `content_type`
   to `["text/plain", "application/json"]`), explicit `proxy-cache`

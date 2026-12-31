@@ -145,7 +145,7 @@ def build_classic_kong_config(ports):
             {
                 "name": "weighted-pool",
                 "algorithm": "round-robin",
-                "host_header": "weighted-pool",
+                "host_header": "weighted-pool:80",
                 "targets": [
                     {"target": f"127.0.0.1:{ports['w1']}", "weight": 3},
                     {"target": f"127.0.0.1:{ports['w2']}", "weight": 1},
@@ -599,7 +599,7 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
             odata = json.loads(body)
             assert st == 200 and odata["policy"] == "route"
             assert odata["path"] == "/api/override"
-            assert odata["host"] == "weighted-pool", f"preserve_host=false failed on override: {odata['host']}"
+            assert odata["host"] == "weighted-pool:80", f"preserve_host=false failed on override: {odata['host']}"
             st, _, body = http_req(listen_port, "GET", "/other", headers={"X-Policy": "spoofed"})
             fdata = json.loads(body)
             assert st == 200 and fdata["policy"] == "global" and fdata["origin"] == "fallback"

@@ -15,7 +15,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
     {
       "name": "orders-pool",
       "algorithm": "round-robin",
-      "host_header": "orders-pool",
+      "host_header": "orders-pool:80",
       "targets": [
         {"target": "127.0.0.1:9001", "weight": 3},
         {"target": "127.0.0.1:9002", "weight": 1},
@@ -89,7 +89,6 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
             {"name": "acl", "config": {"allow": ["orders"]}},
             {"name": "ip-restriction", "config": {"allow": ["127.0.0.0/8"]}},
             {"name": "cors", "config": {"origins": ["https://app.example.com"], "methods": ["GET", "POST"], "credentials": true, "max_age": 600}},
-            {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
             {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid", "echo_downstream": false}}
           ]
         },
@@ -121,6 +120,23 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
           "paths": ["/api/admin"],
           "plugins": [
             {"name": "request-termination", "config": {"status_code": 403, "body": "blocked"}}
+          ]
+        }
+      ]
+    },
+    {
+      "name": "catalog-cache",
+      "url": "http://127.0.0.1:9200",
+      "routes": [
+        {
+          "name": "cached-catalog",
+          "paths": ["/api/catalog"],
+          "methods": ["GET"],
+          "strip_path": false,
+          "preserve_host": true,
+          "plugins": [
+            {"name": "proxy-cache", "config": {"cache_ttl": 30, "strategy": "memory"}},
+            {"name": "request-transformer", "config": {}}
           ]
         }
       ]
@@ -183,7 +199,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`guard auth_user == "alice" else { return response(403, body: b"{\"message\":\"You cannot consume this service\"}", headers: { "Content-Type": "application/json; charset=utf-8" }) }`,
 		`req.set("X-Policy", "service")`,
 		`req.set("X-Policy", "route")`,
-		`req.set("Host", "orders-pool")`,
+		`req.set("Host", "orders-pool:80")`,
 		`return response(403, body: b"blocked")`,
 		`@host("tenants.example.test")`,
 		`let kong_hdr_pending_0 = req.header("X-Variant").or("").lower()`,
@@ -1213,13 +1229,47 @@ func TestReviewFixesBehavior(t *testing.T) {
 				name: "multi target with explicit host_header",
 				json: `{
 					"_format_version": "3.0",
-					"upstreams": [{"name": "pool", "host_header": "api.internal", "targets": [
+					"upstreams": [{"name": "pool", "host_header": "api.internal:8080", "targets": [
 						{"target": "127.0.0.1:9001", "weight": 1},
 						{"target": "127.0.0.1:9002", "weight": 1}
 					]}],
 					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
 				}`,
-				want: `req.set("Host", "api.internal")`,
+				want: `req.set("Host", "api.internal:8080")`,
+			},
+			{
+				name: "single target with explicit host_header appends backend port",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "host_header": "origin.example", "targets": [
+						{"target": "127.0.0.1:9000", "weight": 100}
+					]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "origin.example:9000")`,
+			},
+			{
+				name: "single target port 80 with explicit host_header omits port",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "host_header": "origin.example", "targets": [
+						{"target": "127.0.0.1:80", "weight": 100}
+					]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "origin.example")`,
+			},
+			{
+				name: "multi target shared port with explicit host_header appends port",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "host_header": "origin.example", "targets": [
+						{"target": "127.0.0.1:9000", "weight": 1},
+						{"target": "127.0.0.2:9000", "weight": 1}
+					]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "origin.example:9000")`,
 			},
 			{
 				name: "multi target without host_header allowed when preserve_host true",
@@ -1624,6 +1674,22 @@ func TestReviewFixesBehavior(t *testing.T) {
 			AllowDefaultServiceTimeouts: true,
 		}); err != nil {
 			t.Fatalf("expected exact 256 top-level items to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("service path with 127-byte segment equals 128-byte replace_prefix allowed", func(t *testing.T) {
+		sp := "/" + strings.Repeat("a", 126) // len 127; appended "/" branch is len 128
+		raw := fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000%s", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/"]}]}]}`, sp)
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("expected 128-byte replace_prefix boundary to succeed, got: %v", err)
+		}
+		if !strings.Contains(res.RutSource, `replace_prefix: "`+sp+`/"`) {
+			t.Fatalf("expected 128-byte replace_prefix in output:\n%s", res.RutSource)
 		}
 	})
 }
@@ -2884,6 +2950,31 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			name:     "correlation-id header_name Host rejected",
 			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "preserve_host": false, "plugins": [{"name": "correlation-id", "config": {"header_name": "Host", "generator": "uuid"}}]}]}]}`,
 			wantCode: "UNSUPPORTED_CORRELATION_ID_HOST_HEADER",
+		},
+		{
+			name:     "multi-target upstream host_header without port and differing target ports rejected",
+			json:     `{"_format_version": "3.0", "upstreams": [{"name": "pool", "host_header": "origin.example", "targets": [{"target": "127.0.0.1:9001", "weight": 1}, {"target": "127.0.0.1:9002", "weight": 1}]}], "services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"], "preserve_host": false}]}]}`,
+			wantCode: "UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER",
+		},
+		{
+			name:     "proxy-cache combined with request-transformer removing X-Debug rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 60}}, {"name": "request-transformer", "config": {"remove": {"headers": ["X-Debug"]}}}]}]}]}`,
+			wantCode: "UNSUPPORTED_CACHE_WITH_REQUEST_MUTATION",
+		},
+		{
+			name:     "proxy-cache combined with key-auth rejected",
+			json:     `{"_format_version": "3.0", "consumers": [{"username": "alice", "keyauth_credentials": [{"key": "k"}]}], "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 60}}, {"name": "key-auth", "config": {"key_in_query": false}}]}]}]}`,
+			wantCode: "UNSUPPORTED_CACHE_WITH_REQUEST_MUTATION",
+		},
+		{
+			name:     "proxy-cache combined with correlation-id rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"methods": ["GET"], "paths": ["/"], "preserve_host": true, "plugins": [{"name": "proxy-cache", "config": {"cache_ttl": 60}}, {"name": "correlation-id", "config": {"header_name": "X-Request-ID", "generator": "uuid"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_CACHE_WITH_REQUEST_MUTATION",
+		},
+		{
+			name:     "service path with 128 a's exceeds 128-byte target_transform prefix limit",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000/` + strings.Repeat("a", 128) + `", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/"]}]}]}`,
+			wantCode: "UNSUPPORTED_TARGET_TRANSFORM_PREFIX",
 		},
 	}
 
