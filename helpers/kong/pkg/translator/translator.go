@@ -92,6 +92,8 @@ type resolvedUpstream struct {
 	algorithm    string // "round-robin" or "consistent-hashing"
 	hashOn       string // "", "header", "ip"
 	hashOnHeader string
+	hostHeader   string
+	dynamicHost  bool
 }
 
 type weightedBackend struct {
@@ -264,6 +266,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		}
 		var backends []weightedBackend
 		positiveCount := 0
+		activeAuthorities := make(map[string]bool)
+		singleActiveAuthority := ""
 		for j, t := range u.Targets {
 			tloc := fmt.Sprintf("%s.targets[%d]", loc, j)
 			host, port, err := parseHostPort(t.Target)
@@ -293,6 +297,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 			if weight > 0 {
 				positiveCount++
+				auth := host
+				if port != 80 {
+					auth = net.JoinHostPort(host, strconv.Itoa(port))
+				}
+				activeAuthorities[auth] = true
+				singleActiveAuthority = auth
 			}
 			backends = append(backends, weightedBackend{
 				addr:   fmt.Sprintf("%s:%d", host, port),
@@ -304,6 +314,15 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				fmt.Sprintf("upstream %q has no target with positive weight", u.Name))
 			continue
 		}
+		upHostHeader := u.HostHeader
+		dynamicHost := false
+		if upHostHeader == "" {
+			if len(activeAuthorities) == 1 {
+				upHostHeader = singleActiveAuthority
+			} else if len(activeAuthorities) > 1 {
+				dynamicHost = true
+			}
+		}
 		ident := allocateIdent("up_"+u.Name, usedIdents)
 		kongUpstreams[u.Name] = &resolvedUpstream{
 			ident:        ident,
@@ -312,6 +331,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			algorithm:    algo,
 			hashOn:       hashOn,
 			hashOnHeader: u.HashOnHeader,
+			hostHeader:   upHostHeader,
+			dynamicHost:  dynamicHost,
 		}
 	}
 
@@ -406,6 +427,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		var up *resolvedUpstream
 		if ku, ok := kongUpstreams[host]; ok {
 			up = ku
+			svcHostHeader = ku.hostHeader
 			if !emittedUpstreamSeen[up.ident] {
 				emittedUpstreams = append(emittedUpstreams, up)
 				emittedUpstreamSeen[up.ident] = true
@@ -548,6 +570,10 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				addDiag(rloc+".preserve_host", "UNSUPPORTED_PRESERVE_HOST",
 					fmt.Sprintf("route %q sets preserve_host=false (default) with proxy-cache, which would emit req.set(\"Host\", ...) and bypass Rut @cache; set preserve_host: true", rt.Name))
 			}
+			if !preserveHost && eff.requestTermination == nil && up.dynamicHost {
+				addDiag(rloc+".preserve_host", "UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER",
+					fmt.Sprintf("route %q sets preserve_host=false (default) against multi-target upstream %q without host_header; Kong derives Host from the selected backend target, which cannot be represented statically in Rut", rt.Name, up.kongName))
+			}
 			if eff.rateLimiting != nil && !opts.AllowGcraRateLimiting {
 				addDiag(rloc+".plugins.rate-limiting", "UNSUPPORTED_RATE_LIMIT_ALGORITHM",
 					fmt.Sprintf("route %q uses rate-limiting, but Rut @rateLimit uses continuous GCRA token replenishment instead of Kong calendar-aligned fixed-window counters; pass --allow-gcra-rate-limiting / Options{AllowGcraRateLimiting: true} to opt in", rt.Name))
@@ -670,10 +696,11 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 		}
 	}
-	// Reject pairs where Rut's selection (host rank exact > wildcard > none, then
-	// deeper canonical path terminal) picks a route that Kong's traditional router
-	// ranks below an overlapping route (e.g. exact-host all-method "/" vs
-	// wildcard-host "GET /", or same-host all-method "/public/" vs "GET /").
+	// Reject pairs where Rut's selection (host specificity score mirroring
+	// include/rut/common/route_host.h:route_host_match_score, then deeper
+	// canonical path terminal) picks a route that Kong's traditional router ranks
+	// below an overlapping route (e.g. "*.example.test" all-method "/" vs
+	// "api.*" "GET /", or same-host all-method "/public/" vs "GET /").
 	for i, rs := range routeSpecs {
 		hasHdrA := hasHeaderPredicate(rs.route.Headers)
 		for j, other := range routeSpecs {
@@ -686,7 +713,8 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 				if reported {
 					break
 				}
-				rankA := kongHostRank(hA)
+				normHA := normalizeKongHost(hA)
+				scoreA := kongHostScore(hA)
 				for _, mA := range expandRouteMethods(rs) {
 					if reported {
 						break
@@ -697,8 +725,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						}
 						canonA := canonicalRoutePath(pA)
 						for _, hB := range expandRouteHosts(other.route) {
-							rankB := kongHostRank(hB)
-							if rankA < rankB || !hostsOverlap(hA, hB) {
+							normHB := normalizeKongHost(hB)
+							scoreB := kongHostScore(hB)
+							if scoreA < scoreB || !hostsOverlap(hA, hB) {
 								continue
 							}
 							for _, mB := range expandRouteMethods(other) {
@@ -714,7 +743,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 									longerPath := len(canonB) > len(canonA)
 									moreCriteria := kongCriteriaCount(hB, mB, pB, hasHdrB) > kongCriteriaCount(hA, mA, pA, hasHdrA)
 									extraHeaders := hasHdrB && !hasHdrA
-									if rankA > rankB {
+									if scoreA > scoreB || normHA != normHB {
 										if moreSpecificMethod || longerPath || moreCriteria || extraHeaders {
 											addDiag(rs.routeLoc, "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
 												fmt.Sprintf("route %q on (host=%q, method=%q, path=%q) wins Rut host-scope selection before overlapping route %q on (host=%q, method=%q, path=%q), which Kong can rank higher",
@@ -1231,7 +1260,11 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 
 					// 5. Key-Auth + ACL enforcement guards.
 					if rs.plugins.keyAuth != nil {
-						emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers)
+						if emitKeyAuthAndACLGuards(&b, rs.plugins.keyAuth, rs.plugins.acl, consumers) {
+							b.WriteString("}\n\n")
+							routesEmitted++
+							continue
+						}
 					}
 
 					// 6. Request-Termination (short-circuit).
@@ -1875,9 +1908,9 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyAuthExtractExpr(ka)))
 }
 
-func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) {
+func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) bool {
 	if ka.Anonymous == "" {
-		b.WriteString("    guard auth_user != \"\" else { return response(401, body: \"No API key found in request\") }\n")
+		b.WriteString("    guard auth_user != \"\" else { return response(401, body: b\"{\\\"message\\\":\\\"No API key found in request\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\", \"WWW-Authenticate\": \"Key\" }) }\n")
 	}
 
 	// Enforce ACL after authentication.
@@ -1889,12 +1922,13 @@ func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *m
 			}
 		}
 		if len(allowedUsers) == 0 {
-			b.WriteString("    return response(403, body: \"You cannot consume this service\")\n")
-		} else {
-			b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: \"You cannot consume this service\") }\n",
-				strings.Join(allowedUsers, " || ")))
+			b.WriteString("    return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" })\n")
+			return true
 		}
+		b.WriteString(fmt.Sprintf("    guard %s else { return response(403, body: b\"{\\\"message\\\":\\\"You cannot consume this service\\\"}\", headers: { \"Content-Type\": \"application/json; charset=utf-8\" }) }\n",
+			strings.Join(allowedUsers, " || ")))
 	}
+	return false
 }
 
 func consumerAllowedByACL(c consumerEntry, acl *model.ACLConfig) bool {
@@ -2437,15 +2471,17 @@ func pathHasRutCaptureSyntax(path string) bool {
 	return false
 }
 
-func kongHostRank(h string) int {
+// kongHostScore mirrors include/rut/common/route_host.h:route_host_match_score:
+// no host = 0, wildcard = fixed-part length (len - 1), exact host = 512.
+func kongHostScore(h string) int {
 	h = normalizeKongHost(h)
 	if h == "" {
 		return 0
 	}
 	if strings.HasPrefix(h, "*.") || strings.HasSuffix(h, ".*") {
-		return 1
+		return len(h) - 1
 	}
-	return 2
+	return 512
 }
 
 func kongCriteriaCount(h, m, p string, hasHeaders bool) int {

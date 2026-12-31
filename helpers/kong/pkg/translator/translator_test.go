@@ -14,6 +14,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
     {
       "name": "orders-pool",
       "algorithm": "round-robin",
+      "host_header": "orders-pool",
       "targets": [
         {"target": "127.0.0.1:9001", "weight": 3},
         {"target": "127.0.0.1:9002", "weight": 1},
@@ -178,7 +179,7 @@ func TestTranslateClassicKongFeatures(t *testing.T) {
 		`func kongAuthGroups_orders_api(_ user: str) -> str`,
 		`if user == "alice" { "admins, orders" }`,
 		`req.set("X-Consumer-Groups", kongAuthGroups_orders_api(auth_user))`,
-		`guard auth_user == "alice" else { return response(403, body: "You cannot consume this service") }`,
+		`guard auth_user == "alice" else { return response(403, body: b"{\"message\":\"You cannot consume this service\"}", headers: { "Content-Type": "application/json; charset=utf-8" }) }`,
 		`req.set("X-Policy", "service")`,
 		`req.set("X-Policy", "route")`,
 		`req.set("Host", "orders-pool")`,
@@ -466,8 +467,8 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if strings.Contains(res.RutSource, `guard req.headerCount(`) {
 			t.Errorf("unexpected unconditional duplicate header guard in:\n%s", res.RutSource)
 		}
-		if !strings.Contains(res.RutSource, `guard auth_user != "" else { return response(401, body: "No API key found in request") }`) {
-			t.Errorf("missing auth_user guard in:\n%s", res.RutSource)
+		if !strings.Contains(res.RutSource, `guard auth_user != "" else { return response(401, body: b"{\"message\":\"No API key found in request\"}", headers: { "Content-Type": "application/json; charset=utf-8", "WWW-Authenticate": "Key" }) }`) {
+			t.Errorf("missing structured JSON auth_user guard in:\n%s", res.RutSource)
 		}
 	})
 
@@ -1144,6 +1145,113 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true}); err != nil {
 			t.Fatalf("expected deeper method-constrained route + shallower all-method fallback to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("acl deny-all stops route emission", func(t *testing.T) {
+		for _, extra := range []string{``, `, {"name": "request-termination", "config": {"status_code": 503}}`} {
+			raw := `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "bob", "keyauth_credentials": [{"key": "bob-key"}], "acls": [{"group": "readonly"}]}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [
+							{"name": "key-auth", "config": {"key_names": ["apikey"], "key_in_query": false}},
+							{"name": "acl", "config": {"allow": ["orders"]}}` + extra + `
+						]
+					}]
+				}]
+			}`
+			cfg, err := model.ParseConfig([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseConfig failed: %v", err)
+			}
+			res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+			if err != nil {
+				t.Fatalf("Translate failed: %v", err)
+			}
+			want := `return response(403, body: b"{\"message\":\"You cannot consume this service\"}", headers: { "Content-Type": "application/json; charset=utf-8" })`
+			if !strings.Contains(res.RutSource, want) {
+				t.Fatalf("missing deny-all ACL 403 in:\n%s", res.RutSource)
+			}
+			if strings.Contains(res.RutSource, `return forward(`) || strings.Contains(res.RutSource, `return response(503`) {
+				t.Fatalf("unexpected statement emitted after unconditional ACL denial in:\n%s", res.RutSource)
+			}
+		}
+	})
+
+	t.Run("declared upstream host header derivation", func(t *testing.T) {
+		cases := []struct {
+			name string
+			json string
+			want string
+			deny string
+		}{
+			{
+				name: "single target non-default port",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "targets": [{"target": "127.0.0.1:9000", "weight": 100}]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "127.0.0.1:9000")`,
+			},
+			{
+				name: "single target port 80 omits port",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "targets": [{"target": "127.0.0.1:80", "weight": 100}]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "127.0.0.1")`,
+			},
+			{
+				name: "multi target with explicit host_header",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "host_header": "api.internal", "targets": [
+						{"target": "127.0.0.1:9001", "weight": 1},
+						{"target": "127.0.0.1:9002", "weight": 1}
+					]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+				}`,
+				want: `req.set("Host", "api.internal")`,
+			},
+			{
+				name: "multi target without host_header allowed when preserve_host true",
+				json: `{
+					"_format_version": "3.0",
+					"upstreams": [{"name": "pool", "targets": [
+						{"target": "127.0.0.1:9001", "weight": 1},
+						{"target": "127.0.0.1:9002", "weight": 1}
+					]}],
+					"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"], "preserve_host": true}]}]
+				}`,
+				deny: `req.set("Host"`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, err := model.ParseConfig([]byte(tc.json))
+				if err != nil {
+					t.Fatalf("ParseConfig failed: %v", err)
+				}
+				res, err := Translate(cfg, Options{AllowDefaultServiceTimeouts: true})
+				if err != nil {
+					t.Fatalf("Translate failed: %v", err)
+				}
+				if tc.want != "" && !strings.Contains(res.RutSource, tc.want) {
+					t.Errorf("missing %q in:\n%s", tc.want, res.RutSource)
+				}
+				if tc.deny != "" && strings.Contains(res.RutSource, tc.deny) {
+					t.Errorf("unexpected %q in:\n%s", tc.deny, res.RutSource)
+				}
+			})
 		}
 	})
 }
@@ -2079,6 +2187,48 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				"services": [{"name": "s", "url": "http://[::1]:9000", "routes": [{"paths": ["/"]}]}]
 			}`,
 			wantCode: "UNSUPPORTED_IPV6_ENDPOINT",
+		},
+		{
+			name: "wildcard specificity GET api.* conflicts with all-method *.example.test",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_auth", "hosts": ["api.*"], "methods": ["GET"], "paths": ["/"]},
+						{"name": "r_open", "hosts": ["*.example.test"], "paths": ["/"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+		},
+		{
+			name: "equal-score overlapping wildcards GET api.abcd.* conflicts with all-method *.abcd.test",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_auth", "hosts": ["api.abcd.*"], "methods": ["GET"], "paths": ["/"]},
+						{"name": "r_open", "hosts": ["*.abcd.test"], "paths": ["/"]}
+					]
+				}]
+			}`,
+			wantCode: "OVERLAPPING_HOST_PRECEDENCE_CONFLICT",
+		},
+		{
+			name: "multi-target upstream without host_header and preserve_host false rejected",
+			json: `{
+				"_format_version": "3.0",
+				"upstreams": [{"name": "pool", "targets": [
+					{"target": "127.0.0.1:9001", "weight": 1},
+					{"target": "127.0.0.1:9002", "weight": 1}
+				]}],
+				"services": [{"name": "s", "url": "http://pool", "routes": [{"paths": ["/"]}]}]
+			}`,
+			wantCode: "UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER",
 		},
 	}
 

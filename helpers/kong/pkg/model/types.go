@@ -55,6 +55,7 @@ type Upstream struct {
 	HashOn       string   `json:"hash_on,omitempty"`   // none, header, ip, consumer
 	HashOnHeader string   `json:"hash_on_header,omitempty"`
 	HashFallback string   `json:"hash_fallback,omitempty"`
+	HostHeader   string   `json:"host_header,omitempty"`
 	Slots        int      `json:"slots,omitempty"`
 	Targets      []Target `json:"targets,omitempty"`
 }

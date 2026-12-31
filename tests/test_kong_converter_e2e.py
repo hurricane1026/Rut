@@ -145,6 +145,7 @@ def build_classic_kong_config(ports):
             {
                 "name": "weighted-pool",
                 "algorithm": "round-robin",
+                "host_header": "weighted-pool",
                 "targets": [
                     {"target": f"127.0.0.1:{ports['w1']}", "weight": 3},
                     {"target": f"127.0.0.1:{ports['w2']}", "weight": 1},
@@ -447,12 +448,17 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
 
             results = []
 
-            # 1. key-auth: missing & invalid key -> 401
-            st, _, body = http_req(listen_port, "GET", "/api/orders/1")
-            assert st == 401, f"expected 401 missing key, got {st}: {body}"
-            st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "wrong"})
-            assert st == 401, f"expected 401 wrong key, got {st}: {body}"
-            results.append("key-auth 401 reject: OK")
+            # 1. key-auth: missing & invalid key -> 401 JSON with WWW-Authenticate: Key
+            st, hdrs, body = http_req(listen_port, "GET", "/api/orders/1")
+            lh = {k.lower(): v for k, v in hdrs.items()}
+            assert st == 401 and json.loads(body) == {"message": "No API key found in request"}, f"expected 401 JSON missing key, got {st}: {body}"
+            assert "application/json" in lh.get("content-type", ""), f"expected JSON content-type on 401, got {lh}"
+            assert lh.get("www-authenticate") == "Key", f"expected WWW-Authenticate: Key on 401, got {lh}"
+            st, hdrs, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "wrong"})
+            lh = {k.lower(): v for k, v in hdrs.items()}
+            assert st == 401 and json.loads(body) == {"message": "No API key found in request"}, f"expected 401 JSON wrong key, got {st}: {body}"
+            assert lh.get("www-authenticate") == "Key", f"expected WWW-Authenticate: Key on 401, got {lh}"
+            results.append("key-auth 401 JSON + WWW-Authenticate: Key reject: OK")
 
             # 1b. key-auth: duplicate apikey headers (valid first, invalid second) -> 401
             dup_conn = http.client.HTTPConnection("127.0.0.1", listen_port, timeout=5)
@@ -491,10 +497,12 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 dup2_conn.close()
             results.append("key-auth duplicate & empty-first header 401 reject + valid primary ignores dup secondary: OK")
 
-            # 2. ACL after key-auth: bob (readonly) -> 403
-            st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "bob-secret"})
-            assert st == 403, f"expected 403 ACL reject for bob, got {st}: {body}"
-            results.append("acl 403 reject for unauthorized consumer group: OK")
+            # 2. ACL after key-auth: bob (readonly) -> 403 JSON
+            st, hdrs, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "bob-secret"})
+            lh = {k.lower(): v for k, v in hdrs.items()}
+            assert st == 403 and json.loads(body) == {"message": "You cannot consume this service"}, f"expected 403 JSON ACL reject for bob, got {st}: {body}"
+            assert "application/json" in lh.get("content-type", ""), f"expected JSON content-type on 403, got {lh}"
+            results.append("acl 403 JSON reject for unauthorized consumer group: OK")
 
             # 2b. key-auth secondary key_name + hide_credentials strips X-API-Key
             st, _, body = http_req(

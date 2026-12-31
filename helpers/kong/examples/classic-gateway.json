@@ -4,6 +4,7 @@
     {
       "name": "orders-pool",
       "algorithm": "round-robin",
+      "host_header": "orders-pool",
       "targets": [
         { "target": "127.0.0.1:9001", "weight": 3 },
         { "target": "127.0.0.1:9002", "weight": 1 },
