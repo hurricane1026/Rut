@@ -30,6 +30,7 @@ struct PinnedConfigSlot;
 // Shard thread writes, control plane reads via epoch.load(acquire).
 struct alignas(64) ShardEpoch {
     std::atomic<u64> epoch{0};
+    std::atomic<i64> active_pins{0};
 };
 
 inline void advance_shard_epoch(ShardEpoch* epoch) {
@@ -37,6 +38,23 @@ inline void advance_shard_epoch(ShardEpoch* epoch) {
         const u64 next =
             wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed)).next().raw();
         epoch->epoch.store(next, std::memory_order_release);
+    }
+}
+
+inline void record_shard_pin_enter(ShardEpoch* epoch) {
+    if (epoch != nullptr) {
+        i64 pins = epoch->active_pins.load(std::memory_order_relaxed);
+        if (try_add_to(&pins, 1LL)) epoch->active_pins.store(pins, std::memory_order_release);
+        advance_shard_epoch(epoch);
+    }
+}
+
+inline void record_shard_pin_leave(ShardEpoch* epoch) {
+    if (epoch != nullptr) {
+        i64 pins = epoch->active_pins.load(std::memory_order_relaxed);
+        if (pins > 0 && try_subtract_from(&pins, 1LL))
+            epoch->active_pins.store(pins, std::memory_order_release);
+        advance_shard_epoch(epoch);
     }
 }
 
@@ -100,7 +118,7 @@ public:
     // Pin `cfg` under `epoch`. If `cfg == nullptr`, returns an empty (consumed)
     // lease without advancing the epoch.
     [[nodiscard]] static EpochLease pin(ShardEpoch* epoch, const RouteConfig* cfg) {
-        if (cfg != nullptr) advance_shard_epoch(epoch);
+        if (cfg != nullptr) record_shard_pin_enter(epoch);
         return EpochLease{cfg != nullptr ? epoch : nullptr, cfg};
     }
 
@@ -117,7 +135,7 @@ public:
     RUT_SET_TYPESTATE(consumed)
     void release() {
         const Raw raw = detach_raw();
-        advance_shard_epoch(raw.epoch_slot);
+        record_shard_pin_leave(raw.epoch_slot);
     }
 };
 
@@ -190,7 +208,7 @@ struct RUT_SLOT PinnedConfigSlot {
             ShardEpoch* const epoch = epoch_slot;
             epoch_slot = nullptr;
             route_config = nullptr;
-            advance_shard_epoch(epoch);
+            record_shard_pin_leave(epoch);
         }
     }
 };

@@ -877,6 +877,7 @@ TEST(hotload_controller, control_frame_roundtrip_all_ops) {
         HotloadControlOp::ApplySniSnapshot,
         HotloadControlOp::Ack,
         HotloadControlOp::Nack,
+        HotloadControlOp::Rollback,
     };
 
     for (const auto op : ops) {

@@ -887,6 +887,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
     WsMessageHandlerFn ws_close_handler = nullptr;
     bool ws_session_started = false;
     bool ws_session_close_notified = false;
+    bool ws_session_epoch_held = false;
     WsMessageHandlerFn ws_handler;  // per-message decision callback (route-supplied)
     i64 ws_max_message_size;        // configured bounded payload size
     // Resolve both branch tables from the request's pinned config at inspection time.
@@ -2673,6 +2674,7 @@ struct RUT_POOLED_OBJECT ConnectionBase {
         ws_close_handler = nullptr;
         ws_session_started = false;
         ws_session_close_notified = false;
+        ws_session_epoch_held = false;
         ws_max_message_size = 0;
         ws_close_reason = {};
         ws_close_payload = {};

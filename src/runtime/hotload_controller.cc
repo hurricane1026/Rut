@@ -82,6 +82,9 @@ void write_be64(u8* dst, u64 value) {
         case std::to_underlying(HotloadControlOp::Nack):
             if (out != nullptr) *out = HotloadControlOp::Nack;
             return true;
+        case std::to_underlying(HotloadControlOp::Rollback):
+            if (out != nullptr) *out = HotloadControlOp::Rollback;
+            return true;
         default:
             return false;
     }

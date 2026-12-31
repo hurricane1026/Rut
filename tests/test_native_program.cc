@@ -43,6 +43,7 @@
 #include "rut/runtime/collected_values.h"
 #include "rut/runtime/connection_base.h"
 #include "rut/runtime/ebpf_plan.h"
+#include "rut/runtime/hash_table.h"
 #include "rut/runtime/jwe_binding.h"
 #include "rut/runtime/mapped_array.h"
 #include "rut/runtime/password_gateway.h"
@@ -4921,4 +4922,184 @@ TEST(native_program, routes_only_rejects_non_route_effects_before_analysis) {
     char error[512]{};
     CHECK_FALSE(
         load_native_program(source.path, *owner.p, error, sizeof(error), 2, true, 0, 53, true));
+}
+
+TEST(native_program, load_native_program_from_bytes_rejects_unframed_and_build_mismatch) {
+    // 1. Raw ELF .so payload without a valid StreamHeader fails closed.
+    {
+        u8 raw_elf[sizeof(native::StreamHeader) + 16]{};
+        raw_elf[0] = 0x7fu;
+        raw_elf[1] = 'E';
+        raw_elf[2] = 'L';
+        raw_elf[3] = 'F';
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            raw_elf, range_constant<sizeof(raw_elf)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "rut and rut-compile build mismatch"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+
+    // 2. StreamHeader-framed payload with mismatched build_id fails closed.
+    {
+        constexpr i64 kPayloadLen = 16;
+        u8 framed[sizeof(native::StreamHeader) + kPayloadLen]{};
+        native::StreamHeader hdr{};
+        hdr.magic = native::kMagic;
+        hdr.version = native::kVersion;
+        memcpy(hdr.build_id, native::kBuildId, sizeof(hdr.build_id));
+        hdr.build_id[0] ^= 0x01;
+        hdr.artifact_size = kPayloadLen;
+        memcpy(framed, &hdr, sizeof(hdr));
+        framed[sizeof(hdr) + 0] = 0x7fu;
+        framed[sizeof(hdr) + 1] = 'E';
+        framed[sizeof(hdr) + 2] = 'L';
+        framed[sizeof(hdr) + 3] = 'F';
+
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            framed, range_constant<sizeof(framed)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "rut and rut-compile build mismatch"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+
+    // 3. StreamHeader-framed payload with mismatched artifact_size framing fails closed.
+    {
+        constexpr i64 kPayloadLen = 16;
+        u8 framed[sizeof(native::StreamHeader) + kPayloadLen]{};
+        native::StreamHeader hdr{};
+        hdr.magic = native::kMagic;
+        hdr.version = native::kVersion;
+        memcpy(hdr.build_id, native::kBuildId, sizeof(hdr.build_id));
+        hdr.artifact_size = kPayloadLen + 4;
+        memcpy(framed, &hdr, sizeof(hdr));
+        framed[sizeof(hdr) + 0] = 0x7fu;
+        framed[sizeof(hdr) + 1] = 'E';
+        framed[sizeof(hdr) + 2] = 'L';
+        framed[sizeof(hdr) + 3] = 'F';
+
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program_from_bytes(
+            framed, range_constant<sizeof(framed)>().value(), *owner.p, error, sizeof(error)));
+        CHECK_EQ(strcmp(error, "invalid compiler artifact framing"), 0);
+        CHECK(owner.p->library == nullptr);
+        CHECK_EQ(owner.p->artifact_fd, -1);
+    }
+}
+
+TEST(native_program, restore_registries_preserves_hash_birth_generation_on_failed_commit) {
+    Program active;
+    Program candidate;
+    REQUIRE(active.p && candidate.p);
+
+    active.p->config.hash_instance_count = 1;
+    memcpy(active.p->config.hash_instances[0].name, "sessions", 8);
+    active.p->config.hash_instances[0].name_len = 8;
+    active.p->config.hash_instances[0].capacity = 64;
+    active.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    active.p->config.hash_instances[0].max_key_bytes = 64;
+
+    candidate.p->config.hash_instance_count = 1;
+    memcpy(candidate.p->config.hash_instances[0].name, "other_hash", 10);
+    candidate.p->config.hash_instances[0].name_len = 10;
+    candidate.p->config.hash_instances[0].capacity = 128;
+    candidate.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    candidate.p->config.hash_instances[0].max_key_bytes = 64;
+
+    // 1. Activate initial program and record its Hash birth generation.
+    activate_native_program(*active.p);
+    auto& reg = hash_registry();
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 1);
+    const u64 kInitialBirth = reg.birth_generations[0].load(std::memory_order_acquire);
+    CHECK(kInitialBirth != 0u);
+
+    // 2. Snapshot registries, publish candidate, then simulate failed commit destroying candidate
+    //    (which unpublishes the registry to empty).
+    const NativeProgramRegistrySnapshot kSnap = snapshot_native_program_registries();
+    activate_native_program(*candidate.p);
+    CHECK_NE(reg.birth_generations[0].load(std::memory_order_acquire), kInitialBirth);
+    candidate.p->destroy();
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 0);
+
+    // 3. Restoring active program must preserve the exact original birth generation so existing
+    //    shard Hash tables are never wiped.
+    restore_native_program_registries(*active.p, kSnap);
+    CHECK_EQ(reg.count.load(std::memory_order_acquire), 1);
+    CHECK_EQ(reg.owner.load(std::memory_order_acquire), reinterpret_cast<uintptr_t>(active.p));
+    CHECK_EQ(reg.birth_generations[0].load(std::memory_order_acquire), kInitialBirth);
+}
+
+TEST(native_program, native_program_registries_compatible_detects_schema_and_removal) {
+    Program a;
+    Program b;
+    REQUIRE(a.p && b.p);
+
+    // Identical Cache/Hash/Gauge/CidrSet declarations -> compatible.
+    a.p->config.cache_instance_count = 1;
+    memcpy(a.p->config.cache_instances[0].name, "resp_cache", 10);
+    a.p->config.cache_instances[0].name_len = 10;
+    a.p->config.cache_instances[0].capacity = 128;
+
+    a.p->config.hash_instance_count = 1;
+    memcpy(a.p->config.hash_instances[0].name, "sessions", 8);
+    a.p->config.hash_instances[0].name_len = 8;
+    a.p->config.hash_instances[0].capacity = 64;
+    a.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+    a.p->config.hash_instances[0].max_key_bytes = 64;
+
+    a.p->config.gauge_instance_count = 1;
+    memcpy(a.p->config.gauge_instances[0].name, "inflight", 8);
+    a.p->config.gauge_instances[0].name_len = 8;
+    a.p->config.gauge_instances[0].capacity = 32;
+
+    a.p->config.set_instance_count = 1;
+    memcpy(a.p->config.set_instances[0].name, "allowlist", 9);
+    a.p->config.set_instances[0].name_len = 9;
+    a.p->config.set_instances[0].capacity = 256;
+    a.p->config.set_instances[0].kind = 1;
+
+    b.p->config.cache_instance_count = a.p->config.cache_instance_count;
+    b.p->config.cache_instances[0] = a.p->config.cache_instances[0];
+    b.p->config.hash_instance_count = a.p->config.hash_instance_count;
+    b.p->config.hash_instances[0] = a.p->config.hash_instances[0];
+    b.p->config.gauge_instance_count = a.p->config.gauge_instance_count;
+    b.p->config.gauge_instances[0] = a.p->config.gauge_instances[0];
+    b.p->config.set_instance_count = a.p->config.set_instance_count;
+    b.p->config.set_instances[0] = a.p->config.set_instances[0];
+
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
+
+    // Removing a Hash declaration -> incompatible.
+    b.p->config.hash_instance_count = 0;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instance_count = 1;
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
+
+    // Changing Hash capacity -> incompatible.
+    b.p->config.hash_instances[0].capacity = 128;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instances[0].capacity = 64;
+
+    // Changing Hash key_kind -> incompatible.
+    b.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::I64);
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.hash_instances[0].key_kind = hash_key_kind_to_u8(HashKeyKind::Str);
+
+    // Changing Cache name -> incompatible.
+    b.p->config.cache_instances[0].name[0] = 'x';
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.cache_instances[0].name[0] = 'r';
+
+    // Changing CidrSet kind -> incompatible.
+    b.p->config.set_instances[0].kind = 0;
+    CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
+    b.p->config.set_instances[0].kind = 1;
+    CHECK(native_program_registries_compatible(*a.p, *b.p));
 }

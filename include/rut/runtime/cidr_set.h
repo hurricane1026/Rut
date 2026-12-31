@@ -426,7 +426,8 @@ inline void cidr_set_registry_publish_locked(CidrSetRegistry& reg,
                                              const u64* identities,
                                              const CidrSetKind* kinds,
                                              i64 count,
-                                             const void* owner) {
+                                             const void* owner,
+                                             const u64* preserved_births = nullptr) {
     if (count < 0 || (count != 0 && (!capacities || !identities || !kinds))) return;
     if (count > CidrSetRegistry::kMaxInstances) count = CidrSetRegistry::kMaxInstances;
     range_int<0, CidrSetRegistry::kMaxInstances + 1> bounded_count;
@@ -457,18 +458,23 @@ inline void cidr_set_registry_publish_locked(CidrSetRegistry& reg,
         if (!slot.try_set(i.value())) break;
         const u8 kind_raw = cidr_set_kind_to_u8(kinds[slot.index()]);
         u64 birth = next_gen;
-        for (range_int<0, CidrSetRegistry::kMaxInstances + 1> old; old < bounded_old_count.value();
-             ++old) {
-            range_int<0, CidrSetRegistry::kMaxInstances> old_slot;
-            if (!old_slot.try_set(old.value())) break;
-            if (old_slot.at(old_matched) ||
-                old_slot.at(old_identities) != identities[slot.index()] ||
-                old_slot.at(old_capacities) != capacities[slot.index()] ||
-                old_slot.at(old_kinds) != kind_raw)
-                continue;
-            old_slot.at(old_matched) = true;
-            birth = old_slot.at(old_births);
-            break;
+        if (preserved_births != nullptr) {
+            birth = preserved_births[slot.index()];
+        } else {
+            for (range_int<0, CidrSetRegistry::kMaxInstances + 1> old;
+                 old < bounded_old_count.value();
+                 ++old) {
+                range_int<0, CidrSetRegistry::kMaxInstances> old_slot;
+                if (!old_slot.try_set(old.value())) break;
+                if (old_slot.at(old_matched) ||
+                    old_slot.at(old_identities) != identities[slot.index()] ||
+                    old_slot.at(old_capacities) != capacities[slot.index()] ||
+                    old_slot.at(old_kinds) != kind_raw)
+                    continue;
+                old_slot.at(old_matched) = true;
+                birth = old_slot.at(old_births);
+                break;
+            }
         }
         slot.at(reg.birth_generations).store(birth, std::memory_order_relaxed);
         slot.at(reg.capacities).store(capacities[slot.index()], std::memory_order_relaxed);
@@ -484,10 +490,12 @@ inline void cidr_set_registry_publish(const i64* capacities,
                                       const u64* identities,
                                       const CidrSetKind* kinds,
                                       i64 count,
-                                      const void* owner = nullptr) {
+                                      const void* owner = nullptr,
+                                      const u64* preserved_births = nullptr) {
     auto& reg = cidr_set_registry();
     cidr_set_registry_lock_writer(reg);
-    cidr_set_registry_publish_locked(reg, capacities, identities, kinds, count, owner);
+    cidr_set_registry_publish_locked(
+        reg, capacities, identities, kinds, count, owner, preserved_births);
     cidr_set_registry_unlock_writer(reg);
 }
 
