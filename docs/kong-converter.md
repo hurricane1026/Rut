@@ -40,9 +40,14 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   matching `AstLimits::max_route_statements`),
   modules exceeding 6144 lexed tokens including EOF (`UNSUPPORTED_TOKEN_BUDGET`,
   matching `LexedTokens::kMaxTokens`),
-  transformer or `correlation-id` mutations targeting Rut-reserved or invalid
-  header names (`Content-Length`, `Transfer-Encoding`, `Connection`, non-token
-  names, or control chars; `UNSUPPORTED_RESERVED_HEADER_MUTATION`),
+  modules exceeding 256 top-level declarations (`UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET`,
+  matching `AstLimits::max_items`, counting `listen`, `upstream`, `func`, `chain`,
+  and `route` declarations),
+  transformer, `correlation-id`, `key-auth` `hide_credentials`,
+  `request-termination` `content_type`, or `cors` header mutations targeting
+  Rut-reserved or invalid header names/values (`Content-Length`,
+  `Transfer-Encoding`, `Connection`, non-token names, or control chars;
+  `UNSUPPORTED_RESERVED_HEADER_MUTATION`),
   response-phase `chain after` helpers exceeding 16 header effects
   (`UNSUPPORTED_RESPONSE_HEADER_EFFECT_BUDGET`, matching
   `HirTerminator::kMaxHeaders`),

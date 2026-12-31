@@ -1,6 +1,7 @@
 package translator
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1571,16 +1572,71 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("expected 13 tokens (incl EOF), got %d", got)
 		}
 	})
+
+	t.Run("86 routes emitting 259 top-level items rejected", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 86; i++ {
+			routes = append(routes, fmt.Sprintf(
+				`{"name": "r%d", "methods": ["GET"], "paths": ["/p%d"], "plugins": [{"name": "response-transformer", "config": {"remove": {"headers": ["X-Drop"]}}}, {"name": "request-termination", "config": {"status_code": 204}}]}`,
+				i, i))
+		}
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true, AllowDefaultServiceTimeouts: true})
+		if err == nil {
+			t.Fatalf("expected UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET, got success")
+		}
+		found := false
+		for _, d := range res.Diagnostics {
+			if d.Code == "UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET" && strings.Contains(d.Message, "259") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET mentioning 259, got %+v", res.Diagnostics)
+		}
+	})
+
+	t.Run("84 transformed routes plus 2 plain routes equals 256 items allowed", func(t *testing.T) {
+		var routes []string
+		for i := 0; i < 84; i++ {
+			routes = append(routes, fmt.Sprintf(
+				`{"name": "r%d", "methods": ["GET"], "paths": ["/p%d"], "plugins": [{"name": "response-transformer", "config": {"remove": {"headers": ["X-Drop"]}}}, {"name": "request-termination", "config": {"status_code": 204}}]}`,
+				i, i))
+		}
+		for i := 0; i < 2; i++ {
+			routes = append(routes, fmt.Sprintf(
+				`{"name": "plain%d", "methods": ["GET"], "paths": ["/q%d"], "plugins": [{"name": "request-termination", "config": {"status_code": 204}}]}`,
+				i, i))
+		}
+		raw := `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [` + strings.Join(routes, ",") + `]}]}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{
+			ListenAddr:                  "127.0.0.1:8080",
+			AllowSegmentPrefixPaths:     true,
+			AllowDefaultServiceTimeouts: true,
+		}); err != nil {
+			t.Fatalf("expected exact 256 top-level items to succeed, got: %v", err)
+		}
+	})
 }
 
 func TestFailClosedDiagnostics(t *testing.T) {
 	cases := []struct {
-		name                  string
-		json                  string
-		wantCode              string
-		allowSegmentPrefix    bool
-		allowGcraRateLimiting bool
-		allowFirstHeaderMatch bool
+		name                           string
+		json                           string
+		wantCode                       string
+		allowSegmentPrefix             bool
+		allowGcraRateLimiting          bool
+		allowFirstHeaderMatch          bool
+		allowHeaderOnlyHideCredentials bool
 	}{
 		{
 			name:     "unknown json field",
@@ -2796,6 +2852,34 @@ func TestFailClosedDiagnostics(t *testing.T) {
 			wantCode:              "UNSUPPORTED_ROUTE_STATEMENT_BUDGET",
 			allowFirstHeaderMatch: true,
 		},
+		{
+			name:                           "key-auth hide_credentials with reserved Connection rejected",
+			json:                           `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"key_names": ["Connection"], "key_in_query": false, "hide_credentials": true}}]}]}]}`,
+			wantCode:                       "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+			allowHeaderOnlyHideCredentials: true,
+		},
+		{
+			name:                           "key-auth hide_credentials with reserved Content-Length rejected",
+			json:                           `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"key_names": ["Content-Length"], "key_in_query": false, "hide_credentials": true}}]}]}]}`,
+			wantCode:                       "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+			allowHeaderOnlyHideCredentials: true,
+		},
+		{
+			name:                           "key-auth hide_credentials with reserved Transfer-Encoding rejected",
+			json:                           `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "key-auth", "config": {"key_names": ["Transfer-Encoding"], "key_in_query": false, "hide_credentials": true}}]}]}]}`,
+			wantCode:                       "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+			allowHeaderOnlyHideCredentials: true,
+		},
+		{
+			name:     "request-termination content_type with control chars rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"paths": ["/"], "plugins": [{"name": "request-termination", "config": {"status_code": 403, "body": "denied", "content_type": "text/plain\r\nX-Injected: 1"}}]}]}]}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
+		{
+			name:     "cors exposed_headers with control chars rejected",
+			json:     `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "routes": [{"methods": ["GET"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["*"], "exposed_headers": ["X-Ok\r\nX-Bad"]}}]}]}]}`,
+			wantCode: "UNSUPPORTED_RESERVED_HEADER_MUTATION",
+		},
 	}
 
 	for _, tc := range cases {
@@ -2811,10 +2895,11 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				t.Fatalf("unexpected parse error: %v", err)
 			}
 			res, err := Translate(cfg, Options{
-				AllowSegmentPrefixPaths:     tc.allowSegmentPrefix,
-				AllowGcraRateLimiting:       tc.allowGcraRateLimiting,
-				AllowFirstHeaderMatch:       tc.allowFirstHeaderMatch,
-				AllowDefaultServiceTimeouts: tc.wantCode != "UNSUPPORTED_SERVICE_TIMEOUT",
+				AllowSegmentPrefixPaths:        tc.allowSegmentPrefix,
+				AllowGcraRateLimiting:          tc.allowGcraRateLimiting,
+				AllowFirstHeaderMatch:          tc.allowFirstHeaderMatch,
+				AllowHeaderOnlyHideCredentials: tc.allowHeaderOnlyHideCredentials,
+				AllowDefaultServiceTimeouts:    tc.wantCode != "UNSUPPORTED_SERVICE_TIMEOUT",
 			})
 			if err == nil {
 				t.Fatalf("expected diagnostic %s, got success:\n%s", tc.wantCode, res.RutSource)
