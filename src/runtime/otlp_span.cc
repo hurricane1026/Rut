@@ -119,6 +119,65 @@ template <i64 N>
     return true;
 }
 
+[[nodiscard]] bool is_valid_utf8(const char* data, i64 len) noexcept {
+    if (len == 0) return true;
+    if (data == nullptr || len < 0) return false;
+
+    range_int<0, kI64ExclusiveEnd> total_len;
+    if (!total_len.try_set(len)) return false;
+
+    range_int<0, kI64ExclusiveEnd> cursor{};
+    while (cursor.value() < total_len.value()) {
+        range_int<0, INT64_MAX> lead_idx;
+        if (!lead_idx.try_set(cursor.value())) return false;
+        const u8 b0 = byte_value(data[lead_idx.index()]);
+        cursor = lead_idx + range_constant<1>();
+
+        if (b0 < 0x80u) continue;
+
+        range_int<1, 4> extra{};
+        range_int<0, 0x110000> min_cp{};
+        i64 cp = 0;
+        if (b0 >= 0xc2u && b0 <= 0xdfu) {
+            extra = range_int<1, 4>::constant<1>();
+            min_cp = range_int<0, 0x110000>::constant<0x80>();
+            cp = bounded_remainder<0x20>(b0).value();
+        } else if (b0 >= 0xe0u && b0 <= 0xefu) {
+            extra = range_int<1, 4>::constant<2>();
+            min_cp = range_int<0, 0x110000>::constant<0x800>();
+            cp = bounded_remainder<0x10>(b0).value();
+        } else if (b0 >= 0xf0u && b0 <= 0xf4u) {
+            extra = range_int<1, 4>::constant<3>();
+            min_cp = range_int<0, 0x110000>::constant<0x10000>();
+            cp = bounded_remainder<0x08>(b0).value();
+        } else {
+            return false;
+        }
+
+        if ((total_len - cursor).value() < extra.value()) return false;
+
+        checked_index_range<3> cont_slots;
+        if (!checked_index_range<3>::try_make(extra.value(), &cont_slots)) return false;
+        for ([[maybe_unused]] const auto slot : cont_slots) {
+            range_int<0, INT64_MAX> cont_idx;
+            if (!cont_idx.try_set(cursor.value())) return false;
+            const u8 cont = byte_value(data[cont_idx.index()]);
+            cursor = cont_idx + range_constant<1>();
+            if ((cont & 0xc0u) != 0x80u) return false;
+
+            range_int<0, 0x40000> prev;
+            range_int<0, 64> payload;
+            if (!prev.try_set(cp) || !payload.try_set(bounded_remainder<0x40>(cont).value())) {
+                return false;
+            }
+            cp = (prev.scaled_by<64>() + payload).value();
+        }
+
+        if (cp < min_cp.value() || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool write_json_escaped_string(const char* s, i64 len, JsonBufWriter* w) noexcept {
     if (len < 0 || (len > 0 && s == nullptr)) return false;
     if (!w->put('"')) return false;
@@ -244,6 +303,9 @@ bool OtlpSpanRecord::valid() const noexcept {
     if (name_len < 0 || name_len > kOtlpSpanNameCap) return false;
     if (http_method_len < 0 || http_method_len > kOtlpHttpMethodCap) return false;
     if (upstream_name_len < 0 || upstream_name_len > kOtlpUpstreamNameCap) return false;
+    if (!is_valid_utf8(name, name_len)) return false;
+    if (!is_valid_utf8(http_method, http_method_len)) return false;
+    if (!is_valid_utf8(upstream_name, upstream_name_len)) return false;
     if (span_kind_digit(kind) == '\0') return false;
     if (status_code_digit(status) == '\0') return false;
     return true;
@@ -293,6 +355,7 @@ i64 encode_otlp_traces_json(const char* service_name,
                             i64 out_cap) noexcept {
     if (out == nullptr || out_cap <= 0) return 0;
     if (service_name_len < 0 || (service_name_len > 0 && service_name == nullptr)) return 0;
+    if (!is_valid_utf8(service_name, service_name_len)) return 0;
     if (span_count < 0 || (span_count > 0 && spans == nullptr)) return 0;
 
     range_int<0, kI64ExclusiveEnd> capacity;
@@ -325,6 +388,7 @@ i64 drain_otlp_batch_json(OtlpSpanRing* ring,
     if (out_drained_count != nullptr) *out_drained_count = 0;
     if (ring == nullptr || out == nullptr || out_cap <= 0 || max_spans <= 0) return 0;
     if (service_name_len < 0 || (service_name_len > 0 && service_name == nullptr)) return 0;
+    if (!is_valid_utf8(service_name, service_name_len)) return 0;
     if (ring->empty()) return 0;
 
     range_int<0, kI64ExclusiveEnd> full_cap;

@@ -465,6 +465,107 @@ TEST(otlp_span, drain_batch_json_and_preserve_ring_on_small_buffer) {
     CHECK_EQ(drained, 0);
 }
 
+TEST(otlp_span, utf8_validation_accepts_valid_and_rejects_malformed) {
+    // Valid 2-byte (é: C3 A9), 3-byte (中: E4 B8 AD), and 4-byte (🚀: F0 9F 9A 80) UTF-8
+    const char valid_utf8[] = {
+        '/',
+        'c',
+        'a',
+        'f',
+        '\xc3',
+        '\xa9',
+        '/',
+        '\xe4',
+        '\xb8',
+        '\xad',
+        '/',
+        '\xf0',
+        '\x9f',
+        '\x9a',
+        '\x80',
+    };
+    OtlpSpanRecord utf8_span = make_valid_span(7);
+    copy_field(valid_utf8, 15, utf8_span.name, &utf8_span.name_len);
+    CHECK(utf8_span.valid());
+
+    char out[2048]{};
+    const char valid_svc[] = {'g', 'w', '-', '\xc3', '\xa9', '\xe4', '\xb8', '\xad'};
+    const i64 n = encode_otlp_traces_json(valid_svc, 8, &utf8_span, 1, out, 2048);
+    REQUIRE(n > 0);
+
+    auto doc = make_mapped<json::Document>();
+    REQUIRE(doc.get() != nullptr);
+    Str parsed_input{};
+    REQUIRE(Str::try_make(out, n, &parsed_input));
+    CHECK(doc->parse(parsed_input));
+
+    // Malformed UTF-8 sequences in span.name rejected by valid() and OtlpSpanRing::push()
+    auto ring = make_mapped<OtlpSpanRing>();
+    REQUIRE(ring.get() != nullptr);
+
+    // 1. Lone 0xc3 lead byte
+    OtlpSpanRecord lone_lead = make_valid_span(8);
+    const char bad_lone[] = {'/', '\xc3'};
+    copy_field(bad_lone, 2, lone_lead.name, &lone_lead.name_len);
+    CHECK(!lone_lead.valid());
+    CHECK(!ring->push(lone_lead));
+
+    // 2. Overlong 2-byte encoding of '/' (0xc0 0xaf)
+    OtlpSpanRecord overlong = make_valid_span(9);
+    const char bad_overlong[] = {'\xc0', '\xaf'};
+    copy_field(bad_overlong, 2, overlong.name, &overlong.name_len);
+    CHECK(!overlong.valid());
+    CHECK(!ring->push(overlong));
+
+    // 3. UTF-16 surrogate U+D800 (0xed 0xa0 0x80)
+    OtlpSpanRecord surrogate = make_valid_span(10);
+    const char bad_surrogate[] = {'\xed', '\xa0', '\x80'};
+    copy_field(bad_surrogate, 3, surrogate.name, &surrogate.name_len);
+    CHECK(!surrogate.valid());
+    CHECK(!ring->push(surrogate));
+
+    // 4. Truncated 3-byte sequence (0xe4 0xb8)
+    OtlpSpanRecord truncated = make_valid_span(11);
+    const char bad_truncated[] = {'\xe4', '\xb8'};
+    copy_field(bad_truncated, 2, truncated.name, &truncated.name_len);
+    CHECK(!truncated.valid());
+    CHECK(!ring->push(truncated));
+
+    // 5. Lone continuation byte (0x80) and codepoint > U+10FFFF (0xf4 0x90 0x80 0x80)
+    OtlpSpanRecord bad_cont = make_valid_span(12);
+    const char lone_cont[] = {'\x80'};
+    copy_field(lone_cont, 1, bad_cont.upstream_name, &bad_cont.upstream_name_len);
+    CHECK(!bad_cont.valid());
+    CHECK(!ring->push(bad_cont));
+
+    OtlpSpanRecord over_max = make_valid_span(13);
+    const char bad_over_max[] = {'\xf4', '\x90', '\x80', '\x80'};
+    copy_field(bad_over_max, 4, over_max.http_method, &over_max.http_method_len);
+    CHECK(!over_max.valid());
+    CHECK(!ring->push(over_max));
+
+    CHECK_EQ(ring->invalid_dropped_total(), 6);
+    CHECK(ring->empty());
+
+    // Malformed UTF-8 in service_name fails closed in encode and drain without losing spans
+    REQUIRE(ring->push(utf8_span));
+    CHECK_EQ(ring->size(), 1);
+
+    CHECK_EQ(encode_otlp_traces_json(bad_lone, 2, &utf8_span, 1, out, 2048), 0);
+    CHECK_EQ(encode_otlp_traces_json(bad_surrogate, 3, &utf8_span, 1, out, 2048), 0);
+
+    i64 drained = -1;
+    CHECK_EQ(drain_otlp_batch_json(ring.get(), bad_lone, 2, 1, out, 2048, &drained), 0);
+    CHECK_EQ(drained, 0);
+    CHECK_EQ(ring->size(), 1);
+
+    // Buffered span is still intact and drains cleanly with a valid service_name
+    const i64 ok_bytes = drain_otlp_batch_json(ring.get(), valid_svc, 8, 1, out, 2048, &drained);
+    CHECK(ok_bytes > 0);
+    CHECK_EQ(drained, 1);
+    CHECK(ring->empty());
+}
+
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
 }
