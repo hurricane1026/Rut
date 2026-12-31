@@ -162,7 +162,8 @@ func (r *Reconciler) Status() Status {
 func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash
+	inSync := r.udsClient == nil || r.lastPushedGeneration == r.lastAppliedGeneration
+	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash && inSync
 }
 
 // ReconcileOnce processes rawSnapshot end-to-end.
@@ -192,7 +193,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	hashHex := hex.EncodeToString(digest[:])
 
 	r.mu.RLock()
-	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest
+	inSync := r.udsClient == nil || r.lastPushedGeneration == r.lastAppliedGeneration
+	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest && inSync
 	curAppliedGen := r.lastAppliedGeneration
 	curPushedGen := r.lastPushedGeneration
 	curGenFloor := r.generationFloor

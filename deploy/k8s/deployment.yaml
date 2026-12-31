@@ -90,7 +90,6 @@ spec:
             - --snapshot=/etc/rut/snapshot.json
             - --out-rut=/run/rut/routes.rut
             - --out-endpoints=/run/rut/endpoints.bin
-            - --uds-socket=/run/rut/hotload.sock
             - --health-addr=:8081
             - --poll-interval=500ms
             - --debounce=200ms

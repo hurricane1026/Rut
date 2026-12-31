@@ -14,14 +14,18 @@ sidecar.
 - `deployment.yaml`: Two-container Pod (`rut-serve` + `rut-gateway-controller`)
   with a `rut-gateway-bootstrap` `initContainer` that generates initial
   `/run/rut/routes.rut` and `/run/rut/endpoints.bin` before `rut-serve` starts,
-  sharing an in-memory `emptyDir` volume at `/run/rut` for the `0600` UDS
-  control socket (`/run/rut/hotload.sock`) and atomic artifacts.
+  sharing an in-memory `emptyDir` volume at `/run/rut`. On current `main`, the
+  sidecar runs in atomic snapshot-file mode (`--out-rut`, `--out-endpoints`);
+  `--uds-socket=/run/rut/hotload.sock` is ready in `rut-gateway-controller` for
+  live `RUTH` v1 UDS endpoint pushing once data-plane `EndpointTableStore` UDS
+  consumer wiring is enabled in `rut serve`.
 
 ## Security Model
 
-- **Same-UID Pod-local UDS**: Both containers run as non-root UID/GID `65532`
-  sharing the memory-backed `/run/rut` `emptyDir`. `HotloadUdsServer` binds
-  `/run/rut/hotload.sock` with mode `0600`, preventing cross-UID access.
+- **Same-UID Pod-local shared runtime dir**: Both containers run as non-root
+  UID/GID `65532` sharing the memory-backed `/run/rut` `emptyDir`. When live
+  UDS push is enabled, `HotloadUdsServer` binds `/run/rut/hotload.sock` with
+  mode `0600`, preventing cross-UID access.
 - **Hardened container contexts**: `runAsNonRoot: true`,
   `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`,
   `capabilities.drop: [ALL]`, and `seccompProfile.type: RuntimeDefault`.

@@ -649,3 +649,66 @@ func TestFailClosedOnRouteProgramChangeInLiveUdsMode(t *testing.T) {
 		t.Fatalf("routes.rut was overwritten despite ErrRouteReloadUnsupported")
 	}
 }
+
+func TestRollbackAfterPartialUdsAckAndDiskWriteFailure(t *testing.T) {
+	dir := t.TempDir()
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+
+	rec := NewReconciler(Config{
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+	})
+
+	// 1. Apply snapshot A cleanly (gen 1).
+	snapA := sampleSnapshotJSON("10.6.0.1")
+	resA, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("apply A failed: %v", err)
+	}
+	if resA.Generation != 1 || !resA.UdsPushed {
+		t.Fatalf("unexpected A result: %+v", resA)
+	}
+
+	// 2. Replace outEndpoints with a directory so disk write fails after UDS Ack for B (gen 2).
+	if err := os.Remove(outEndpoints); err != nil {
+		t.Fatalf("remove endpoints.bin: %v", err)
+	}
+	if err := os.Mkdir(outEndpoints, 0o755); err != nil {
+		t.Fatalf("mkdir endpoints.bin: %v", err)
+	}
+	snapB := sampleSnapshotJSON("10.6.0.2")
+	if _, err := rec.ReconcileOnce(context.Background(), snapB); err == nil {
+		t.Fatal("expected disk write failure for B")
+	}
+	stDiverged := rec.Status()
+	if stDiverged.LastAppliedGeneration != 1 || stDiverged.LastPushedGeneration != 2 {
+		t.Fatalf("expected diverged state (applied=1, pushed=2), got %+v", stDiverged)
+	}
+
+	// 3. Fix disk path and roll back input to A: must NOT be treated as a no-op!
+	// Must push A at gen 3 over UDS so live runtime converges back to A.
+	if err := os.Remove(outEndpoints); err != nil {
+		t.Fatalf("remove dir: %v", err)
+	}
+	resRollback, err := rec.ReconcileOnce(context.Background(), snapA)
+	if err != nil {
+		t.Fatalf("rollback to A failed: %v", err)
+	}
+	if !resRollback.Changed || resRollback.Generation != 3 || !resRollback.UdsPushed {
+		t.Fatalf("expected rollback to push gen 3, got %+v", resRollback)
+	}
+
+	activeGen, gens, lastEp := srv.snapshotStats()
+	if activeGen != 3 || len(gens) != 3 || gens[0] != 1 || gens[1] != 2 || gens[2] != 3 {
+		t.Fatalf("expected UDS pushes [1 2 3], got activeGen=%d gens=%v", activeGen, gens)
+	}
+	if lastEp == nil || len(lastEp.Endpoints) != 1 || [4]byte(lastEp.Endpoints[0].Addr[:4]) != [4]byte{10, 6, 0, 1} {
+		t.Fatalf("expected runtime to converge back to A (10.6.0.1), got %+v", lastEp)
+	}
+	stConverged := rec.Status()
+	if stConverged.LastAppliedGeneration != 3 || stConverged.LastPushedGeneration != 3 {
+		t.Fatalf("expected converged state (applied=3, pushed=3), got %+v", stConverged)
+	}
+}
