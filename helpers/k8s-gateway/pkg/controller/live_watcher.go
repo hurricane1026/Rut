@@ -900,6 +900,13 @@ func (c *LiveController) secretHandler() k8sclient.ReflectorHandler {
 	}
 }
 
+type staleHTTPRoute struct {
+	namespace       string
+	name            string
+	resourceVersion string
+	existingParents []json.RawMessage
+}
+
 type snapshotView struct {
 	snapshot            model.ClusterSnapshot
 	controllerName      string
@@ -910,6 +917,7 @@ type snapshotView struct {
 	routeResourceVers   map[string]string
 	routeExistingParent map[string][]json.RawMessage
 	routeParentRefs     map[string][]model.ParentReference
+	staleRoutes         []staleHTTPRoute
 	resolvedTLS         map[string]k8sclient.TLSSecret
 	tlsHash             [sha256.Size]byte
 }
@@ -1027,6 +1035,18 @@ func (c *LiveController) buildSnapshotView() snapshotView {
 			}
 		}
 		if c.cfg.GatewayClassName != "" && len(matchedRefs) == 0 {
+			if hasControllerParentStatus(shr.existingParents, view.controllerName) {
+				parentsCopy := make([]json.RawMessage, len(shr.existingParents))
+				for i, p := range shr.existingParents {
+					parentsCopy[i] = append(json.RawMessage(nil), p...)
+				}
+				view.staleRoutes = append(view.staleRoutes, staleHTTPRoute{
+					namespace:       routeNS,
+					name:            shr.obj.Metadata.Name,
+					resourceVersion: shr.resourceVersion,
+					existingParents: parentsCopy,
+				})
+			}
 			continue
 		}
 		view.snapshot.HTTPRoutes = append(view.snapshot.HTTPRoutes, shr.obj)
@@ -1416,6 +1436,44 @@ func (c *LiveController) patchStatuses(ctx context.Context, view snapshotView, r
 		c.recordStatusPatched(cacheKey, fingerprint)
 	}
 
+	// Clean up stale Rut-owned status.parents entries on HTTPRoutes that no
+	// longer reference any managed Gateway (e.g. parentRef removed/switched
+	// or Rut Gateway deleted), while preserving foreign controllers' entries.
+	for _, sr := range view.staleRoutes {
+		hrKey := namespacedKey(sr.namespace, sr.name)
+		cacheKey := "HTTPRoute/" + hrKey
+		fingerprint := sha256.Sum256([]byte("cleanup:" + view.controllerName))
+		if c.isStatusAlreadyPatched(cacheKey, fingerprint) {
+			continue
+		}
+
+		mergedPatch, err := buildMergedHTTPRouteStatusPatch(
+			sr.resourceVersion,
+			view.controllerName,
+			sr.existingParents,
+			nil,
+		)
+		if err != nil {
+			c.logf("build HTTPRoute %s cleanup status patch failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("build HTTPRoute %s cleanup status patch: %w", hrKey, err))
+			continue
+		}
+
+		c.statusMu.Lock()
+		c.statusPatchesTotal++
+		c.statusMu.Unlock()
+
+		if _, err := c.client.PatchStatus(ctx, k8sclient.ResourceHTTPRoute, sr.namespace, sr.name, mergedPatch); err != nil {
+			c.statusMu.Lock()
+			c.statusPatchErrorsTotal++
+			c.statusMu.Unlock()
+			c.logf("cleanup HTTPRoute %s status failed: %v", hrKey, err)
+			patchErrs = append(patchErrs, fmt.Errorf("cleanup HTTPRoute %s status: %w", hrKey, err))
+			continue
+		}
+		c.recordStatusPatched(cacheKey, fingerprint)
+	}
+
 	return errors.Join(patchErrs...)
 }
 
@@ -1611,6 +1669,16 @@ type mergedHTTPRouteStatusBody struct {
 type mergedHTTPRouteStatusPatch struct {
 	Metadata *patchObjectMeta          `json:"metadata,omitempty"`
 	Status   mergedHTTPRouteStatusBody `json:"status"`
+}
+
+func hasControllerParentStatus(existingParents []json.RawMessage, controllerName string) bool {
+	for _, rawParent := range existingParents {
+		var pc rawParentControllerName
+		if err := json.Unmarshal(rawParent, &pc); err == nil && pc.ControllerName == controllerName {
+			return true
+		}
+	}
+	return false
 }
 
 // buildMergedHTTPRouteStatusPatch preserves status.parents entries owned by

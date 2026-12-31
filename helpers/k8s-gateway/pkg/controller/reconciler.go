@@ -237,12 +237,13 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	r.reconcilesTotal++
 	r.mu.Unlock()
 
+	var partialRes Result
 	recordErr := func(err error) (Result, error) {
 		r.mu.Lock()
 		r.reconcileErrorsTotal++
 		r.lastError = err.Error()
 		r.mu.Unlock()
-		return Result{}, err
+		return partialRes, err
 	}
 
 	clusterSnap, err := model.DecodeClusterSnapshot(bytes.NewReader(rawSnapshot))
@@ -254,6 +255,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: translate: %w", err))
 	}
+	partialRes.GatewayStatuses = translated.GatewayStatuses
+	partialRes.HTTPRouteStatuses = translated.HTTPRouteStatuses
 
 	topologyHash, err := routeTopologyHash(clusterSnap, translated)
 	if err != nil {

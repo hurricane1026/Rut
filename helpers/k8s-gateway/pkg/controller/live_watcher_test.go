@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/k8sclient"
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
 )
 
 type recordedStatusPatch struct {
@@ -924,6 +925,217 @@ func assertConditionWithReason(t *testing.T, conds []k8sclient.StatusCondition, 
 			return
 		}
 	}
+}
+
+func TestLiveControllerCleansUpStaleHTTPRouteStatusWhenParentRemoved(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": { "name": "detach-route", "namespace": "default", "generation": 1, "resourceVersion": "40" },
+  "spec": {
+    "parentRefs": [
+      { "name": "edge" },
+      { "name": "foreign-gw" }
+    ],
+    "rules": [{
+      "matches": [{ "path": { "type": "PathPrefix", "value": "/detach" } }],
+      "backendRefs": [{ "name": "api-svc", "port": 80 }]
+    }]
+  },
+  "status": {
+    "parents": [
+      {
+        "parentRef": { "name": "foreign-gw" },
+        "controllerName": "other.dev/controller",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "2026-01-01T00:00:00Z" }
+        ]
+      }
+    ]
+  }
+}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 80, "10.0.5.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "initial Gateway and HTTPRoute status patches", func() bool {
+		return len(k8sSrv.recordedPatches()) == 2
+	})
+
+	if !k8sSrv.waitForWatcher("/apis/gateway.networking.k8s.io/v1/httproutes", 3*time.Second) {
+		t.Fatal("httproutes watcher did not start")
+	}
+
+	// Remove the Rut parentRef ("edge") from the HTTPRoute while keeping the foreign parentRef;
+	// its status.parents still carries the stale rut.dev/gateway-controller entry.
+	k8sSrv.sendWatchEvent("/apis/gateway.networking.k8s.io/v1/httproutes", "MODIFIED", `{
+  "apiVersion": "gateway.networking.k8s.io/v1",
+  "kind": "HTTPRoute",
+  "metadata": { "name": "detach-route", "namespace": "default", "generation": 2, "resourceVersion": "43" },
+  "spec": {
+    "parentRefs": [
+      { "name": "foreign-gw" }
+    ],
+    "rules": [{
+      "matches": [{ "path": { "type": "PathPrefix", "value": "/detach" } }],
+      "backendRefs": [{ "name": "api-svc", "port": 80 }]
+    }]
+  },
+  "status": {
+    "parents": [
+      {
+        "parentRef": { "name": "foreign-gw" },
+        "controllerName": "other.dev/controller",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "2026-01-01T00:00:00Z" }
+        ]
+      },
+      {
+        "parentRef": { "name": "edge" },
+        "controllerName": "rut.dev/gateway-controller",
+        "conditions": [
+          { "type": "Accepted", "status": "True", "reason": "Accepted", "lastTransitionTime": "2026-01-01T00:00:00Z" }
+        ]
+      }
+    ]
+  }
+}`)
+
+	waitUntil(t, 5*time.Second, "cleanup status patch for detached HTTPRoute", func() bool {
+		patches := k8sSrv.recordedPatches()
+		hrPatches := 0
+		for _, p := range patches {
+			if p.Path == "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/detach-route/status" {
+				hrPatches++
+			}
+		}
+		return hrPatches >= 2
+	})
+
+	var lastHRPatch json.RawMessage
+	for _, p := range k8sSrv.recordedPatches() {
+		if p.Path == "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/detach-route/status" {
+			lastHRPatch = p.Body
+		}
+	}
+	var decoded struct {
+		Metadata struct {
+			ResourceVersion string `json:"resourceVersion"`
+		} `json:"metadata"`
+		Status struct {
+			Parents []k8sclient.HTTPRouteParentStatusPatch `json:"parents"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(lastHRPatch, &decoded); err != nil {
+		t.Fatalf("decode cleanup patch: %v", err)
+	}
+	if decoded.Metadata.ResourceVersion != "43" {
+		t.Fatalf("cleanup patch resourceVersion = %q, want 43", decoded.Metadata.ResourceVersion)
+	}
+	if len(decoded.Status.Parents) != 1 || decoded.Status.Parents[0].ControllerName != "other.dev/controller" {
+		t.Fatalf("expected only foreign controller parent to remain after cleanup, got %+v", decoded.Status.Parents)
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func TestLiveControllerPreservesAcceptedTrueWhenUDSPushFails(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+	udsSrv.setForceNack(true, uds.StatusBusyRetiredFull)
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":2,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":3,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "4", "IPv4", 80, "10.0.6.1"),
+	)
+
+	rec := NewReconciler(Config{UdsSocketPath: udsSrv.sockPath, UdsTimeout: 2 * time.Second})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:           k8sSrv.newClient(t),
+		Reconciler:       rec,
+		GatewayClassName: "rut",
+		PatchStatus:      true,
+		Debounce:         10 * time.Millisecond,
+		RetryInitial:     50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "Gateway and HTTPRoute status patches after UDS push failure", func() bool {
+		return len(k8sSrv.recordedPatches()) >= 2
+	})
+
+	var sawGW, sawHR bool
+	for _, p := range k8sSrv.recordedPatches() {
+		switch p.Path {
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/gateways/edge/status":
+			sawGW = true
+			var body k8sclient.GatewayStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode Gateway status patch: %v", err)
+			}
+			assertCondition(t, body.Status.Conditions, "Accepted", "True", 2)
+			assertConditionWithReason(t, body.Status.Conditions, "Programmed", "False", "ProgrammedFailed", 2)
+		case "/apis/gateway.networking.k8s.io/v1/namespaces/default/httproutes/api/status":
+			sawHR = true
+			var body k8sclient.HTTPRouteStatusPatch
+			if err := json.Unmarshal(p.Body, &body); err != nil {
+				t.Fatalf("decode HTTPRoute status patch: %v", err)
+			}
+			assertCondition(t, body.Status.Parents[0].Conditions, "Accepted", "True", 3)
+			assertCondition(t, body.Status.Parents[0].Conditions, "ResolvedRefs", "True", 3)
+			assertConditionWithReason(t, body.Status.Parents[0].Conditions, "Programmed", "False", "ProgrammedFailed", 3)
+		}
+	}
+	if !sawGW || !sawHR {
+		t.Fatalf("missing expected patches: sawGW=%v sawHR=%v", sawGW, sawHR)
+	}
+
+	cancel()
+	<-runErrCh
 }
 
 func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, wantStatus string, wantGen int64) {
