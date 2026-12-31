@@ -660,13 +660,56 @@ struct VhostView {
 
 void vhost_domains(const VhostView& vhost, const Str** out_domains, i64* out_len) {
     static constexpr Str kWildcard = lit_str("*");
-    if (vhost.domains != nullptr && vhost.domains_len > 0) {
-        *out_domains = vhost.domains;
-        *out_len = vhost.domains_len;
-    } else {
+    if (vhost.domains == nullptr && vhost.domains_len == 0) {
         *out_domains = &kWildcard;
         *out_len = 1;
+    } else {
+        *out_domains = vhost.domains;
+        *out_len = vhost.domains_len;
     }
+}
+
+char ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(byte_value(c) | 0x20u) : c;
+}
+
+bool ascii_ieq(Str a, Str b) {
+    if (a.len.value() != b.len.value()) return false;
+    for (::safecpp::range_int<0, kMaxEnvoyNameLen + 1> i; i < a.len.value(); ++i) {
+        if (ascii_lower(a.ptr[i.index()]) != ascii_lower(b.ptr[i.index()])) return false;
+    }
+    return true;
+}
+
+bool ascii_istarts_with(Str text, Str prefix) {
+    if (text.len.value() < prefix.len.value()) return false;
+    for (::safecpp::range_int<0, kMaxEnvoyNameLen + 1> i; i < prefix.len.value(); ++i) {
+        if (ascii_lower(text.ptr[i.index()]) != ascii_lower(prefix.ptr[i.index()])) return false;
+    }
+    return true;
+}
+
+bool is_hcm_mutated_header(Str name) {
+    if (name.len.value() > kMaxEnvoyNameLen) return true;
+    if (ascii_istarts_with(name, lit_str("x-envoy-"))) return true;
+    static constexpr Str kMutated[] = {lit_str("x-forwarded-proto"),
+                                       lit_str("x-forwarded-for"),
+                                       lit_str("x-request-id"),
+                                       lit_str("connection"),
+                                       lit_str("keep-alive"),
+                                       lit_str("proxy-connection"),
+                                       lit_str("transfer-encoding"),
+                                       lit_str("upgrade"),
+                                       lit_str("te"),
+                                       lit_str("host"),
+                                       lit_str(":authority"),
+                                       lit_str(":scheme"),
+                                       lit_str(":method"),
+                                       lit_str(":path")};
+    for (const Str& h : kMutated) {
+        if (ascii_ieq(name, h)) return true;
+    }
+    return false;
 }
 
 bool route_has_extra_matchers(const RouteMatch& match) {
@@ -1595,6 +1638,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 const HeaderMatcher& hm = match.headers[hi.index()];
                 if (hm.name.len == 0u || hm.name.ptr == nullptr)
                     return invalid(hm.span, lit_str("header matcher name must be non-empty"));
+                if (is_hcm_mutated_header(hm.name))
+                    return unsupported(
+                        hm.span,
+                        lit_str("BLOCKED_BY_RUT: header matcher targets an HCM-synthesized or "
+                                "hop-by-hop/mutated header that Envoy transforms before routing"));
                 if (hm.kind == ValueMatchKind::Exact)
                     return unsupported(
                         hm.span,
@@ -1628,7 +1676,11 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                     action.direct_response.inline_string.len > 4096u)
                     return unsupported(action.direct_response.span,
                                        lit_str("inline_string exceeds 4096 bytes"));
-                continue;
+                return unsupported(
+                    action.direct_response.span,
+                    lit_str("BLOCKED_BY_RUT: direct_response requires Envoy's dynamic Date and "
+                            "Server: envoy response headers, which Rut response(...) does not "
+                            "emit"));
             }
             if (action.kind == RouteActionKind::Redirect) {
                 const Redirect& redir = action.redirect;
@@ -1655,13 +1707,21 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                         lit_str("BLOCKED_BY_RUT: redirect without host_redirect requires "
                                 "preserving the request Host authority, which static Rut "
                                 "responses cannot express without Connection: close"));
+                if (!redir.https_redirect)
+                    return unsupported(
+                        redir.span,
+                        lit_str("BLOCKED_BY_RUT: redirect without https_redirect: true preserves "
+                                "X-Forwarded-Proto in Envoy rather than hardcoding http://"));
                 if (!redir.strip_query)
                     return unsupported(
                         redir.span,
                         lit_str("BLOCKED_BY_RUT: redirect without strip_query: true must preserve "
                                 "the request query string, which static Rut responses cannot "
                                 "express"));
-                continue;
+                return unsupported(
+                    redir.span,
+                    lit_str("BLOCKED_BY_RUT: redirect requires Envoy's dynamic Date and Server: "
+                            "envoy response headers, which Rut response(...) does not emit"));
             }
             if (action.kind != RouteActionKind::Forward)
                 return invalid(action.span, lit_str("route action kind is not recognized"));
@@ -1741,6 +1801,10 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     // shape as `hcm.type_url_span` and `hcm.generate_request_id_span` below.
     if (virtual_host.domains_span.start == 0u && virtual_host.domains_span.end == 0u)
         return invalid(virtual_host.span, lit_str("virtual host domains must be [\"*\"]"));
+    if (virtual_host.domains_len < 0 || virtual_host.domains_len > kMaxEnvoyDomainsPerVhost)
+        return invalid(virtual_host.domains_span, lit_str("virtual host domains count is invalid"));
+    if (virtual_host.domains_len > 0 && virtual_host.domains == nullptr)
+        return invalid(virtual_host.domains_span, lit_str("virtual host domains pointer is null"));
     // Codex round-10 review: `parse_virtual_host`'s `name_string(...,
     // /*allow_empty=*/false, ...)` (src/envoy/parser.cc) guarantees every
     // parsed virtual host name is backed and non-empty. The public
@@ -1874,6 +1938,10 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             return unsupported(evh.name_span, lit_str("name exceeds the bounded length"));
         if (evh.domains_span.start == 0u && evh.domains_span.end == 0u)
             return invalid(evh.span, lit_str("virtual host domains is required"));
+        if (evh.domains_len < 0 || evh.domains_len > kMaxEnvoyDomainsPerVhost)
+            return invalid(evh.domains_span, lit_str("virtual host domains count is invalid"));
+        if (evh.domains_len > 0 && evh.domains == nullptr)
+            return invalid(evh.domains_span, lit_str("virtual host domains pointer is null"));
         if (evh.routes_len <= 0 || evh.routes_len > kMaxEnvoyRoutes || evh.routes == nullptr)
             return invalid(evh.span, lit_str("virtual host routes is invalid"));
         const VhostView ev{evh.name,
@@ -1917,6 +1985,12 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 if (!route_host_pattern_valid(dom))
                     return invalid(vhosts[vi.index()].domains_span,
                                    lit_str("virtual host domain is not a valid Rut @host pattern"));
+                if (dom.len > 0u && dom.ptr[0] == '[')
+                    return unsupported(
+                        vhosts[vi.index()].domains_span,
+                        lit_str("BLOCKED_BY_RUT: bracketed IPv6 virtual host domains are "
+                                "canonicalized by Rut @host whereas Envoy performs textual "
+                                "lookup"));
                 if (!rc.ignore_port_in_host_matching)
                     return unsupported(
                         vhosts[vi.index()].domains_span,
@@ -1987,6 +2061,12 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
             const Route& route = vh.routes[ri.index()];
             const RouteAction& action = route.action;
             if (action.kind != RouteActionKind::Forward) continue;
+            if (hcm.strip_trailing_host_dot)
+                return unsupported(
+                    hcm.strip_trailing_host_dot_span,
+                    lit_str("BLOCKED_BY_RUT: http_connection_manager.strip_trailing_host_dot: "
+                            "true strips trailing dots before forwarding in Envoy, whereas Rut "
+                            "request_policy host: .preserve forwards the original Host header"));
             if (route_uses_envoy_h1_policy(route, model)) {
                 if (!has_envoy_h1_forward) first_forward_span = action.cluster_span;
                 has_envoy_h1_forward = true;
@@ -2292,12 +2372,11 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
             // through to another overlapping virtual host (e.g. `*.example.com`
             // or `*`) in RouteConfig::match_canonical.
             if (!is_wildcard && has_multiple_vhosts && !emitted_root) {
-                if (auto rc_ok = count_emitted_route(vh.span); !rc_ok)
-                    return core::make_unexpected(rc_ok.error());
-                if (!writer.put_cstr("@host(\"") || !writer.put_escaped(domain) ||
-                    !writer.put_cstr(
-                        "\")\nroute \"/\" {\n    return response(404, body: \"\")\n}\n"))
-                    return fail_overflow();
+                return unsupported(
+                    vh.span,
+                    lit_str("BLOCKED_BY_RUT: non-wildcard virtual host without a root \"/\" "
+                            "catch-all coexisting with another virtual host requires an Envoy "
+                            "404 miss barrier with Date/Server headers"));
             }
         }
     }
@@ -2629,15 +2708,15 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
 
     if (report.direct_response_count > 0)
         add_report_item(&report,
-                        CompatibilityStatus::Supported,
+                        CompatibilityStatus::Unsupported,
                         lit_str("direct_response"),
-                        lit_str("lowered to response(status, body)"),
+                        lit_str("direct_response requires Envoy dynamic Date/Server headers"),
                         Span{});
     if (report.redirect_count > 0)
         add_report_item(&report,
-                        CompatibilityStatus::Supported,
+                        CompatibilityStatus::Unsupported,
                         lit_str("redirect"),
-                        lit_str("lowered to redirect/response Location"),
+                        lit_str("redirect requires Envoy dynamic Date/Server headers"),
                         Span{});
     if (report.weighted_route_count > 0)
         add_report_item(&report,
