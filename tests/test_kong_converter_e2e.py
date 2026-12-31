@@ -474,7 +474,21 @@ def run_suite(rut_bin, translator_bin, backend, dump_rut=None):
                 headers={"apikey": "", "X-API-Key": "alice-secret"},
             )
             assert st == 401, f"expected 401 for empty first apikey with valid secondary X-API-Key, got {st}: {body}"
-            results.append("key-auth duplicate & empty-first header 401 reject: OK")
+            # 1d. key-auth: valid primary apikey ignores duplicate secondary X-API-Key (200)
+            dup2_conn = http.client.HTTPConnection("127.0.0.1", listen_port, timeout=5)
+            try:
+                dup2_conn.putrequest("GET", "/api/orders/1", skip_host=True)
+                dup2_conn.putheader("Host", "shop.example.test")
+                dup2_conn.putheader("apikey", "alice-secret")
+                dup2_conn.putheader("X-API-Key", "bad-1")
+                dup2_conn.putheader("X-API-Key", "bad-2")
+                dup2_conn.endheaders()
+                dup2_resp = dup2_conn.getresponse()
+                dup2_body = dup2_resp.read().decode("utf-8", errors="replace")
+                assert dup2_resp.status == 200, f"expected 200 with valid primary apikey and duplicate secondary X-API-Key, got {dup2_resp.status}: {dup2_body}"
+            finally:
+                dup2_conn.close()
+            results.append("key-auth duplicate & empty-first header 401 reject + valid primary ignores dup secondary: OK")
 
             # 2. ACL after key-auth: bob (readonly) -> 403
             st, _, body = http_req(listen_port, "GET", "/api/orders/1", headers={"apikey": "bob-secret"})

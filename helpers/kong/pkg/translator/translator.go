@@ -625,6 +625,16 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			addDiag(rs.routeLoc+".plugins.rate-limiting", "UNSUPPORTED_MULTI_ROUTE_RATE_LIMIT",
 				fmt.Sprintf("route %q shares rate-limiting scope %q across %d emitted Rut routes; shared rate-limit budgets across multiple routes, hosts, methods, or paths are unsupported", rs.route.Name, rs.rateLimitScope, rateLimitCounts[rs.rateLimitScope]))
 		}
+		if rs.plugins.keyAuth != nil && rs.plugins.keyAuth.Anonymous != "" && rs.plugins.requestTermination == nil {
+			if rs.plugins.correlationID != nil {
+				addDiag(rs.routeLoc+".plugins.key-auth", "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
+					fmt.Sprintf("route %q combines anonymous key-auth marker restoration (X-Anonymous-Consumer, X-Anonymous) with correlation-id; Rut's 2-effect match arm limit cannot emit all three conditional/post-guard mutations", rs.route.Name))
+			} else if requestTransformerTouchesHeader(rs.plugins.requestTransformer, "X-Anonymous") ||
+				requestTransformerTouchesHeader(rs.plugins.requestTransformer, "X-Anonymous-Consumer") {
+				addDiag(rs.routeLoc+".plugins.request-transformer", "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
+					fmt.Sprintf("route %q mutates X-Anonymous or X-Anonymous-Consumer alongside anonymous key-auth; Rut's 2-effect match arm limit cannot preserve post-auth transformer ordering for those headers", rs.route.Name))
+			}
+		}
 	}
 	// Reject pairs where Rut's host-rank-first selection (exact > wildcard > none)
 	// would pick a route that Kong's traditional router ranks below an overlapping
@@ -796,7 +806,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 	}
 	if needsPickPresentHelper {
 		b.WriteString("func kongPickPresent(_ count: i32, _ primary: str, _ fallback: str) -> str {\n")
-		b.WriteString("    if count > 0 { primary } else { fallback }\n")
+		b.WriteString("    if count != 0 { primary } else { fallback }\n")
 		b.WriteString("}\n\n")
 	}
 
@@ -804,6 +814,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		resolveUserFn   string
 		resolveCustomFn string
 		resolveGroupsFn string
+		isAnonFn        string
 	}
 	routeKeyAuthHelpers := make([]keyAuthHelpers, len(routeSpecs))
 	for i, rs := range routeSpecs {
@@ -817,6 +828,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			defaultUser = fmt.Sprintf("%q", ka.Anonymous)
 		}
 		userExpr := defaultUser
+		isAnonExpr := "true"
 		anyCustomID := false
 		for ci := len(consumers) - 1; ci >= 0; ci-- {
 			c := consumers[ci]
@@ -825,9 +837,16 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			}
 			for ki := len(c.keys) - 1; ki >= 0; ki-- {
 				userExpr = fmt.Sprintf("if key == %q { %q } else { %s }", c.keys[ki], c.username, userExpr)
+				isAnonExpr = fmt.Sprintf("if key == %q { false } else { %s }", c.keys[ki], isAnonExpr)
 			}
 		}
 		b.WriteString(fmt.Sprintf("func %s(_ key: str) -> str {\n    %s\n}\n", userFn, userExpr))
+
+		isAnonFn := ""
+		if ka.Anonymous != "" {
+			isAnonFn = allocateIdent("kongAuthIsAnonymous_"+rs.route.Name, usedIdents)
+			b.WriteString(fmt.Sprintf("func %s(_ key: str) -> bool {\n    %s\n}\n", isAnonFn, isAnonExpr))
+		}
 
 		customFn := ""
 		if anyCustomID {
@@ -867,6 +886,7 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			resolveUserFn:   userFn,
 			resolveCustomFn: customFn,
 			resolveGroupsFn: groupsFn,
+			isAnonFn:        isAnonFn,
 		}
 	}
 
@@ -906,7 +926,44 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		method string
 		path   string
 	}
+	type corsPreflightPolicy struct {
+		origin         string
+		methods        string
+		headers        string
+		exposedHeaders string
+		maxAge         int
+		credentials    bool
+		protocolGuard  string
+	}
+	makePreflightPolicy := func(cfg *model.CORSConfig, protoGuard string) corsPreflightPolicy {
+		origin := "*"
+		if len(cfg.Origins) > 0 {
+			origin = cfg.Origins[0]
+		}
+		methods := "GET, HEAD, PUT, PATCH, POST, DELETE, OPTIONS"
+		if len(cfg.Methods) > 0 {
+			methods = strings.Join(cfg.Methods, ", ")
+		}
+		maxAge := cfg.MaxAge
+		if maxAge < 0 {
+			maxAge = 0
+		}
+		return corsPreflightPolicy{
+			origin:         origin,
+			methods:        methods,
+			headers:        strings.Join(cfg.Headers, ", "),
+			exposedHeaders: strings.Join(cfg.ExposedHeaders, ", "),
+			maxAge:         maxAge,
+			credentials:    cfg.Credentials,
+			protocolGuard:  protoGuard,
+		}
+	}
+	type preflightEntry struct {
+		routeName string
+		policy    corsPreflightPolicy
+	}
 	seenRouteKeys := make(map[routeKey]string)
+	preflightPolicies := make(map[routeKey]preflightEntry)
 	routesEmitted := 0
 
 	// Sort routes deterministically: more specific paths first, then host/method/name.
@@ -936,11 +993,34 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 		// gated on Origin + Access-Control-Request-Method.
 		protocolGuard := routeProtocolGuard(rs.route.Protocols)
 		if rs.plugins.cors != nil {
+			curPolicy := makePreflightPolicy(rs.plugins.cors, protocolGuard)
 			for _, h := range hosts {
 				for _, p := range paths {
 					rk := routeKey{host: h, method: "OPTIONS", path: canonicalRoutePath(p)}
+					if prev, exists := preflightPolicies[rk]; exists {
+						if prev.policy != curPolicy {
+							addDiag(rs.routeLoc+".plugins.cors", "CONFLICTING_CORS_PREFLIGHT_POLICY",
+								fmt.Sprintf("route %q conflicts with %q on OPTIONS preflight (host=%q, path=%q) with different CORS policy",
+									rs.route.Name, prev.routeName, h, p))
+						}
+						continue
+					}
+					conflict := false
+					for prevKey, prev := range preflightPolicies {
+						if prevKey.path == rk.path && prevKey.host != rk.host && hostsOverlap(prevKey.host, rk.host) && prev.policy != curPolicy {
+							addDiag(rs.routeLoc+".plugins.cors", "CONFLICTING_CORS_PREFLIGHT_POLICY",
+								fmt.Sprintf("route %q conflicts with %q on overlapping OPTIONS preflight hosts (%q vs %q, path=%q) with different CORS policy",
+									rs.route.Name, prev.routeName, h, prevKey.host, p))
+							conflict = true
+							break
+						}
+					}
+					if conflict {
+						continue
+					}
 					if _, exists := seenRouteKeys[rk]; !exists {
 						seenRouteKeys[rk] = rs.route.Name + "#cors-preflight"
+						preflightPolicies[rk] = preflightEntry{routeName: rs.route.Name, policy: curPolicy}
 						if h != "" {
 							b.WriteString(fmt.Sprintf("@host(%q)\n", h))
 						}
@@ -1048,10 +1128,11 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 								b.WriteString("    req.remove(\"X-Consumer-Groups\")\n")
 							}
 						}
-						// When correlation-id is present, emit request-transformer inside the
-						// correlation-id match arm after correlation-id sets its header so
-						// Kong's priority order (correlation-id 100001 > request-transformer 801)
-						// is preserved.
+						// When correlation-id is present, defer request-transformer to step 7
+						// so Kong's priority order (correlation-id 100001 > request-transformer 801)
+						// is preserved. Anonymous key-auth routes reaching emission never mutate
+						// X-Anonymous or X-Anonymous-Consumer in request-transformer, so keeping
+						// unrelated transformer ops here avoids Rut's 2-effect match arm limit.
 						if rs.plugins.requestTransformer != nil && rs.plugins.correlationID == nil {
 							emitRequestTransformerOps(&b, "    ", rs.plugins.requestTransformer, overwritten)
 						}
@@ -1109,8 +1190,20 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 						continue
 					}
 
-					// 7. Correlation ID + Request-Transformer (when paired) + Forward statement.
-					if rs.plugins.correlationID != nil {
+					// 7. Anonymous marker restoration (key-auth), Correlation ID + Request-Transformer (when paired), and Forward statement.
+					if routeKeyAuthHelpers[idx].isAnonFn != "" {
+						keyExpr := keyAuthExtractExpr(rs.plugins.keyAuth)
+						b.WriteString(fmt.Sprintf("    match %s(%s) {\n", routeKeyAuthHelpers[idx].isAnonFn, keyExpr))
+						b.WriteString("        true => {\n")
+						b.WriteString("            req.set(\"X-Anonymous-Consumer\", \"true\")\n")
+						b.WriteString("            req.set(\"X-Anonymous\", \"true\")\n")
+						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
+						b.WriteString("        }\n")
+						b.WriteString("        false => {\n")
+						emitForwardIndented(&b, "            ", rs.upstream, p, rs.servicePath, rs.stripPath, rs.preserveHost, hashSeed)
+						b.WriteString("        }\n")
+						b.WriteString("    }\n")
+					} else if rs.plugins.correlationID != nil {
 						hdr := rs.plugins.correlationID.HeaderName
 						if hdr == "" {
 							hdr = "Kong-Request-ID"
@@ -1700,10 +1793,11 @@ func emitIPRestriction(b *strings.Builder, cfg *model.IPRestrictionConfig) {
 	}
 }
 
-func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUserFn string) {
+func keyAuthExtractExpr(ka *model.KeyAuthConfig) string {
 	// Extract credential by presence (not non-emptiness) across configured
-	// key_names so an explicit empty header stops the search and fails with 401
-	// rather than falling through to a later key name.
+	// key_names so an explicit empty, duplicate, or invalid header stops the
+	// search (yielding "" for duplicate/error via req.uniqueHeader) rather than
+	// falling through to a later key name.
 	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
 	keyExpr := `""`
 	if inHeader && len(ka.KeyNames) > 0 {
@@ -1717,16 +1811,14 @@ func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUser
 			}
 		}
 	}
-	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyExpr))
+	return keyExpr
+}
+
+func emitKeyAuthExtract(b *strings.Builder, ka *model.KeyAuthConfig, resolveUserFn string) {
+	b.WriteString(fmt.Sprintf("    let auth_user = %s(%s)\n", resolveUserFn, keyAuthExtractExpr(ka)))
 }
 
 func emitKeyAuthAndACLGuards(b *strings.Builder, ka *model.KeyAuthConfig, acl *model.ACLConfig, consumers []consumerEntry) {
-	inHeader := ka.KeyInHeader == nil || *ka.KeyInHeader
-	if inHeader {
-		for _, kn := range ka.KeyNames {
-			b.WriteString(fmt.Sprintf("    guard req.headerCount(%q) == 0 || req.headerCount(%q) == 1 else { return response(401, body: \"No API key found in request\") }\n", kn, kn))
-		}
-	}
 	if ka.Anonymous == "" {
 		b.WriteString("    guard auth_user != \"\" else { return response(401, body: \"No API key found in request\") }\n")
 	}
@@ -1836,6 +1928,25 @@ func formatRutByteLiteral(s string) string {
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+func requestTransformerTouchesHeader(rt *parsedRequestTransformer, headerName string) bool {
+	if rt == nil {
+		return false
+	}
+	for _, h := range rt.remove {
+		if strings.EqualFold(h, headerName) {
+			return true
+		}
+	}
+	for _, kvs := range [][]headerKV{rt.replace, rt.add, rt.append} {
+		for _, kv := range kvs {
+			if strings.EqualFold(kv.name, headerName) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func emitRequestTransformerOps(b *strings.Builder, indent string, rt *parsedRequestTransformer, overwritten map[string]bool) {

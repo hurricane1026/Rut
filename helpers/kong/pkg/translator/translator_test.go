@@ -460,11 +460,14 @@ func TestReviewFixesBehavior(t *testing.T) {
 		if !strings.Contains(res.RutSource, want) {
 			t.Fatalf("missing %q in:\n%s", want, res.RutSource)
 		}
-		for _, kn := range []string{"apikey", "X-API-Key"} {
-			dupGuard := `guard req.headerCount("` + kn + `") == 0 || req.headerCount("` + kn + `") == 1 else { return response(401, body: "No API key found in request") }`
-			if !strings.Contains(res.RutSource, dupGuard) {
-				t.Errorf("missing duplicate guard %q in:\n%s", dupGuard, res.RutSource)
-			}
+		if !strings.Contains(res.RutSource, `if count != 0 { primary } else { fallback }`) {
+			t.Errorf("expected kongPickPresent to stop at count != 0 in:\n%s", res.RutSource)
+		}
+		if strings.Contains(res.RutSource, `guard req.headerCount(`) {
+			t.Errorf("unexpected unconditional duplicate header guard in:\n%s", res.RutSource)
+		}
+		if !strings.Contains(res.RutSource, `guard auth_user != "" else { return response(401, body: "No API key found in request") }`) {
+			t.Errorf("missing auth_user guard in:\n%s", res.RutSource)
 		}
 	})
 
@@ -967,6 +970,101 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 		if !strings.Contains(res.RutSource, `resp.set("x-resp", "one")`) || strings.Contains(res.RutSource, `"two"`) {
 			t.Errorf("response-transformer did not keep first add.headers value:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("key-auth anonymous fallback handles duplicate credentials and restores anonymous marker", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"consumers": [
+				{"username": "alice", "keyauth_credentials": [{"key": "alice-key"}]},
+				{"username": "guest"}
+			],
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [{
+					"name": "r",
+					"paths": ["/"],
+					"preserve_host": true,
+					"plugins": [
+						{"name": "key-auth", "config": {"key_names": ["apikey", "X-API-Key"], "key_in_query": false, "anonymous": "guest"}},
+						{"name": "request-transformer", "config": {"remove": {"headers": ["X-After"]}, "add": {"headers": ["X-After:1"]}}}
+					]
+				}]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		mustContain := []string{
+			`if count != 0 { primary } else { fallback }`,
+			`func kongAuthIsAnonymous_r(_ key: str) -> bool`,
+			`if key == "alice-key" { false } else { true }`,
+			`req.remove("X-Anonymous")`,
+			`req.remove("X-Anonymous-Consumer")`,
+			`match kongAuthIsAnonymous_r(kongPickPresent(req.headerCount("apikey"), req.uniqueHeader("apikey").or(""), req.uniqueHeader("X-API-Key").or(""))) {`,
+			`req.set("X-Anonymous-Consumer", "true")`,
+			`req.set("X-Anonymous", "true")`,
+		}
+		for _, needle := range mustContain {
+			if !strings.Contains(res.RutSource, needle) {
+				t.Errorf("missing %q in:\n%s", needle, res.RutSource)
+			}
+		}
+		if strings.Contains(res.RutSource, `guard req.headerCount(`) {
+			t.Errorf("unexpected unconditional duplicate header guard in:\n%s", res.RutSource)
+		}
+		anonSetIdx := strings.Index(res.RutSource, `req.set("X-Anonymous", "true")`)
+		rtSetIdx := strings.Index(res.RutSource, `req.set("X-After", "1")`)
+		if anonSetIdx == -1 || rtSetIdx == -1 || rtSetIdx >= anonSetIdx {
+			t.Errorf("expected unrelated request-transformer op in pre-guard step 2 (outside the 2-effect match arm) in:\n%s", res.RutSource)
+		}
+		falseIdx := strings.Index(res.RutSource, `false => {`)
+		if falseIdx == -1 || strings.Contains(res.RutSource[falseIdx:], `req.set("X-Anonymous`) {
+			t.Errorf("false arm must not set anonymous headers in:\n%s", res.RutSource)
+		}
+	})
+
+	t.Run("cors routes sharing host and path with identical policy deduplicate cleanly", func(t *testing.T) {
+		raw := `{
+			"_format_version": "3.0",
+			"services": [{
+				"name": "s",
+				"url": "http://127.0.0.1:9000",
+				"routes": [
+					{
+						"name": "r_get",
+						"methods": ["GET"],
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [{"name": "cors", "config": {"origins": ["https://app.example"], "methods": ["GET", "POST"]}}]
+					},
+					{
+						"name": "r_post",
+						"methods": ["POST"],
+						"paths": ["/"],
+						"preserve_host": true,
+						"plugins": [{"name": "cors", "config": {"origins": ["https://app.example"], "methods": ["GET", "POST"]}}]
+					}
+				]
+			}]
+		}`
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		res, err := Translate(cfg, Options{})
+		if err != nil {
+			t.Fatalf("Translate failed: %v", err)
+		}
+		if got := strings.Count(res.RutSource, `route OPTIONS "/"`); got != 1 {
+			t.Errorf("expected 1 deduplicated OPTIONS route, got %d in:\n%s", got, res.RutSource)
 		}
 	})
 }
@@ -1733,6 +1831,76 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				}]
 			}`,
 			wantCode: "UNSUPPORTED_CORRELATION_ID_GENERATOR",
+		},
+		{
+			name: "cors routes sharing host and path with conflicting preflight policy rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_get", "methods": ["GET"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["https://read.example"], "methods": ["GET"]}}]},
+						{"name": "r_post", "methods": ["POST"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["https://write.example"], "methods": ["POST"]}}]}
+					]
+				}]
+			}`,
+			wantCode: "CONFLICTING_CORS_PREFLIGHT_POLICY",
+		},
+		{
+			name: "cors routes with overlapping hosts and conflicting preflight policy rejected",
+			json: `{
+				"_format_version": "3.0",
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [
+						{"name": "r_exact", "hosts": ["api.example.test"], "methods": ["GET"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["https://a.example"], "methods": ["GET"]}}]},
+						{"name": "r_wild", "hosts": ["*.example.test"], "methods": ["POST"], "paths": ["/"], "plugins": [{"name": "cors", "config": {"origins": ["https://b.example"], "methods": ["POST"]}}]}
+					]
+				}]
+			}`,
+			wantCode: "CONFLICTING_CORS_PREFLIGHT_POLICY",
+		},
+		{
+			name: "anonymous key-auth combined with correlation-id rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "guest"}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"plugins": [
+							{"name": "key-auth", "config": {"key_in_query": false, "anonymous": "guest"}},
+							{"name": "correlation-id", "config": {"generator": "uuid"}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
+		},
+		{
+			name: "anonymous key-auth combined with request-transformer mutating X-Anonymous rejected",
+			json: `{
+				"_format_version": "3.0",
+				"consumers": [{"username": "guest"}],
+				"services": [{
+					"name": "s",
+					"url": "http://127.0.0.1:9000",
+					"routes": [{
+						"name": "r",
+						"paths": ["/"],
+						"plugins": [
+							{"name": "key-auth", "config": {"key_in_query": false, "anonymous": "guest"}},
+							{"name": "request-transformer", "config": {"remove": {"headers": ["X-Anonymous"]}}}
+						]
+					}]
+				}]
+			}`,
+			wantCode: "UNSUPPORTED_ANONYMOUS_KEY_AUTH_EFFECT_BUDGET",
 		},
 	}
 
