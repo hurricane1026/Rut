@@ -213,6 +213,7 @@ add_library(rut_runtime STATIC
     runtime/access_log_live_writer.cc
     runtime/access_log_startup.cc
     runtime/trace_context.cc
+    runtime/otlp_span.cc
     runtime/traffic_capture.cc
     runtime/route_art.cc
     runtime/route_select.cc
