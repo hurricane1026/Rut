@@ -147,7 +147,7 @@ bool field_matches(const Field& f, Str key) {
 }
 
 bool header_token_byte_ok(char c) {
-    const auto b = static_cast<unsigned char>(c);
+    const auto b = byte_value(c);
     if ((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) return true;
     return c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '*' ||
            c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' ||
@@ -157,7 +157,7 @@ bool header_token_byte_ok(char c) {
 bool safe_literal_value_ok(Str text) {
     if (text.len == 0u) return true;
     for (const char *p = text.ptr, *end = p + text.len.value(); p != end; ++p) {
-        const auto b = static_cast<unsigned char>(*p);
+        const auto b = byte_value(*p);
         if (b < 0x20u || b > 0x7eu || *p == '"' || *p == '\\') return false;
     }
     return true;
@@ -444,7 +444,7 @@ private:
                 if (!rem_len_checked.try_set(rem_len) ||
                     !parse_ipv4(Str{cursor, rem_len_checked}, &v4))
                     return false;
-                const u16 hi = static_cast<u16>(shift_right_bits<16>(v4));
+                const u16 hi = bounded_remainder<65536>(shift_right_bits<16>(v4)).to<u16>();
                 const u16 lo = bounded_remainder<65536>(v4).to<u16>();
                 if (!saw_double_colon) {
                     if (head_count.value() > 6) return false;
@@ -470,11 +470,22 @@ private:
                 const char c = *cursor;
                 i64 nibble = -1;
                 if (c >= '0' && c <= '9') {
-                    nibble = static_cast<i64>(c - '0');
+                    if (sub_overflow(range_int{byte_value(c)}.value(),
+                                     range_constant<byte_value('0')>().value(),
+                                     &nibble))
+                        return false;
                 } else if (c >= 'a' && c <= 'f') {
-                    nibble = static_cast<i64>(c - 'a') + 10;
+                    if (sub_overflow(range_int{byte_value(c)}.value(),
+                                     range_constant<byte_value('a')>().value(),
+                                     &nibble) ||
+                        !try_add_to(&nibble, 10))
+                        return false;
                 } else if (c >= 'A' && c <= 'F') {
-                    nibble = static_cast<i64>(c - 'A') + 10;
+                    if (sub_overflow(range_int{byte_value(c)}.value(),
+                                     range_constant<byte_value('A')>().value(),
+                                     &nibble) ||
+                        !try_add_to(&nibble, 10))
+                        return false;
                 } else {
                     return false;
                 }
@@ -523,17 +534,21 @@ private:
         if (sub_overflow(8, tail_count.value(), &tail_start)) return false;
         for (::safecpp::range_int<0, 9> i; i < tail_count.value(); ++i) {
             i64 dst = 0;
-            if (add_overflow(tail_start, i.value(), &dst) || dst < 0 || dst >= 8) return false;
-            words[static_cast<size_t>(dst)] = tail[i.index()];
+            ::safecpp::range_int<0, 8> dst_ri;
+            if (add_overflow(tail_start, i.value(), &dst) || !dst_ri.try_set(dst)) return false;
+            words[dst_ri.index()] = tail[i.index()];
         }
         for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
             i64 hi_idx = 0;
             i64 lo_idx = 0;
-            if (mul_overflow(i.value(), 2, &hi_idx) || add_overflow(hi_idx, 1, &lo_idx))
+            ::safecpp::range_int<0, 16> hi_ri;
+            ::safecpp::range_int<0, 16> lo_ri;
+            if (mul_overflow(i.value(), 2, &hi_idx) || add_overflow(hi_idx, 1, &lo_idx) ||
+                !hi_ri.try_set(hi_idx) || !lo_ri.try_set(lo_idx))
                 return false;
-            out[static_cast<size_t>(hi_idx)] =
+            out[hi_ri.index()] =
                 bounded_remainder<256>(shift_right_bits<8>(words[i.index()])).to<u8>();
-            out[static_cast<size_t>(lo_idx)] = bounded_remainder<256>(words[i.index()]).to<u8>();
+            out[lo_ri.index()] = bounded_remainder<256>(words[i.index()]).to<u8>();
         }
         return true;
     }
@@ -929,7 +944,7 @@ private:
 
         if (hosts_node.child_count > 1u) {
             i64 extra_count = 0;
-            if (sub_overflow(static_cast<i64>(hosts_node.child_count), 1, &extra_count))
+            if (sub_overflow(range_int{hosts_node.child_count}.value(), 1, &extra_count))
                 return invalid(hosts_node.span, lit_str("invalid virtual host count"));
             ExtraVirtualHost* extras = doc_.aux_alloc<ExtraVirtualHost>(extra_count);
             if (extras == nullptr)
@@ -963,7 +978,7 @@ private:
             return unsupported(node.span,
                                lit_str("more than 8 domains per virtual host are "
                                        "unsupported"));
-        Str* domains = doc_.aux_alloc<Str>(static_cast<i64>(node.child_count));
+        Str* domains = doc_.aux_alloc<Str>(range_int{node.child_count}.value());
         if (domains == nullptr)
             return frontend_error(
                 FrontendError::OutOfMemory, node.span, lit_str("domain pool exhausted"));
@@ -1046,7 +1061,7 @@ private:
             return missing(arr.span, lit_str("at least one route is required"));
         if (arr.child_count > kMaxEnvoyRoutes)
             return unsupported(arr.span, lit_str("more than 32 routes are unsupported"));
-        Route* routes = doc_.aux_alloc<Route>(static_cast<i64>(arr.child_count));
+        Route* routes = doc_.aux_alloc<Route>(range_int{arr.child_count}.value());
         if (routes == nullptr)
             return frontend_error(
                 FrontendError::OutOfMemory, arr.span, lit_str("route pool exhausted"));
@@ -1129,7 +1144,7 @@ private:
         if (node.child_count == 0u) return true;
         if (node.child_count > kMaxEnvoyHeaderMatchers)
             return unsupported(node.span, lit_str("more than 8 header matchers are unsupported"));
-        HeaderMatcher* list = doc_.aux_alloc<HeaderMatcher>(static_cast<i64>(node.child_count));
+        HeaderMatcher* list = doc_.aux_alloc<HeaderMatcher>(range_int{node.child_count}.value());
         if (list == nullptr)
             return frontend_error(
                 FrontendError::OutOfMemory, node.span, lit_str("header matcher pool exhausted"));
@@ -1237,7 +1252,7 @@ private:
             return unsupported(node.span,
                                lit_str("more than 8 query parameter matchers are unsupported"));
         QueryParamMatcher* list =
-            doc_.aux_alloc<QueryParamMatcher>(static_cast<i64>(node.child_count));
+            doc_.aux_alloc<QueryParamMatcher>(range_int{node.child_count}.value());
         if (list == nullptr)
             return frontend_error(
                 FrontendError::OutOfMemory, node.span, lit_str("query matcher pool exhausted"));
@@ -1463,7 +1478,7 @@ private:
                     arr.span, lit_str("more than 16 weighted clusters per route are unsupported"));
 
             WeightedClusterEntry* entries =
-                doc_.aux_alloc<WeightedClusterEntry>(static_cast<i64>(arr.child_count));
+                doc_.aux_alloc<WeightedClusterEntry>(range_int{arr.child_count}.value());
             if (entries == nullptr)
                 return frontend_error(FrontendError::OutOfMemory,
                                       arr.span,
@@ -1496,11 +1511,15 @@ private:
                     return invalid(doc_.at(weight_node.value()).span,
                                    lit_str("weighted cluster weight must be in 0..65535"));
 
+                u16 weight_u16 = 0;
+                if (!range_int{weight_val}.to(&weight_u16))
+                    return invalid(doc_.at(weight_node.value()).span,
+                                   lit_str("weighted cluster weight must be in 0..65535"));
                 entries[idx].name = cname_text.value();
                 entries[idx].name_span = doc_.at(cname.value()).span;
-                entries[idx].weight = static_cast<u16>(weight_val);
+                entries[idx].weight = weight_u16;
                 entries[idx].span = doc_.at(entry_node).span;
-                if (!try_add_to(&weight_sum, static_cast<i64>(weight_val)))
+                if (!try_add_to(&weight_sum, range_int{weight_val}.value()))
                     return invalid(arr.span, lit_str("weighted cluster total weight overflow"));
                 if (!try_add_to(&idx, 1))
                     return invalid(arr.span, lit_str("weighted cluster index overflow"));
@@ -1554,7 +1573,7 @@ private:
                                lit_str("host_rewrite_literal must be a non-empty string up to 253 "
                                        "bytes"));
             for (const char *p = text.value().ptr, *e = p + text.value().len.value(); p != e; ++p) {
-                const auto b = static_cast<unsigned char>(*p);
+                const auto b = byte_value(*p);
                 if (b < 0x21u || b > 0x7eu || *p == '"' || *p == '\\')
                     return unsupported(span,
                                        lit_str("host_rewrite_literal contains unsupported bytes"));
@@ -1847,10 +1866,17 @@ private:
                     if (!json_u32(doc_.at(lb_weight.value()), &w) || w == 0u || w > 65535u)
                         return invalid(doc_.at(lb_weight.value()).span,
                                        lit_str("load_balancing_weight must be in 1..65535"));
-                    ep.weight = static_cast<u16>(w);
+                    u16 w16 = 0;
+                    if (!range_int{w}.to(&w16))
+                        return invalid(doc_.at(lb_weight.value()).span,
+                                       lit_str("load_balancing_weight must be in 1..65535"));
+                    ep.weight = w16;
                 }
 
-                parsed_endpoints[static_cast<size_t>(ep_count)] = ep;
+                ::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster> ep_ri;
+                if (!ep_ri.try_set(ep_count))
+                    return invalid(lb_arr.span, lit_str("endpoint count overflow"));
+                parsed_endpoints[ep_ri.index()] = ep;
                 if (!try_add_to(&ep_count, 1))
                     return invalid(lb_arr.span, lit_str("endpoint count overflow"));
             }

@@ -164,15 +164,18 @@ public:
         for (const auto i : ::safecpp::checked_index_range<8>::constant<8>()) {
             i64 hi_idx = 0;
             i64 lo_idx = 0;
-            if (mul_overflow(i.value(), 2, &hi_idx) || add_overflow(hi_idx, 1, &lo_idx))
+            ::safecpp::range_int<0, 16> hi_ri;
+            ::safecpp::range_int<0, 16> lo_ri;
+            if (mul_overflow(i.value(), 2, &hi_idx) || add_overflow(hi_idx, 1, &lo_idx) ||
+                !hi_ri.try_set(hi_idx) || !lo_ri.try_set(lo_idx))
                 return false;
-            const u16 hi = static_cast<u16>(bytes[static_cast<size_t>(hi_idx)]);
-            const u16 lo = static_cast<u16>(bytes[static_cast<size_t>(lo_idx)]);
+            const i64 hi = range_int{bytes[hi_ri.index()]}.value();
+            const i64 lo = range_int{bytes[lo_ri.index()]}.value();
             i64 combined = 0;
-            if (mul_overflow(static_cast<i64>(hi), 256, &combined) ||
-                !try_add_to(&combined, static_cast<i64>(lo)))
-                return false;
-            words[i.index()] = static_cast<u16>(combined);
+            if (mul_overflow(hi, 256, &combined) || !try_add_to(&combined, lo)) return false;
+            u16 w16 = 0;
+            if (!range_int{combined}.to(&w16)) return false;
+            words[i.index()] = w16;
         }
         // RFC 5952: compress the longest run of >= 2 zero 16-bit groups.
         i64 best_start = -1;
@@ -670,7 +673,11 @@ void vhost_domains(const VhostView& vhost, const Str** out_domains, i64* out_len
 }
 
 char ascii_lower(char c) {
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(byte_value(c) | 0x20u) : c;
+    if (c < 'A' || c > 'Z') return c;
+    i64 v = 0;
+    char out = c;
+    if (add_overflow(range_int{byte_value(c)}.value(), 32, &v) || !range_int{v}.to(&out)) return c;
+    return out;
 }
 
 bool ascii_ieq(Str a, Str b) {
@@ -862,7 +869,7 @@ FrontendResult<i64> register_weighted_upstream(const RouteAction& action,
         i64 ep_sum = 0;
         for (::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster + 1> ei; ei < ep_len; ++ei) {
             const i64 ew =
-                eps[ei.index()].weight == 0u ? 1 : static_cast<i64>(eps[ei.index()].weight);
+                eps[ei.index()].weight == 0u ? 1 : range_int{eps[ei.index()].weight}.value();
             if (!try_add_to(&ep_sum, ew))
                 return unsupported(action.weighted_clusters_span,
                                    lit_str("weighted_clusters endpoint weight sum overflow"));
@@ -912,14 +919,19 @@ FrontendResult<i64> register_weighted_upstream(const RouteAction& action,
                 return unsupported(
                     action.weighted_clusters_span,
                     lit_str("weighted_clusters total endpoint count exceeds 16 backends"));
-            const i64 ew = ep.weight == 0u ? 1 : static_cast<i64>(ep.weight);
+            const i64 ew = ep.weight == 0u ? 1 : range_int{ep.weight}.value();
             i64 scaled = 0;
-            if (mul_overflow(static_cast<i64>(wc.weight), ew, &scaled) ||
+            if (mul_overflow(range_int{wc.weight}.value(), ew, &scaled) ||
                 mul_overflow(scaled, scale, &scaled) || scaled <= 0)
                 return unsupported(action.weighted_clusters_span,
                                    lit_str("weighted_clusters effective weight overflow"));
-            addrs[static_cast<size_t>(total_eps)] = ep.address;
-            raw_weights[static_cast<size_t>(total_eps)] = scaled;
+            ::safecpp::range_int<0, kMaxEnvoyEndpointsPerCluster> te_ri;
+            if (!te_ri.try_set(total_eps))
+                return unsupported(
+                    action.weighted_clusters_span,
+                    lit_str("weighted_clusters total endpoint count exceeds 16 backends"));
+            addrs[te_ri.index()] = ep.address;
+            raw_weights[te_ri.index()] = scaled;
             if (overall_gcd == 0) {
                 overall_gcd = scaled;
             } else if (!gcd_positive_i64(overall_gcd, scaled, &overall_gcd)) {
@@ -944,12 +956,17 @@ FrontendResult<i64> register_weighted_upstream(const RouteAction& action,
             return unsupported(
                 action.weighted_clusters_span,
                 lit_str("weighted_clusters reduced endpoint weight exceeds Rut's 65535 limit"));
+        u16 rw16 = 0;
+        if (!range_int{reduced}.to(&rw16))
+            return unsupported(
+                action.weighted_clusters_span,
+                lit_str("weighted_clusters reduced endpoint weight exceeds Rut's 65535 limit"));
         WeightedEndpointEntry we{};
         we.address = addrs[i.index()];
-        we.weight = static_cast<u16>(reduced);
+        we.weight = rw16;
         entry.endpoints.push(we);
     }
-    const i64 id = static_cast<i64>(table->entries.len);
+    const i64 id = range_int{table->entries.len}.value();
     if (!table->entries.push(entry))
         return out_of_memory(action.weighted_clusters_span,
                              lit_str("too many weighted_clusters routes to lower"));
@@ -1286,16 +1303,14 @@ bool put_route_node(Writer& w,
                     const Bootstrap& model,
                     Str host_domain,
                     const char* method,
-                    i64 method_len) {
-    const bool include_head_mode = method_len != 0;
+                    size_t method_len) {
+    const bool include_head_mode = method_len != 0u;
     if (host_domain.len > 0u && !host_domain.eq(lit_str("*"))) {
         if (!w.put_cstr("@host(\"") || !w.put_escaped(host_domain) || !w.put_cstr("\")\n"))
             return false;
     }
     if (!w.put_cstr("route ")) return false;
-    if (method_len != 0 &&
-        (!w.put_lit(method, static_cast<size_t>(method_len)) || !w.put_cstr(" ")))
-        return false;
+    if (method_len != 0u && (!w.put_lit(method, method_len) || !w.put_cstr(" "))) return false;
     if (!w.put_cstr("\"") || !w.put_escaped(node_text) || !w.put_cstr("\" {\n")) return false;
     if (!put_route_arms(w, arms, model, 0, host_domain, include_head_mode)) return false;
     return w.put_cstr("}\n");
@@ -2064,7 +2079,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     }
     i64 total_upstreams = 0;
     if (add_overflow(
-            static_cast<i64>(model.clusters.len), weighted_route_count, &total_upstreams) ||
+            range_int{model.clusters.len}.value(), weighted_route_count, &total_upstreams) ||
         total_upstreams > kMaxRutUpstreams) {
         return unsupported(
             model.span,
@@ -2443,12 +2458,16 @@ namespace {
 
 void add_report_item(
     CompatibilityReport* report, CompatibilityStatus status, Str feature, Str detail, Span span) {
-    if (status == CompatibilityStatus::Supported)
-        (void)try_add_to(&report->supported_count, 1);
-    else if (status == CompatibilityStatus::Warning)
-        (void)try_add_to(&report->warning_count, 1);
-    else
-        (void)try_add_to(&report->unsupported_count, 1);
+    if (status == CompatibilityStatus::Supported) {
+        if (!try_add_to(&report->supported_count, 1)) {
+        }
+    } else if (status == CompatibilityStatus::Warning) {
+        if (!try_add_to(&report->warning_count, 1)) {
+        }
+    } else {
+        if (!try_add_to(&report->unsupported_count, 1)) {
+        }
+    }
     if (!report->items.full()) {
         report->items.push(CompatibilityItem{status, feature, detail, span});
     }
@@ -2512,7 +2531,7 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
     // Inspect listeners.
     const auto listeners = doc.member(sr, lit_str("listeners"));
     if (listeners != kJsonNoNode && doc.at(listeners).kind == JsonKind::Array) {
-        report.listener_count = static_cast<i64>(doc.at(listeners).child_count);
+        report.listener_count = range_int{doc.at(listeners).child_count}.value();
         if (report.listener_count == 1) {
             add_report_item(&report,
                             CompatibilityStatus::Supported,
@@ -2587,7 +2606,7 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                 doc, rc, lit_str("virtual_hosts"), lit_str("virtualHosts"));
                             if (vhs != kJsonNoNode && doc.at(vhs).kind == JsonKind::Array) {
                                 report.virtual_host_count =
-                                    static_cast<i64>(doc.at(vhs).child_count);
+                                    range_int{doc.at(vhs).child_count}.value();
                                 if (report.virtual_host_count > 1) {
                                     add_report_item(&report,
                                                     CompatibilityStatus::Supported,
@@ -2608,7 +2627,8 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                          rchild = range_int{
                                              doc.at(rchild.to<unsigned>()).next_sibling}) {
                                         const auto rnode = rchild.to<unsigned>();
-                                        (void)try_add_to(&report.route_count, 1);
+                                        if (!try_add_to(&report.route_count, 1)) {
+                                        }
                                         const auto match = doc.member(rnode, lit_str("match"));
                                         if (match != kJsonNoNode &&
                                             doc.at(match).kind == JsonKind::Object) {
@@ -2616,9 +2636,10 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                             if (hdrs != kJsonNoNode &&
                                                 doc.at(hdrs).kind == JsonKind::Array &&
                                                 doc.at(hdrs).child_count > 0u) {
-                                                (void)try_add_to(
-                                                    &report.header_matcher_count,
-                                                    static_cast<i64>(doc.at(hdrs).child_count));
+                                                if (!try_add_to(&report.header_matcher_count,
+                                                                range_int{doc.at(hdrs).child_count}
+                                                                    .value())) {
+                                                }
                                             }
                                             const auto qps =
                                                 member_either(doc,
@@ -2628,20 +2649,25 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                             if (qps != kJsonNoNode &&
                                                 doc.at(qps).kind == JsonKind::Array &&
                                                 doc.at(qps).child_count > 0u) {
-                                                (void)try_add_to(
-                                                    &report.query_matcher_count,
-                                                    static_cast<i64>(doc.at(qps).child_count));
+                                                if (!try_add_to(&report.query_matcher_count,
+                                                                range_int{doc.at(qps).child_count}
+                                                                    .value())) {
+                                                }
                                             }
                                         }
                                         const auto dr = member_either(doc,
                                                                       rnode,
                                                                       lit_str("direct_response"),
                                                                       lit_str("directResponse"));
-                                        if (dr != kJsonNoNode)
-                                            (void)try_add_to(&report.direct_response_count, 1);
+                                        if (dr != kJsonNoNode) {
+                                            if (!try_add_to(&report.direct_response_count, 1)) {
+                                            }
+                                        }
                                         const auto red = doc.member(rnode, lit_str("redirect"));
-                                        if (red != kJsonNoNode)
-                                            (void)try_add_to(&report.redirect_count, 1);
+                                        if (red != kJsonNoNode) {
+                                            if (!try_add_to(&report.redirect_count, 1)) {
+                                            }
+                                        }
                                         const auto ra = doc.member(rnode, lit_str("route"));
                                         if (ra != kJsonNoNode &&
                                             doc.at(ra).kind == JsonKind::Object) {
@@ -2650,7 +2676,8 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                                               lit_str("weighted_clusters"),
                                                               lit_str("weightedClusters")) !=
                                                 kJsonNoNode) {
-                                                (void)try_add_to(&report.weighted_route_count, 1);
+                                                if (!try_add_to(&report.weighted_route_count, 1)) {
+                                                }
                                             }
                                             if (member_either(doc,
                                                               ra,
@@ -2662,7 +2689,8 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                                                               lit_str("host_rewrite_literal"),
                                                               lit_str("hostRewriteLiteral")) !=
                                                     kJsonNoNode) {
-                                                (void)try_add_to(&report.rewrite_route_count, 1);
+                                                if (!try_add_to(&report.rewrite_route_count, 1)) {
+                                                }
                                             }
                                         }
                                     }
@@ -2678,7 +2706,7 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
     // Inspect clusters.
     const auto clusters = doc.member(sr, lit_str("clusters"));
     if (clusters != kJsonNoNode && doc.at(clusters).kind == JsonKind::Array) {
-        report.cluster_count = static_cast<i64>(doc.at(clusters).child_count);
+        report.cluster_count = range_int{doc.at(clusters).child_count}.value();
         for (auto cc = range_int{doc.at(clusters).first_child}; cc != kJsonNoNode;
              cc = range_int{doc.at(cc.to<unsigned>()).next_sibling}) {
             const auto cnode = cc.to<unsigned>();
@@ -2705,7 +2733,8 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                         if (lbeps == kJsonNoNode || doc.at(lbeps).kind != JsonKind::Array) continue;
                         for (auto ec = range_int{doc.at(lbeps).first_child}; ec != kJsonNoNode;
                              ec = range_int{doc.at(ec.to<unsigned>()).next_sibling}) {
-                            (void)try_add_to(&report.endpoint_count, 1);
+                            if (!try_add_to(&report.endpoint_count, 1)) {
+                            }
                             const auto ep = doc.member(ec.to<unsigned>(), lit_str("endpoint"));
                             if (ep == kJsonNoNode) continue;
                             const auto addr = doc.member(ep, lit_str("address"));
@@ -2716,7 +2745,8 @@ FrontendResult<CompatibilityReport> analyze_compatibility_report(Str source, Jso
                             const auto ip = doc.member(sa, lit_str("address"));
                             if (ip != kJsonNoNode && doc.at(ip).is_plain() &&
                                 str_has_colon(doc.at(ip).raw)) {
-                                (void)try_add_to(&report.ipv6_endpoint_count, 1);
+                                if (!try_add_to(&report.ipv6_endpoint_count, 1)) {
+                                }
                             }
                         }
                     }
@@ -2836,8 +2866,8 @@ bool format_compatibility_report(const CompatibilityReport& report, RutSource* o
         if (!w.put_cstr("    {\"status\": \"") || !w.put_cstr(status_str) ||
             !w.put_cstr("\", \"feature\": \"") || !w.put_escaped(item.feature) ||
             !w.put_cstr("\", \"detail\": \"") || !w.put_escaped(item.detail) ||
-            !w.put_cstr("\", \"line\": ") || !w.put_i64(static_cast<i64>(item.span.line)) ||
-            !w.put_cstr(", \"col\": ") || !w.put_i64(static_cast<i64>(item.span.col)) ||
+            !w.put_cstr("\", \"line\": ") || !w.put_i64(range_int{item.span.line}.value()) ||
+            !w.put_cstr(", \"col\": ") || !w.put_i64(range_int{item.span.col}.value()) ||
             !w.put_cstr(i.value() + 1 < report.items.len ? "},\n" : "}\n"))
             return false;
     }

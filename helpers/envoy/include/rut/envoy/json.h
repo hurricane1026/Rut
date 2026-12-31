@@ -91,8 +91,8 @@ struct JsonDocument {
     template <typename T>
     T* aux_alloc(i64 count) {
         if (count <= 0) return nullptr;
-        constexpr i64 align = static_cast<i64>(alignof(T));
-        constexpr i64 elem_size = static_cast<i64>(sizeof(T));
+        constexpr i64 align = range_constant<alignof(T)>().value();
+        constexpr i64 elem_size = range_constant<sizeof(T)>().value();
         const i64 rem = bounded_remainder<align>(aux_used).value();
         i64 pad = 0;
         if (rem != 0 && sub_overflow(align, rem, &pad)) return nullptr;

@@ -2688,7 +2688,7 @@ TEST(envoy_convert, capacity_covers_worst_case_node_arm_duplication) {
     // Narrowest (most segments) first, broadest non-root prefix last.
     std::reverse(prefixes.begin(), prefixes.end());
     prefixes.push_back("/");  // root: broadest of all, declared last.
-    REQUIRE_EQ(prefixes.size(), static_cast<size_t>(kNestedRoutes));
+    REQUIRE_EQ(prefixes.size(), 8u);
 
     std::vector<std::string> routes;
     std::vector<std::string> clusters;
@@ -3304,7 +3304,7 @@ bool compile_emitted_rut_through_rir(Str source) {
                 "lex failed at %u:%u: %.*s\n",
                 lexed.error().span.line,
                 lexed.error().span.col,
-                (int)lexed.error().detail.len.value(),
+                test::checked_test_integer<int>(lexed.error().detail.len.value()),
                 lexed.error().detail.ptr ? lexed.error().detail.ptr : "");
         return false;
     }
@@ -3314,7 +3314,7 @@ bool compile_emitted_rut_through_rir(Str source) {
                 "parse failed at %u:%u: %.*s\n",
                 ast.error().span.line,
                 ast.error().span.col,
-                (int)ast.error().detail.len.value(),
+                test::checked_test_integer<int>(ast.error().detail.len.value()),
                 ast.error().detail.ptr ? ast.error().detail.ptr : "");
         return false;
     }
@@ -3324,7 +3324,7 @@ bool compile_emitted_rut_through_rir(Str source) {
                 "analyze failed at %u:%u: %.*s\n",
                 hir.error().span.line,
                 hir.error().span.col,
-                (int)hir.error().detail.len.value(),
+                test::checked_test_integer<int>(hir.error().detail.len.value()),
                 hir.error().detail.ptr ? hir.error().detail.ptr : "");
         return false;
     }
@@ -3349,7 +3349,8 @@ TEST(envoy_convert, e2_more_than_8_routes_and_clusters_compile) {
     std::vector<std::string> routes;
     std::vector<std::string> clusters;
     for (int i = 0; i < 12; ++i) {
-        clusters.push_back(cluster_json("svc" + std::to_string(i), 9100 + i));
+        clusters.push_back(
+            cluster_json("svc" + std::to_string(i), test::checked_test_sum<int>(9100, i)));
     }
     for (int i = 0; i < 8; ++i) {
         routes.push_back(path_route_json("/svc" + std::to_string(i), "svc" + std::to_string(i)));
@@ -3609,13 +3610,15 @@ TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validatio
     // 17 distinct non-wildcard @host scopes exceed RouteConfig::kMaxHostScopes (16).
     {
         std::string vhosts = "[";
+        int domain_idx = 0;
         for (int i = 0; i < 3; ++i) {
             if (i > 0) vhosts += ",";
             vhosts += "{\"name\": \"vh" + std::to_string(i) + "\", \"domains\": [";
             const int count = (i < 2) ? 6 : 5;  // 6 + 6 + 5 = 17 distinct domains
             for (int d = 0; d < count; ++d) {
                 if (d > 0) vhosts += ",";
-                vhosts += "\"h" + std::to_string(i * 6 + d) + ".example.com\"";
+                vhosts += "\"h" + std::to_string(domain_idx) + ".example.com\"";
+                domain_idx = test::checked_test_sum<int>(domain_idx, 1);
             }
             vhosts +=
                 "], \"routes\": [{\"match\": {\"prefix\": \"/\"}, \"route\": "
@@ -3779,7 +3782,8 @@ TEST(envoy_convert, e2_codex_round2_edge_cases) {
     {
         std::vector<std::string> clusters;
         for (int i = 0; i < 32; ++i) {
-            clusters.push_back(cluster_json("c" + std::to_string(i), 9600 + i));
+            clusters.push_back(
+                cluster_json("c" + std::to_string(i), test::checked_test_sum<int>(9600, i)));
         }
         const std::string routes = R"([
 {"match": {"prefix": "/"}, "route": {"weighted_clusters": {"clusters": [
