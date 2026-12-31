@@ -302,7 +302,7 @@ void warn_h2c_preface() {
 int usage(const char* program) {
     write_cstr(STDERR_FILENO, "usage: ");
     write_cstr(STDERR_FILENO, program);
-    write_cstr(STDERR_FILENO, " --format bootstrap-json <input-file>\n");
+    write_cstr(STDERR_FILENO, " --format bootstrap-json [--report] <input-file>\n");
     return 2;
 }
 
@@ -317,28 +317,59 @@ int main(int argc, char** argv) {
                            "could not ignore SIGPIPE");
     }
 
-    if (argc != 4 || strcmp(argv[1], "--format") != 0 || strcmp(argv[2], "bootstrap-json") != 0)
+    bool report_mode = false;
+    const char* input_path = nullptr;
+    if (argc == 4 && strcmp(argv[1], "--format") == 0 && strcmp(argv[2], "bootstrap-json") == 0) {
+        input_path = argv[3];
+    } else if (argc == 5 &&
+               ((strcmp(argv[1], "--format") == 0 && strcmp(argv[2], "bootstrap-json") == 0 &&
+                 strcmp(argv[3], "--report") == 0) ||
+                (strcmp(argv[1], "--report") == 0 && strcmp(argv[2], "--format") == 0 &&
+                 strcmp(argv[3], "bootstrap-json") == 0))) {
+        report_mode = true;
+        input_path = argv[4];
+    } else {
         return usage(argv[0]);
+    }
 
     char* input = nullptr;
     size_t input_length = 0u;
     const char* read_error = nullptr;
-    if (!read_input(argv[3], &input, &input_length, &read_error))
-        return input_error(argv[3], read_error == nullptr ? "input read failed" : read_error);
+    if (!read_input(input_path, &input, &input_length, &read_error))
+        return input_error(input_path, read_error == nullptr ? "input read failed" : read_error);
 
     const rut::Str source{input, static_cast<rut::u32>(input_length)};
     static rut::envoy::JsonDocument doc;
+    if (report_mode) {
+        const auto analyzed = rut::envoy::analyze_compatibility_report(source, doc);
+        if (!analyzed) {
+            report(input_path, analyzed.error().span, analyzed.error().detail, "report failed");
+            return 1;
+        }
+        static rut::envoy::RutSource formatted{};
+        if (!rut::envoy::format_compatibility_report(analyzed.value(), &formatted)) {
+            report(input_path, {}, {}, "compatibility report exceeded output buffer");
+            return 1;
+        }
+        const rut::Str view = formatted.view();
+        if (!write_all(STDOUT_FILENO, view.ptr, view.len.value())) {
+            report("stdout", {}, {}, "output write failed");
+            return 1;
+        }
+        return analyzed.value().convertible ? 0 : 1;
+    }
+
     const auto parsed = rut::envoy::parse_bootstrap_json(source, doc);
     if (!parsed) {
-        report(argv[3], parsed.error().span, parsed.error().detail, "conversion failed");
+        report(input_path, parsed.error().span, parsed.error().detail, "conversion failed");
         return 1;
     }
 
-    // `RutSource` is 128 KiB (PR8 ordered route-list lowering); hold the
-    // result in static storage rather than a `main()` stack local.
+    // `RutSource` is 512 KiB; hold the result in static storage rather than a
+    // `main()` stack local.
     static const auto lowered = rut::envoy::lower_to_rut(parsed.value());
     if (!lowered) {
-        report(argv[3], lowered.error().span, lowered.error().detail, "conversion failed");
+        report(input_path, lowered.error().span, lowered.error().detail, "conversion failed");
         return 1;
     }
     // PR8 lowers every declared cluster (multiple clusters are no longer

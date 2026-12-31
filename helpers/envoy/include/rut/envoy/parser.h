@@ -18,16 +18,27 @@ namespace rut::envoy {
 // admitted, so a borrowed slice is always the literal value.
 
 static constexpr u32 kMaxEnvoyNameLen = 128;
-static constexpr u32 kMaxEnvoyRoutes = 8;
-static constexpr u32 kMaxEnvoyClusters = 8;
+static constexpr i64 kMaxEnvoyRoutes = 32;
+static constexpr i64 kMaxEnvoyClusters = 32;
+static constexpr i64 kMaxEnvoyVirtualHosts = 16;
+static constexpr i64 kMaxEnvoyDomainsPerVhost = 8;
+static constexpr i64 kMaxEnvoyEndpointsPerCluster = 16;
+static constexpr i64 kMaxEnvoyWeightedClusters = 16;
+static constexpr i64 kMaxEnvoyHeaderMatchers = 8;
+static constexpr i64 kMaxEnvoyQueryMatchers = 8;
+static constexpr i64 kMaxEnvoyRewriteLen = 128;
+static constexpr i64 kMaxEnvoyHostLen = 253;
 
 // Every proto3 JSON field is accepted in both its lowerCamelCase and its
 // snake_case spelling. Both spellings present at once is a duplicate-field
 // diagnostic.
 // Effective transport is always TCP: protocol may be omitted, "TCP", or integer 0.
 struct SocketAddress {
-    // Host byte order; 0 is the IPv4 wildcard.
+    // Host byte order; 0 is the IPv4 wildcard (when !is_ipv6).
     u32 ipv4_host = 0;
+    // Network byte order 16-byte IPv6 address (when is_ipv6 is true).
+    bool is_ipv6 = false;
+    u8 ipv6_bytes[16]{};
     u16 port = 0;
     Str address_text{};
     Span address_span{};
@@ -121,12 +132,38 @@ inline i64 prefix_node_text_len(Str prefix) {
 //     segment-equivalent RUT meaning and is rejected outright regardless of
 //     length (before either length check ever applies).
 //   - `path` must start with "/".
+enum class ValueMatchKind : u8 {
+    Present,
+    Exact,
+};
+
+struct HeaderMatcher {
+    Str name{};
+    ValueMatchKind kind = ValueMatchKind::Present;
+    Str exact_value{};
+    bool present_expected = true;
+    bool invert_match = false;
+    Span span{};
+};
+
+struct QueryParamMatcher {
+    Str name{};
+    ValueMatchKind kind = ValueMatchKind::Present;
+    Str exact_value{};
+    bool present_expected = true;
+    Span span{};
+};
+
 struct RouteMatch {
     RouteMatchKind kind = RouteMatchKind::Prefix;
     Str prefix{};
     Span prefix_span{};
     Str path{};
     Span path_span{};
+    const HeaderMatcher* headers = nullptr;
+    i64 headers_len = 0;
+    const QueryParamMatcher* query_parameters = nullptr;
+    i64 query_parameters_len = 0;
     Span span{};
 };
 
@@ -156,15 +193,22 @@ struct DirectResponse {
     Span span{};
 };
 
-// `envoy.config.route.v3.RedirectAction`, restricted to `path_redirect`,
-// `host_redirect` and `response_code`; every other field (`https_redirect`,
-// `scheme_redirect`, `port_redirect`, `prefix_rewrite`, `strip_query`, ...) is
-// an unsupported field. `response_code` is resolved from its proto3 JSON
-// enum name to the numeric HTTP status it names.
+// `envoy.config.route.v3.RedirectAction`. `response_code` is resolved from its
+// proto3 JSON enum name to the numeric HTTP status it names.
 struct Redirect {
     Str path_redirect{};
     Str host_redirect{};
+    Str prefix_rewrite{};
+    bool https_redirect = false;
+    bool strip_query = false;
     u16 response_code = 0;
+    Span span{};
+};
+
+struct WeightedClusterEntry {
+    Str name{};
+    Span name_span{};
+    u16 weight = 0;
     Span span{};
 };
 
@@ -173,6 +217,15 @@ struct RouteAction {
     // Forward (`route.cluster`) only.
     Str cluster{};
     Span cluster_span{};
+    // Forward (`route.weighted_clusters`) only; mutually exclusive with `cluster`.
+    const WeightedClusterEntry* weighted_clusters = nullptr;
+    i64 weighted_clusters_len = 0;
+    Span weighted_clusters_span{};
+    // Optional path/host rewrites on Forward routes.
+    Str prefix_rewrite{};
+    Span prefix_rewrite_span{};
+    Str host_rewrite_literal{};
+    Span host_rewrite_literal_span{};
     // `timeout` is optional today only in the sense that its absence is a
     // capability gap (Envoy's implicit 15s default); the converter requires
     // an explicit "0s" (docs/envoy-converter.md, "milestone-S"). Forward
@@ -193,19 +246,26 @@ struct Route {
 struct VirtualHost {
     Str name{};
     Span name_span{};
-    // `domains` is exactly ["*"] in this increment; the span pins the array.
+    // `domains` holds 1..kMaxEnvoyDomainsPerVhost domain patterns. When
+    // `domains == nullptr && domains_len == 0` and `domains_span` is non-zero
+    // (hand-built model), represents `["*"]`.
+    const Str* domains = nullptr;
+    i64 domains_len = 0;
     Span domains_span{};
     // Order preserved from the source array; Envoy selects the first
-    // matching route. `build_lowering_plan` (src/envoy/converter.cc) lowers
-    // the full ordered list by construction (PR 8 / PR #695): for each
-    // declared node it builds a nested first-match if/else arm chain that
-    // reproduces Envoy's declaration-order semantics, not just the
-    // single-route shape (see `tests/test_envoy_convert.cc`'s
-    // `golden_routes_*` and brute-force equivalence tests). Some ordered
-    // lists still fail closed for reasons unrelated to ordering (e.g. a lone
-    // prefix with no catch-all, or the compiler frontend's lexer token
-    // budget); see docs/envoy-converter.md, "Routing".
+    // matching route.
     FixedVec<Route, kMaxEnvoyRoutes> routes{};
+    Span span{};
+};
+
+struct ExtraVirtualHost {
+    Str name{};
+    Span name_span{};
+    const Str* domains = nullptr;
+    i64 domains_len = 0;
+    Span domains_span{};
+    const Route* routes = nullptr;
+    i64 routes_len = 0;
     Span span{};
 };
 
@@ -213,6 +273,8 @@ struct RouteConfiguration {
     Str name{};
     Span name_span{};
     VirtualHost virtual_host{};
+    const ExtraVirtualHost* extra_virtual_hosts = nullptr;
+    i64 extra_virtual_hosts_len = 0;
     Span span{};
 };
 
@@ -273,6 +335,8 @@ struct Listener {
 
 struct Endpoint {
     SocketAddress address{};
+    // 0 means unset (default equal weight); 1..65535 is explicit load_balancing_weight.
+    u16 weight = 0;
     Span span{};
 };
 
@@ -286,19 +350,15 @@ struct Cluster {
     bool type_present = false;
     Span type_span{};
     Duration connect_timeout{};
-    // `load_assignment.cluster_name` is required (Envoy's v3
-    // `ClusterLoadAssignment.cluster_name` has `min_len: 1`) and must equal
-    // `name`; `load_assignment_name_present` is always true after a
-    // successful parse and is kept for symmetry with the other
-    // presence-tracking fields. `load_assignment_name` retains the parsed
-    // value itself (not just the presence bit) so that lowering can
-    // revalidate the equality against `name`/`action.cluster` at use time,
-    // rather than trusting that the equality parsing once established still
-    // holds on a caller-mutated copy (PR #692 round-12 review).
     bool load_assignment_name_present = false;
     Str load_assignment_name{};
     Span load_assignment_name_span{};
+    // Primary endpoint (always mirrors endpoints[0] when endpoints_len > 0).
     Endpoint endpoint{};
+    // Full endpoint list when parsed from JSON (1..kMaxEnvoyEndpointsPerCluster).
+    // When endpoints_len == 0 (hand-built single-endpoint model), `endpoint` is used.
+    const Endpoint* endpoints = nullptr;
+    i64 endpoints_len = 0;
     Span span{};
 };
 
