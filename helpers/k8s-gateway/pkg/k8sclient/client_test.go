@@ -897,3 +897,150 @@ func TestDecodeAdapters(t *testing.T) {
 		t.Fatal("expected error for invalid base64 in TLS Secret")
 	}
 }
+
+func TestReflectorOnEventOnlyRelistSynthesizesDeleted(t *testing.T) {
+	var listCalls atomic.Int32
+	var watchCalls atomic.Int32
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") != "true" {
+			n := listCalls.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_, _ = w.Write([]byte(`{
+					"metadata":{"resourceVersion":"10"},
+					"items":[
+						{"apiVersion":"v1","kind":"Service","metadata":{"name":"svc-keep","namespace":"default","resourceVersion":"10"},"spec":{"ports":[{"port":80}]}},
+						{"apiVersion":"v1","kind":"Service","metadata":{"name":"svc-remove","namespace":"default","resourceVersion":"10"},"spec":{"ports":[{"port":8080}]}}
+					]
+				}`))
+				return
+			}
+			// Relist after 410: svc-remove was deleted while disconnected.
+			_, _ = w.Write([]byte(`{
+				"metadata":{"resourceVersion":"20"},
+				"items":[
+					{"apiVersion":"v1","kind":"Service","metadata":{"name":"svc-keep","namespace":"default","resourceVersion":"20"},"spec":{"ports":[{"port":80}]}}
+				]
+			}`))
+			return
+		}
+
+		call := watchCalls.Add(1)
+		if call == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusGone)
+			_, _ = w.Write([]byte(`{"kind":"Status","status":"Failure","reason":"Expired","code":410}`))
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"21"}}}`+"\n")
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t, srv, "relist-delete-token")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type recordedEvent struct {
+		typ  EventType
+		name string
+	}
+	var mu sync.Mutex
+	var events []recordedEvent
+
+	ref := &Reflector{
+		Client:         client,
+		Resource:       ResourceService,
+		Namespace:      "default",
+		BackoffInitial: 10 * time.Millisecond,
+		BackoffMax:     50 * time.Millisecond,
+		Handler: ReflectorHandler{
+			// OnList intentionally nil: OnEvent-only mode.
+			OnEvent: func(_ context.Context, ev WatchEvent) error {
+				hdr, err := ExtractObjectHeader(ev.Object)
+				if err != nil {
+					return err
+				}
+				mu.Lock()
+				events = append(events, recordedEvent{typ: ev.Type, name: hdr.Name})
+				mu.Unlock()
+				if ev.Type == EventBookmark && ev.ResourceVersion == "21" {
+					cancel()
+				}
+				return nil
+			},
+		},
+	}
+
+	err := ref.Run(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []recordedEvent{
+		{typ: EventAdded, name: "svc-keep"},
+		{typ: EventAdded, name: "svc-remove"},
+		{typ: EventDeleted, name: "svc-remove"},
+		{typ: EventAdded, name: "svc-keep"},
+		{typ: EventBookmark, name: ""},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("events = %+v, want %+v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Errorf("event[%d] = %+v, want %+v", i, events[i], want[i])
+		}
+	}
+}
+
+func TestReflectorBacksOffImmediateEmptyWatchClose(t *testing.T) {
+	var watchCalls atomic.Int32
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("watch") != "true" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"metadata":{"resourceVersion":"1"},"items":[]}`))
+			return
+		}
+		watchCalls.Add(1)
+		// Immediately close with HTTP 200 and empty body (0 events).
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := newTestClient(t, srv, "empty-watch-token")
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	ref := &Reflector{
+		Client:         client,
+		Resource:       ResourceGateway,
+		Namespace:      "default",
+		BackoffInitial: 25 * time.Millisecond,
+		BackoffMax:     100 * time.Millisecond,
+		Handler: ReflectorHandler{
+			OnEvent: func(_ context.Context, _ WatchEvent) error {
+				return nil
+			},
+		},
+	}
+
+	err := ref.Run(ctx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+
+	calls := watchCalls.Load()
+	if calls < 1 || calls > 5 {
+		t.Fatalf("expected backoff to limit empty-watch reconnects to 1..5 over 120ms, got %d", calls)
+	}
+}

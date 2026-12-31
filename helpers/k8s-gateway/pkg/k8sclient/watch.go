@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -47,8 +48,21 @@ type rawWatchFrame struct {
 
 type metadataRV struct {
 	Metadata struct {
+		Name            string `json:"name"`
+		Namespace       string `json:"namespace"`
 		ResourceVersion string `json:"resourceVersion"`
 	} `json:"metadata"`
+}
+
+func extractObjectKeyAndRV(raw json.RawMessage) (key string, rv string, ok bool) {
+	var meta metadataRV
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return "", "", false
+	}
+	if meta.Metadata.Name == "" {
+		return "", meta.Metadata.ResourceVersion, false
+	}
+	return meta.Metadata.Namespace + "/" + meta.Metadata.Name, meta.Metadata.ResourceVersion, true
 }
 
 // Watch opens a Kubernetes NDJSON watch stream starting at resourceVersion
@@ -225,6 +239,20 @@ func (r *Reflector) Run(ctx context.Context) error {
 	backoff := initialBackoff
 	var resourceVersion string
 	consecutiveGone := 0
+	// Track delivered objects by namespace/name when running in OnEvent-only mode
+	// so relists after 410 Gone can synthesize DELETED events for missing objects.
+	var known map[string]json.RawMessage
+	if r.Handler.OnList == nil && r.Handler.OnEvent != nil {
+		known = make(map[string]json.RawMessage)
+	}
+
+	healthyWatchMin := r.Client.cfg.WatchTimeout / 2
+	if healthyWatchMin > 10*time.Second {
+		healthyWatchMin = 10 * time.Second
+	}
+	if healthyWatchMin < time.Second {
+		healthyWatchMin = time.Second
+	}
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -256,15 +284,46 @@ func (r *Reflector) Run(ctx context.Context) error {
 					return err
 				}
 			} else if r.Handler.OnEvent != nil {
+				current := make(map[string]struct{}, len(listRes.Items))
 				for _, item := range listRes.Items {
-					var meta metadataRV
-					_ = json.Unmarshal(item, &meta)
+					if key, _, ok := extractObjectKeyAndRV(item); ok {
+						current[key] = struct{}{}
+					}
+				}
+
+				if len(known) > 0 {
+					var deletedKeys []string
+					for key := range known {
+						if _, stillExists := current[key]; !stillExists {
+							deletedKeys = append(deletedKeys, key)
+						}
+					}
+					sort.Strings(deletedKeys)
+					for _, key := range deletedKeys {
+						prevRaw := known[key]
+						_, prevRV, _ := extractObjectKeyAndRV(prevRaw)
+						if err := r.Handler.OnEvent(ctx, WatchEvent{
+							Type:            EventDeleted,
+							Object:          prevRaw,
+							ResourceVersion: prevRV,
+						}); err != nil {
+							return err
+						}
+						delete(known, key)
+					}
+				}
+
+				for _, item := range listRes.Items {
+					key, rv, ok := extractObjectKeyAndRV(item)
 					if err := r.Handler.OnEvent(ctx, WatchEvent{
 						Type:            EventAdded,
 						Object:          item,
-						ResourceVersion: meta.Metadata.ResourceVersion,
+						ResourceVersion: rv,
 					}); err != nil {
 						return err
+					}
+					if ok {
+						known[key] = item
 					}
 				}
 			}
@@ -273,6 +332,7 @@ func (r *Reflector) Run(ctx context.Context) error {
 		// Step 2: Watch from current resourceVersion.
 		var handlerErr error
 		eventsReceived := 0
+		watchStart := time.Now()
 		newRV, err := r.Client.Watch(ctx, r.Resource, r.Namespace, resourceVersion, func(wctx context.Context, ev WatchEvent) error {
 			eventsReceived++
 			if r.Handler.OnEvent != nil {
@@ -281,8 +341,21 @@ func (r *Reflector) Run(ctx context.Context) error {
 					return err
 				}
 			}
+			if known != nil {
+				switch ev.Type {
+				case EventAdded, EventModified:
+					if key, _, ok := extractObjectKeyAndRV(ev.Object); ok {
+						known[key] = ev.Object
+					}
+				case EventDeleted:
+					if key, _, ok := extractObjectKeyAndRV(ev.Object); ok {
+						delete(known, key)
+					}
+				}
+			}
 			return nil
 		})
+		watchElapsed := time.Since(watchStart)
 		if newRV != "" {
 			resourceVersion = newRV
 		}
@@ -294,9 +367,18 @@ func (r *Reflector) Run(ctx context.Context) error {
 		}
 
 		if err == nil {
-			// Clean server-side watch timeout/EOF: immediately re-watch from latest RV.
-			backoff = initialBackoff
-			consecutiveGone = 0
+			// Reset backoff and re-watch immediately only if the stream delivered
+			// at least one event or stayed open for a healthy duration.
+			if eventsReceived > 0 || watchElapsed >= healthyWatchMin {
+				backoff = initialBackoff
+				consecutiveGone = 0
+				continue
+			}
+			// Abnormal immediate empty 200 close: back off to avoid a hot reconnect loop.
+			if waitErr := sleepWithContext(ctx, backoff); waitErr != nil {
+				return waitErr
+			}
+			backoff = nextBackoff(backoff, maxBackoff)
 			continue
 		}
 
