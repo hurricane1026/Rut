@@ -188,15 +188,14 @@ public:
 
     [[nodiscard]] bool has_dynamic_endpoint_group(const RouteConfig* cfg,
                                                   i64 upstream_id) const noexcept {
-        if (cfg == nullptr || cfg->endpoint_table_store == nullptr || upstream_id < 0 ||
-            upstream_id >= RouteConfig::kMaxUpstreams) {
-            return false;
-        }
+        if (cfg == nullptr || cfg->endpoint_table_store == nullptr) return false;
+        range_int<0, RouteConfig::kMaxUpstreams> uid{};
+        if (!uid.try_set(upstream_id)) return false;
         const EndpointTableSnapshot* snap = cfg->endpoint_table_store->acquire();
         if (snap == nullptr) return false;
         const EndpointAddr* eps = nullptr;
         i64 count = 0;
-        return snap->find_group(upstream_id, &eps, &count);
+        return snap->find_group(uid.value(), &eps, &count);
     }
 
     [[nodiscard]] static bool dynamic_endpoint_less(const EndpointAddr& a,

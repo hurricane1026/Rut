@@ -14,6 +14,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -48,13 +49,10 @@ struct MiniOriginServer {
     static void* run(void* arg) {
         auto* self = reinterpret_cast<MiniOriginServer*>(arg);
         while (!self->stop_flag.load(std::memory_order_acquire)) {
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(self->listen_fd, &rfds);
-            timeval tv{};
-            tv.tv_sec = 0;
-            tv.tv_usec = 20000;
-            if (select(self->listen_fd + 1, &rfds, nullptr, nullptr, &tv) <= 0) continue;
+            pollfd pfd{};
+            pfd.fd = self->listen_fd;
+            pfd.events = POLLIN;
+            if (poll(&pfd, 1, 20) <= 0) continue;
 
             int client = accept(self->listen_fd, nullptr, nullptr);
             if (client < 0) continue;
@@ -303,19 +301,38 @@ void parse_h2_status(const u8* payload, i64 len, u16* out_status) {
         const auto& field = decoded[i.index()];
         if (field.name.len == 7 && __builtin_memcmp(field.name.ptr, ":status", 7) == 0 &&
             field.value.len == 3) {
-            u16 parsed = 0;
+            range_int<0, 1000> parsed{};
             bool digits = true;
             for (range_int<0, 4> k; k.value() < 3; ++k) {
                 const char ch = field.value.ptr[k.index()];
-                if (ch < '0' || ch > '9') {
+                u8 raw_ch = 0;
+                __builtin_memcpy(&raw_ch, &ch, 1u);
+                range_int<'0', '9' + 1> digit_ch{};
+                if (!digit_ch.try_set(raw_ch)) {
                     digits = false;
                     break;
                 }
-                parsed = static_cast<u16>(parsed * 10u + static_cast<u16>(ch - '0'));
+                const auto digit = digit_ch - range_constant<'0'>();
+                if (!parsed.try_set_at_most(parsed.scaled_by<10>() + digit,
+                                            range_constant<999>())) {
+                    digits = false;
+                    break;
+                }
             }
-            if (digits) *out_status = parsed;
+            if (digits) *out_status = parsed.to<u16>();
         }
     }
+}
+
+[[nodiscard]] u64 decode_h2_u24(const u8 bytes[3]) noexcept {
+    return shift_left_bits<16u>(range_int{bytes[0]}.to_u64()) |
+           shift_left_bits<8u>(range_int{bytes[1]}.to_u64()) | range_int{bytes[2]}.to_u64();
+}
+
+[[nodiscard]] u64 decode_h2_stream_id(const u8 bytes[4]) noexcept {
+    return shift_left_bits<24u>(range_int{bytes[0]}.to_u64() & 0x7fu) |
+           shift_left_bits<16u>(range_int{bytes[1]}.to_u64()) |
+           shift_left_bits<8u>(range_int{bytes[2]}.to_u64()) | range_int{bytes[3]}.to_u64();
 }
 
 [[nodiscard]] bool http2_get_api(u16 port, u16* out_status, char* out_body, size_t out_body_cap) {
@@ -359,13 +376,10 @@ void parse_h2_status(const u8* payload, i64 len, u16* out_status) {
     u8 payload[4096]{};
     for (range_int<0, 17> iter; iter.value() < 16 && !stream_done; ++iter) {
         if (!recv_exact(fd, hdr, sizeof(hdr))) break;
-        const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) | (static_cast<u64>(hdr[1]) << 8u) |
-                             static_cast<u64>(hdr[2]);
+        const u64 raw_flen = decode_h2_u24(hdr);
         const u8 ftype = hdr[3];
         const u8 fflags = hdr[4];
-        const u64 fstream = ((static_cast<u64>(hdr[5]) & 0x7fu) << 24u) |
-                            (static_cast<u64>(hdr[6]) << 16u) | (static_cast<u64>(hdr[7]) << 8u) |
-                            static_cast<u64>(hdr[8]);
+        const u64 fstream = decode_h2_stream_id(hdr + 5);
         range_int<0, sizeof(payload) + 1> frame_len{};
         if (!frame_len.try_set(raw_flen)) break;
         if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;
@@ -1092,8 +1106,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
         EndpointAddr::make_ipv4(kLoopback4, 9102, 3, 0, 0),
     };
     REQUIRE(updater.apply_group_endpoints(0, weighted_1_3, 2).has_value());
-    i64 hits_9101 = 0;
-    i64 hits_9102 = 0;
+    range_int<0, 9> hits_9101{};
+    range_int<0, 9> hits_9102{};
     for (range_int<0, 9> i; i.value() < 8; ++i) {
         REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
         const u16 port = pinned_port();
@@ -1102,8 +1116,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
         else if (port == 9102u)
             ++hits_9102;
     }
-    CHECK_EQ(hits_9101, 2);
-    CHECK_EQ(hits_9102, 6);
+    CHECK_EQ(hits_9101.value(), 2);
+    CHECK_EQ(hits_9102.value(), 6);
 
     updater.reclaim_retired();
     loop->dynamic_endpoint_site_cursor[0] = 0;
@@ -1112,8 +1126,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
         EndpointAddr::make_ipv4(kLoopback4, 9202, 99, 0, 0),
     };
     REQUIRE(updater.apply_group_endpoints(0, weighted_1_99, 2).has_value());
-    i64 hits_9201 = 0;
-    i64 hits_9202 = 0;
+    range_int<0, 101> hits_9201{};
+    range_int<0, 101> hits_9202{};
     for (range_int<0, 101> i; i.value() < 100; ++i) {
         REQUIRE(loop->pin_dynamic_endpoint(conn, cfg.get(), 0, rr));
         const u16 port = pinned_port();
@@ -1122,8 +1136,8 @@ TEST(dynamic_endpoint_loop, load_balance_policy_honored_and_unsupported_fail_clo
         else if (port == 9202u)
             ++hits_9202;
     }
-    CHECK_EQ(hits_9201, 1);
-    CHECK_EQ(hits_9202, 99);
+    CHECK_EQ(hits_9201.value(), 1);
+    CHECK_EQ(hits_9202.value(), 99);
 
     // Distinct compiled forward sites keep independent round-robin cursors; native callers
     // without a site (site=0, policy=None) keep their own per-upstream fallback cursor.
@@ -1409,12 +1423,9 @@ TEST(dynamic_endpoint_loop, h2_grpc_delegation_rejects_dynamic_endpoint_group) {
         u8 payload[4096]{};
         for (range_int<0, 17> iter; iter.value() < 16 && status == 0; ++iter) {
             if (!recv_exact(fd, hdr, sizeof(hdr))) break;
-            const u64 raw_flen = (static_cast<u64>(hdr[0]) << 16u) |
-                                 (static_cast<u64>(hdr[1]) << 8u) | static_cast<u64>(hdr[2]);
+            const u64 raw_flen = decode_h2_u24(hdr);
             const u8 ftype = hdr[3];
-            const u64 fstream = ((static_cast<u64>(hdr[5]) & 0x7fu) << 24u) |
-                                (static_cast<u64>(hdr[6]) << 16u) |
-                                (static_cast<u64>(hdr[7]) << 8u) | static_cast<u64>(hdr[8]);
+            const u64 fstream = decode_h2_stream_id(hdr + 5);
             range_int<0, sizeof(payload) + 1> frame_len{};
             if (!frame_len.try_set(raw_flen)) break;
             if (frame_len.value() > 0 && !recv_exact(fd, payload, frame_len.to_u64())) break;

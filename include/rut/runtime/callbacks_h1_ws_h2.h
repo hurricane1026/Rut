@@ -336,7 +336,9 @@ bool h1ws_h2_start(Loop* loop, Connection& c, const RouteEntry* route, u16 uid) 
             !cfg->upstreams[uid].http2)
             return false;
         if (c.dynamic_endpoint_addr_len != 0 || c.dynamic_endpoint_pinned()) return false;
-        if constexpr (requires { loop->has_dynamic_endpoint_group(cfg, i64{0}); }) {
+        if constexpr (requires {
+                          loop->has_dynamic_endpoint_group(cfg, range_constant<0>().value());
+                      }) {
             if (loop->has_dynamic_endpoint_group(cfg, uid)) return false;
         }
         auto reject = [&](u16 status) {

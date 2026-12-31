@@ -4857,7 +4857,7 @@ void dispatch_matched_h1_request(Loop* loop,
         bool dynamic_endpoint_target = false;
         if constexpr (requires {
                           loop->has_dynamic_endpoint_group(conn.request_config.config_ptr(),
-                                                           i64{0});
+                                                           range_constant<0>().value());
                       }) {
             dynamic_endpoint_target = loop->has_dynamic_endpoint_group(
                 conn.request_config.config_ptr(), route->upstream_id);
@@ -4867,7 +4867,7 @@ void dispatch_matched_h1_request(Loop* loop,
             if constexpr (requires {
                               loop->pin_dynamic_endpoint(conn,
                                                          conn.request_config.config_ptr(),
-                                                         i64{0},
+                                                         range_constant<0>().value(),
                                                          conn.forward_load_balance);
                           }) {
                 pinned = loop->pin_dynamic_endpoint(conn,
@@ -4943,7 +4943,7 @@ void dispatch_matched_h1_request(Loop* loop,
                                   }) {
                         loop->timer.refresh(&conn, loop->upstream_timeout);
                     }
-                    on_upstream_connected<Loop>(static_cast<void*>(loop),
+                    on_upstream_connected<Loop>(loop,
                                                 conn,
                                                 IoEvent{conn.id,
                                                         0,
@@ -6560,15 +6560,20 @@ void handle_jit_outcome(Loop* loop,
                 live_dns_target = loop->live_dns_target(config, outcome.upstream_id);
             bool dynamic_endpoint_target = false;
             if (!live_dns_target) {
-                if constexpr (requires { loop->has_dynamic_endpoint_group(config, i64{0}); })
+                if constexpr (requires {
+                                  loop->has_dynamic_endpoint_group(config,
+                                                                   range_constant<0>().value());
+                              })
                     dynamic_endpoint_target =
                         loop->has_dynamic_endpoint_group(config, outcome.upstream_id);
             }
             if (dynamic_endpoint_target) {
                 bool pinned = false;
                 if constexpr (requires {
-                                  loop->pin_dynamic_endpoint(
-                                      conn, config, i64{0}, conn.forward_load_balance);
+                                  loop->pin_dynamic_endpoint(conn,
+                                                             config,
+                                                             range_constant<0>().value(),
+                                                             conn.forward_load_balance);
                               })
                     pinned = loop->pin_dynamic_endpoint(
                         conn, config, outcome.upstream_id, conn.forward_load_balance);
@@ -7693,7 +7698,7 @@ void handle_jit_outcome(Loop* loop,
                                   }) {
                         loop->timer.refresh(&conn, loop->upstream_timeout);
                     }
-                    on_upstream_connected<Loop>(static_cast<void*>(loop),
+                    on_upstream_connected<Loop>(loop,
                                                 conn,
                                                 IoEvent{conn.id,
                                                         0,
@@ -12597,7 +12602,9 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     conn.upstream_attempts = 1;
     conn.upstream_start_us = monotonic_us();
     bool dynamic_endpoint_target = false;
-    if constexpr (requires { loop->has_dynamic_endpoint_group(cfg, i64{0}); }) {
+    if constexpr (requires {
+                      loop->has_dynamic_endpoint_group(cfg, range_constant<0>().value());
+                  }) {
         dynamic_endpoint_target = loop->has_dynamic_endpoint_group(cfg, upstream_id);
     }
     detail::BackendSlot selected_backend;
@@ -12605,7 +12612,8 @@ void h2_proxy_begin(Loop* loop, Connection& conn) {
     if (dynamic_endpoint_target) {
         bool pinned = false;
         if constexpr (requires {
-                          loop->pin_dynamic_endpoint(conn, cfg, i64{0}, h2->async_load_balance);
+                          loop->pin_dynamic_endpoint(
+                              conn, cfg, range_constant<0>().value(), h2->async_load_balance);
                       }) {
             pinned = loop->pin_dynamic_endpoint(conn, cfg, upstream_id, h2->async_load_balance);
         }
