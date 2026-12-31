@@ -1379,6 +1379,47 @@ TEST(hotload_uds, program_hotload_prepare_commit_rollback_partial_and_epoch_drai
             CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
         }
 
+        // 6. Event-loop epoch_enter() holds active_pins > 0 and blocks reclamation until
+        //    epoch_leave() releases it.
+        {
+            shards[0].loop->epoch_enter();
+            CHECK_EQ(shards[0].epoch.active_pins.load(std::memory_order_acquire), 1);
+
+            auto p = send_hotload_uds_frame(sock_path,
+                                            HotloadControlOp::PrepareProgram,
+                                            200u,
+                                            kValidElf,
+                                            sizeof(kValidElf),
+                                            2000);
+            REQUIRE(p.has_value());
+            CHECK_EQ(std::to_underlying(p.value().op), std::to_underlying(HotloadControlOp::Ack));
+            auto c =
+                send_hotload_uds_frame(sock_path, HotloadControlOp::Commit, 200u, nullptr, 0, 2000);
+            REQUIRE(c.has_value());
+            CHECK_EQ(std::to_underlying(c.value().op), std::to_underlying(HotloadControlOp::Ack));
+            CHECK_EQ(controller.coordinator.retired_count(), 1);
+
+            const bool kBusyMask[2] = {
+                shards[0].epoch.active_pins.load(std::memory_order_acquire) > 0,
+                shards[1].epoch.active_pins.load(std::memory_order_acquire) > 0,
+            };
+            CHECK(kBusyMask[0]);
+            CHECK_FALSE(kBusyMask[1]);
+            CHECK_EQ(controller.coordinator.reclaim_retired(kBusyMask), 0);
+            CHECK_EQ(controller.coordinator.retired_count(), 1);
+
+            shards[0].loop->epoch_leave();
+            CHECK_EQ(shards[0].epoch.active_pins.load(std::memory_order_acquire), 0);
+
+            const bool kClearMask[2] = {
+                shards[0].epoch.active_pins.load(std::memory_order_acquire) > 0,
+                shards[1].epoch.active_pins.load(std::memory_order_acquire) > 0,
+            };
+            CHECK_EQ(controller.coordinator.reclaim_retired(kClearMask), 1);
+            CHECK_EQ(controller.coordinator.retired_count(), 0);
+            CHECK_EQ(controller.live_handles.load(std::memory_order_acquire), 1);
+        }
+
         ctx->stop.store(true, std::memory_order_release);
         CHECK_EQ(pthread_join(server_thread, nullptr), 0);
         ctx->server.close();

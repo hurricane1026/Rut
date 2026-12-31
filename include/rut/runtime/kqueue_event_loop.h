@@ -374,8 +374,8 @@ public:
             control->pending_capture.store(cap, std::memory_order_release);
     }
 
-    void epoch_enter() { advance_shard_epoch(epoch); }
-    void epoch_leave() { advance_shard_epoch(epoch); }
+    void epoch_enter() { record_shard_pin_enter(epoch); }
+    void epoch_leave() { record_shard_pin_leave(epoch); }
 
     void shutdown() {
         this->dynamic_timers.clear();

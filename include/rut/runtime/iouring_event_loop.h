@@ -1048,24 +1048,8 @@ public:
             control->pending_capture.store(cap, std::memory_order_release);
     }
 
-    void epoch_enter() {
-        if (epoch) {
-            const u64 next =
-                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
-                    .next()
-                    .raw();
-            epoch->epoch.store(next, std::memory_order_release);
-        }
-    }
-    void epoch_leave() {
-        if (epoch) {
-            const u64 next =
-                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
-                    .next()
-                    .raw();
-            epoch->epoch.store(next, std::memory_order_release);
-        }
-    }
+    void epoch_enter() { record_shard_pin_enter(epoch); }
+    void epoch_leave() { record_shard_pin_leave(epoch); }
 
     void shutdown() RUT_UNBORROWED(backend) {
         this->clear_h1_tls_idle();

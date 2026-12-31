@@ -142,7 +142,11 @@ public:
     HotloadCoordinator(const HotloadCoordinator&) = delete;
     [[nodiscard]] HotloadCoordinator& operator=(const HotloadCoordinator&) = delete;
 
-    ~HotloadCoordinator() {
+    ~HotloadCoordinator() { shutdown(); }
+
+    // Deterministically retires candidate, active, and all epoch-ring handles
+    // after all shard threads have joined. Idempotent.
+    void shutdown() {
         if (candidate_retire_fn_ != nullptr) {
             HotloadRetireFn fn = candidate_retire_fn_;
             HotloadArtifactHandle* handle = candidate_handle_;
@@ -157,6 +161,7 @@ public:
             active_config_.set_borrowed(nullptr);
             fn(handle);
         }
+        [[maybe_unused]] const i64 reclaimed = retired_ring_.reclaim_all_for_shutdown();
     }
 
     [[nodiscard]] u64 active_generation() const { return active_generation_; }

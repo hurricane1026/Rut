@@ -886,6 +886,15 @@ static void report_source_live_start_error(const SourceLiveAccessLogStartError& 
     write_str(")\n");
 }
 
+struct HotloadStartupOptions {
+    const char* uds_path = nullptr;
+    DnsServerIpv4 upstream_dns_server = 0;
+    u16 upstream_dns_port = 53;
+#ifdef RUT_ENABLE_JIT
+    const NativeProgram* startup_program = nullptr;
+#endif
+};
+
 #ifdef RUT_ENABLE_JIT
 struct LiveProgramSlot {
     HotloadArtifactHandle tag{};
@@ -900,15 +909,24 @@ struct LiveProgramHotload {
     HotloadProgramContext context_tag{};
     Shard<EventLoopType> (&shards)[N];
     checked_index_range<N> shard_slots;
-    HotloadCoordinator<EventLoopType, N> coordinator;
+    // Declare slots BEFORE coordinator so ~HotloadCoordinator() runs while
+    // every LiveProgramSlot backing its handles is still alive.
     LiveProgramSlot slots[kMaxProgramSlots]{};
+    HotloadCoordinator<EventLoopType, N> coordinator;
+    const NativeProgram* startup_program = nullptr;
+    DnsServerIpv4 upstream_dns_server = 0;
+    u16 upstream_dns_port = 53;
+    range_int<-1, kMaxProgramSlots> active_slot = range_constant<-1>();
     range_int<-1, kMaxProgramSlots> staged_slot = range_constant<-1>();
     bool reclaim_barrier_pending = false;
 
     LiveProgramHotload(Shard<EventLoopType> (&shards_in)[N],
                        checked_index_range<N> shard_slots_in,
                        i64 shard_count_in,
-                       const RouteConfig* initial_cfg)
+                       const RouteConfig* initial_cfg,
+                       const NativeProgram* startup_program_in,
+                       DnsServerIpv4 dns_server_in,
+                       u16 dns_port_in)
         : shards(shards_in),
           shard_slots(shard_slots_in),
           coordinator(shards_in,
@@ -916,10 +934,49 @@ struct LiveProgramHotload {
                       initial_cfg != nullptr ? 1ULL : 0ULL,
                       initial_cfg,
                       nullptr,
-                      nullptr) {}
+                      nullptr),
+          startup_program(startup_program_in),
+          upstream_dns_server(dns_server_in),
+          upstream_dns_port(dns_port_in) {}
 
     LiveProgramHotload(const LiveProgramHotload&) = delete;
     [[nodiscard]] LiveProgramHotload& operator=(const LiveProgramHotload&) = delete;
+
+    void shutdown() noexcept {
+        coordinator.shutdown();
+        for (const auto idx : checked_index_range<kMaxProgramSlots>::constant<kMaxProgramSlots>()) {
+            LiveProgramSlot& slot = idx.at(slots);
+            if (slot.program) {
+                slot.program->destroy();
+                slot.program.reset();
+            }
+        }
+        active_slot = range_constant<-1>();
+        staged_slot = range_constant<-1>();
+        reclaim_barrier_pending = false;
+    }
+
+    void restore_active_registries() const noexcept {
+        range_int<0, kMaxProgramSlots> idx{};
+        if (idx.try_set(active_slot.value()) && slots[idx.index()].program) {
+            activate_native_program(*slots[idx.index()].program);
+        } else if (startup_program != nullptr) {
+            activate_native_program(*startup_program);
+        }
+    }
+
+    void finalize_commit_outcome(HotloadCommitState state) noexcept {
+        if (state == HotloadCommitState::Ack) {
+            active_slot = staged_slot;
+            staged_slot = range_constant<-1>();
+            return;
+        }
+        if (state == HotloadCommitState::Nack || state == HotloadCommitState::NackRolledBack ||
+            state == HotloadCommitState::Degraded) {
+            staged_slot = range_constant<-1>();
+            restore_active_registries();
+        }
+    }
 
     static void retire_slot(HotloadArtifactHandle* raw) noexcept {
         if (raw == nullptr) return;
@@ -950,8 +1007,13 @@ struct LiveProgramHotload {
         if (!loaded) return HotloadUdsStatus::StoreUnavailable;
 
         char err_buf[256]{};
-        if (!load_native_program_from_bytes(
-                artifact_bytes, artifact_len, *loaded, err_buf, sizeof(err_buf))) {
+        if (!load_native_program_from_bytes(artifact_bytes,
+                                            artifact_len,
+                                            *loaded,
+                                            err_buf,
+                                            sizeof(err_buf),
+                                            upstream_dns_server,
+                                            upstream_dns_port)) {
             loaded->destroy();
             return HotloadUdsStatus::InvalidSnapshot;
         }
@@ -987,7 +1049,10 @@ struct LiveProgramHotload {
         }
 
         const HotloadStatus kBegin = coordinator.begin_commit();
-        if (kBegin != HotloadStatus::Ok) return hotload_status_to_uds_status(kBegin);
+        if (kBegin != HotloadStatus::Ok) {
+            restore_active_registries();
+            return hotload_status_to_uds_status(kBegin);
+        }
 
         HotloadCommitState state = coordinator.poll_commit();
         for ([[maybe_unused]] const auto attempt :
@@ -1027,7 +1092,7 @@ struct LiveProgramHotload {
             }
         }
 
-        staged_slot = range_constant<-1>();
+        finalize_commit_outcome(state);
         if (state == HotloadCommitState::Ack) return HotloadUdsStatus::Ok;
         if (state == HotloadCommitState::NackRolledBack) return HotloadUdsStatus::RolledBack;
         if (state == HotloadCommitState::Degraded) return HotloadUdsStatus::Degraded;
@@ -1053,7 +1118,17 @@ struct LiveProgramHotload {
         };
     }
 
-    void tick_reclaim(bool barrier_busy) noexcept {
+    void tick(bool barrier_busy) noexcept {
+        const HotloadPhase kPhase = coordinator.phase();
+        if (kPhase == HotloadPhase::Committing) {
+            const HotloadCommitState kState = coordinator.poll_commit();
+            finalize_commit_outcome(kState);
+        } else if (kPhase == HotloadPhase::ReconcilingRollbackQueued ||
+                   kPhase == HotloadPhase::ReconcilingRollbackActive) {
+            const HotloadCommitState kState = coordinator.reconcile_step();
+            finalize_commit_outcome(kState);
+        }
+
         if (coordinator.retired_count() == 0 || coordinator.phase() != HotloadPhase::Idle) return;
         if (!reclaim_barrier_pending) {
             if (barrier_busy) return;
@@ -1136,7 +1211,7 @@ template <typename EventLoopType>
                                                  bool serve_metrics,
                                                  bool relay_stats_enabled,
                                                  JweStartupKey& jwe_key,
-                                                 const char* hotload_uds_path) {
+                                                 const HotloadStartupOptions& hotload_opts) {
     using ShardSlots = checked_index_range<kMaxShards>;
     ShardSlots shard_slots;
     if (!ShardSlots::try_make(shard_count, &shard_slots)) {
@@ -1162,13 +1237,15 @@ template <typename EventLoopType>
         return {RunShardsOutcomeKind::Failure};
     }
     HotloadUdsServer hotload_uds{};
-    if (hotload_uds_path != nullptr) {
-        auto uds_rc = hotload_uds.bind_and_listen(hotload_uds_path);
+    if (hotload_opts.uds_path != nullptr) {
+        auto uds_rc = hotload_uds.bind_and_listen(hotload_opts.uds_path);
         if (!uds_rc) {
             write_error("Failed to bind --hotload-uds socket", uds_rc.error());
             return {RunShardsOutcomeKind::Failure};
         }
     }
+    const bool kLiveProgramHotloadEnabled =
+        hotload_uds.is_open() && alternate_config == nullptr && live_dns_config == nullptr;
     Shard<EventLoopType> shards[kMaxShards];
     BackgroundTimerDispatch timer_dispatch{};
     timer_dispatch.shard_count = shard_count;
@@ -1181,7 +1258,7 @@ template <typename EventLoopType>
     CacheNotifyDispatch* notify = nullptr;
 #ifdef RUT_ENABLE_JIT
     CacheNotifyDispatch notify_dispatch;
-    if (route_config) {
+    if (route_config || kLiveProgramHotloadEnabled) {
         if (!notify_dispatch.init(shard_count, rut_helper_apply_cache_notification)) {
             write_str("Failed to initialize cross-shard notification queues\n");
             return {RunShardsOutcomeKind::Failure};
@@ -1755,17 +1832,27 @@ template <typename EventLoopType>
     write_str(" shard(s)\n");
     if (hotload_uds.is_open()) {
         write_str("Hotload UDS: listening on ");
-        write_str(hotload_uds_path);
+        write_str(hotload_opts.uds_path);
         write_str("\n");
+        if (live_dns_config != nullptr) {
+            write_str(
+                "Hotload UDS: live program hotload disabled while live upstream DNS is active\n");
+        }
     }
 
     ConfigReloadBatch<EventLoopType, kMaxShards> config_batch(shards, shard_count);
 #ifdef RUT_ENABLE_JIT
     LiveProgramHotload<EventLoopType, kMaxShards> live_program_hotload(
-        shards, shard_slots, range_int{shard_count}.value(), route_config);
+        shards,
+        shard_slots,
+        range_int{shard_count}.value(),
+        route_config,
+        hotload_opts.startup_program,
+        hotload_opts.upstream_dns_server,
+        hotload_opts.upstream_dns_port);
     const HotloadProgramHandler kProgramHandler = live_program_hotload.make_handler();
     const HotloadProgramHandler* const kProgramHandlerPtr =
-        (hotload_uds.is_open() && alternate_config == nullptr) ? &kProgramHandler : nullptr;
+        kLiveProgramHotloadEnabled ? &kProgramHandler : nullptr;
 #endif
     u64 config_ticket = 0;
     bool config_pending = false;
@@ -1803,6 +1890,9 @@ template <typename EventLoopType>
         }
         for (const auto i : shard_slots) i.at(shards).stop();
         for (const auto i : shard_slots) i.at(shards).join();
+#ifdef RUT_ENABLE_JIT
+        live_program_hotload.shutdown();
+#endif
         const bool batch_ok = finish_config_batch();
         return finish_access_logs_and_shutdown() && batch_ok;
     };
@@ -1997,7 +2087,7 @@ template <typename EventLoopType>
         }
 #ifdef RUT_ENABLE_JIT
         if (kProgramHandlerPtr != nullptr) {
-            live_program_hotload.tick_reclaim(tls_adopting || sni_adopting);
+            live_program_hotload.tick(tls_adopting || sni_adopting);
         }
 #endif
         if (tls_server != nullptr && tls_server->retired_sni_table && !tls_adopting && !sni_adopting
@@ -2036,6 +2126,9 @@ template <typename EventLoopType>
 
     // Wait for all shard threads to finish (they exit after drain completes).
     for (const auto i : shard_slots) i.at(shards).join();
+#ifdef RUT_ENABLE_JIT
+    live_program_hotload.shutdown();
+#endif
     const bool source_live_failed_during_drain = observe_source_live_failure();
     const bool backend_failed_during_drain = observe_backend_failure();
 
@@ -3164,6 +3257,13 @@ int main(int argc, char** argv) {
         resolved_access_log->mode == AccessLogStartupMode::SourceLive
             ? resolved_access_log->source_live.format
             : AccessLogFormatProfile::None;
+    HotloadStartupOptions hotload_opts{};
+    hotload_opts.uds_path = hotload_uds_path;
+    hotload_opts.upstream_dns_server = upstream_dns_server;
+    hotload_opts.upstream_dns_port = upstream_dns_port;
+#ifdef RUT_ENABLE_JIT
+    hotload_opts.startup_program = config_path ? &program : nullptr;
+#endif
 #ifdef __APPLE__
     write_str(tls_server ? "Backend: kqueue (TLS, macOS development)\n"
                          : "Backend: kqueue (macOS development)\n");
@@ -3198,7 +3298,7 @@ int main(int argc, char** argv) {
                                           serve_metrics,
                                           relay_stats_enabled,
                                           jwe_key,
-                                          hotload_uds_path);
+                                          hotload_opts);
 #else
     // io_uring now terminates TLS too (event-loop TlsEngine), so it is preferred
     // whenever available — TLS no longer forces the epoll fallback.
@@ -3241,7 +3341,7 @@ int main(int argc, char** argv) {
             serve_metrics,
             relay_stats_enabled,
             jwe_key,
-            hotload_uds_path);
+            hotload_opts);
         if (outcome.kind == RunShardsOutcomeKind::IoUringStartupFailure && tls_server &&
             backend_selection == BackendSelection::Auto) {
             write_str("Backend: io_uring TLS startup failed; falling back to epoll (TLS)\n");
@@ -3276,7 +3376,7 @@ int main(int argc, char** argv) {
                                                  serve_metrics,
                                                  relay_stats_enabled,
                                                  jwe_key,
-                                                 hotload_uds_path);
+                                                 hotload_opts);
         }
     } else {
         write_str(tls_server ? "Backend: epoll (TLS)\n" : "Backend: epoll\n");
@@ -3311,7 +3411,7 @@ int main(int argc, char** argv) {
                                              serve_metrics,
                                              relay_stats_enabled,
                                              jwe_key,
-                                             hotload_uds_path);
+                                             hotload_opts);
     }
 #endif
     signing_startup_config = nullptr;

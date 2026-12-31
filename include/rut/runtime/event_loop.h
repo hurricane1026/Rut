@@ -1977,27 +1977,12 @@ public:
             control->pending_capture.store(cap, std::memory_order_release);
     }
 
-    // RCU monotonic epoch. Both enter and leave increment, so the control
-    // plane can snapshot before a swap and wait for advancement.
+    // RCU monotonic epoch + active pin count. Both enter and leave increment
+    // the epoch, and active_pins tracks live event-loop pins (including H2
+    // async streams) so deferred reclamation never frees a config in use.
     // Zero-cost when epoch pointer is null (no control plane wired).
-    void epoch_enter() {
-        if (epoch) {
-            const u64 next =
-                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
-                    .next()
-                    .raw();
-            epoch->epoch.store(next, std::memory_order_release);
-        }
-    }
-    void epoch_leave() {
-        if (epoch) {
-            const u64 next =
-                wrap_seq<GenerationSeqTag>(epoch->epoch.load(std::memory_order_relaxed))
-                    .next()
-                    .raw();
-            epoch->epoch.store(next, std::memory_order_release);
-        }
-    }
+    void epoch_enter() { record_shard_pin_enter(epoch); }
+    void epoch_leave() { record_shard_pin_leave(epoch); }
 
     void shutdown() {
         if constexpr (Backend::kAsyncIo) reclaim_pending();
