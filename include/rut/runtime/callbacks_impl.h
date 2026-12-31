@@ -17423,6 +17423,13 @@ inline bool build_upstream_order_response_headers(
     if (!seen_server && (!put_lit("server: ") ||
                          !put(policy.server.ptr, policy.server.len.value()) || !put_lit("\r\n")))
         return false;
+    // Unlike 204 and 304, HTTP 205 Reset Content is not implicitly
+    // header-terminated under RFC 9112 §6.3; RFC 9110 §15.3.6 requires a
+    // zero-length framing indicator. Synthesize `content-length: 0` when the
+    // upstream omitted Content-Length so keep-alive clients never hang waiting
+    // for close-delimited EOF.
+    if (resp.status_code == 205 && !resp.has_content_length && !put_lit("content-length: 0\r\n"))
+        return false;
     if (valid_chunked && !conn.response_policy_suppress_body &&
         !put_lit("transfer-encoding: chunked\r\n"))
         return false;

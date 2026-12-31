@@ -3349,10 +3349,12 @@ TEST(response_policy, upstream_header_order_accepts_204_205_304_bodyless_respons
     CHECK(out.find("HTTP/1.1 204 No Content\r\n") == 0);
     CHECK(out.find("content-length:") == std::string::npos);
 
-    // 205 without Content-Length and with Content-Length: 0: both admitted.
+    // 205 without Content-Length must synthesize content-length: 0 (RFC 9112 §6.3 /
+    // RFC 9110 §15.3.6) so keep-alive clients do not treat it as close-delimited.
     REQUIRE(serialize("HTTP/1.1 205 Reset\r\nX-Reset: yes\r\n\r\n", &out));
     CHECK(out.find("HTTP/1.1 205 Reset Content\r\n") == 0);
     CHECK(out.find("x-reset: yes\r\n") != std::string::npos);
+    CHECK(out.find("content-length: 0\r\n") != std::string::npos);
 
     REQUIRE(serialize("HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n", &out));
     CHECK(out.find("HTTP/1.1 205 Reset Content\r\n") == 0);

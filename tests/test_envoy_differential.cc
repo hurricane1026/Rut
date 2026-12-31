@@ -1016,6 +1016,11 @@ ReadResult read_http_message(int fd,
     }
 }
 
+ReadResult read_http_message_streaming(int fd,
+                                       bool head_request,
+                                       int timeout_ms,
+                                       bool client_requested_close = false);
+
 // ── Listener ownership probe ────────────────────────────────────────────
 
 // The asterisk-form request-target `*` (RFC 9112 §3.2.4) never matches the
@@ -3302,6 +3307,120 @@ std::vector<CaseSpec> run1_cases() {
                      false,
                      "/external-address",
                      smoke_reply});
+    // E1 HTTP/1.1 streaming & differential parity cases (asserted against
+    // pinned Envoy v1.39.1 in --pair-milestone-s).
+    cases.push_back({"e1_204_no_cl",
+                     std::string("GET /e1/204-nocl HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/204-nocl",
+                     "HTTP/1.1 204 Empty\r\nX-Tag: 204\r\n\r\n"});
+    cases.push_back({"e1_204_cl_zero_stripped",
+                     std::string("GET /e1/204-cl0 HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/204-cl0",
+                     "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nX-Zero: 1\r\n\r\n"});
+    cases.push_back({"e1_205_cl_zero",
+                     std::string("GET /e1/205-cl0 HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/205-cl0",
+                     "HTTP/1.1 205 Reset Content\r\nContent-Length: 0\r\n\r\n"});
+    cases.push_back({"e1_304_no_cl",
+                     std::string("GET /e1/304-nocl HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/304-nocl",
+                     "HTTP/1.1 304 Cached\r\nETag: \"abc\"\r\n\r\n"});
+    cases.push_back({"e1_304_with_metadata_cl",
+                     std::string("GET /e1/304-cl HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/304-cl",
+                     "HTTP/1.1 304 Not Modified\r\nETag: \"abc\"\r\nContent-Length: 128\r\n\r\n"});
+    cases.push_back({"e1_chunked_single_coalesced",
+                     std::string("GET /e1/chunked-single HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/chunked-single",
+                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                     "Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n"});
+    cases.push_back({"e1_chunked_empty_body",
+                     std::string("GET /e1/chunked-empty HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/chunked-empty",
+                     "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"});
+    cases.push_back(
+        {"e1_chunked_client_close",
+         std::string("GET /e1/chunked-close HTTP/1.1\r\n") + kHost + "Connection: close\r\n\r\n",
+         false,
+         "/e1/chunked-close",
+         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"});
+    cases.push_back({"e1_interim_100_coalesced",
+                     std::string("GET /e1/100-coalesced HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/100-coalesced",
+                     "HTTP/1.1 100 Continue\r\n\r\n"
+                     "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_ows_trimmed",
+                     std::string("GET /e1/ows HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/ows",
+                     "HTTP/1.1 200 OK\r\nX-Padded: \t val \t \r\nContent-Length: 1\r\n\r\nx"});
+    cases.push_back({"e1_resp_duplicate_custom_headers",
+                     std::string("GET /e1/dup-custom HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/dup-custom",
+                     "HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n"
+                     "X-Multi: 1\r\nX-Multi: 2\r\nContent-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_hop_by_hop_stripped",
+                     std::string("GET /e1/resp-hop HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/resp-hop",
+                     "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=5\r\n"
+                     "Proxy-Connection: keep-alive\r\nUpgrade: h2c\r\nX-Keep: yes\r\n"
+                     "Content-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_server_overwrite_and_dedup",
+                     std::string("GET /e1/server-dup HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/server-dup",
+                     "HTTP/1.1 200 OK\r\nServer: origin-a\r\nX-Mid: 1\r\nServer: origin-b\r\n"
+                     "Content-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_empty_reason",
+                     std::string("GET /e1/empty-reason HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/empty-reason",
+                     "HTTP/1.1 200 \r\nContent-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_te_and_trailer_headers",
+                     std::string("GET /e1/te-trailer HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/te-trailer",
+                     "HTTP/1.1 200 OK\r\nTrailer: X-Checksum\r\nContent-Length: 2\r\n"
+                     "TE: trailers\r\n\r\nhi"});
+    cases.push_back({"e1_resp_canonical_status_202",
+                     std::string("GET /e1/status-202 HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/status-202",
+                     "HTTP/1.1 202 Custom\r\nContent-Length: 2\r\n\r\nok"});
+    cases.push_back({"e1_resp_canonical_status_422",
+                     std::string("GET /e1/status-422 HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/status-422",
+                     "HTTP/1.1 422 Custom Reason\r\nContent-Length: 3\r\n\r\nerr"});
+    cases.push_back({"e1_resp_canonical_status_504",
+                     std::string("GET /e1/status-504 HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/status-504",
+                     "HTTP/1.1 504 Slow\r\nContent-Length: 4\r\n\r\nlate"});
+    // Record-only E1 cases (capture pinned Envoy v1.39.1 behavior without
+    // assuming enable_trailers or early-hints forwarding defaults).
+    cases.push_back({"e1_chunked_with_trailers_coalesced",
+                     std::string("GET /e1/chunked-trailers HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/chunked-trailers",
+                     "HTTP/1.1 200 OK\r\nTrailer: X-Checksum\r\nTransfer-Encoding: chunked\r\n\r\n"
+                     "4\r\ndata\r\n0\r\nx-checksum: deadbeef\r\n\r\n"});
+    cases.push_back({"e1_interim_103_early_hints",
+                     std::string("GET /e1/103-hints HTTP/1.1\r\n") + kHost + "\r\n",
+                     false,
+                     "/e1/103-hints",
+                     "HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload\r\n\r\n"
+                     "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nhi!"});
     return cases;
 }
 
@@ -3330,7 +3449,25 @@ constexpr const char* kAssertedCaseNames[] = {"get_smoke",
                                               "connect_failure",
                                               "get_hop_by_hop",
                                               "trace",
-                                              "options_star"};
+                                              "options_star",
+                                              "e1_204_no_cl",
+                                              "e1_204_cl_zero_stripped",
+                                              "e1_205_cl_zero",
+                                              "e1_304_no_cl",
+                                              "e1_304_with_metadata_cl",
+                                              "e1_chunked_single_coalesced",
+                                              "e1_chunked_empty_body",
+                                              "e1_chunked_client_close",
+                                              "e1_interim_100_coalesced",
+                                              "e1_resp_ows_trimmed",
+                                              "e1_resp_duplicate_custom_headers",
+                                              "e1_resp_hop_by_hop_stripped",
+                                              "e1_resp_server_overwrite_and_dedup",
+                                              "e1_resp_empty_reason",
+                                              "e1_resp_te_and_trailer_headers",
+                                              "e1_resp_canonical_status_202",
+                                              "e1_resp_canonical_status_422",
+                                              "e1_resp_canonical_status_504"};
 
 bool is_asserted_case(const std::string& name) {
     for (const char* asserted : kAssertedCaseNames)
@@ -3524,7 +3661,7 @@ bool run_client_case(uint16_t listen_port, const CaseSpec& spec, CaseResult* res
                        [](unsigned char c) { return std::tolower(c); });
         const bool client_requested_close = request_connection.find("close") != std::string::npos;
         const ReadResult read =
-            read_http_message(fd, spec.is_head, kClientTimeoutMs, client_requested_close);
+            read_http_message_streaming(fd, spec.is_head, kClientTimeoutMs, client_requested_close);
         result->downstream_bytes = read.bytes;
         result->exchange_complete = read.complete;
         result->exchange_failure_reason = read.reason;
@@ -13126,7 +13263,7 @@ int scan_chunked_wire_complete(const std::string& buf, size_t body_offset, size_
 ReadResult read_http_message_streaming(int fd,
                                        bool head_request,
                                        int timeout_ms,
-                                       bool client_requested_close = false) {
+                                       bool client_requested_close) {
     std::string buf;
     const int64_t deadline = deadline_after_ms(timeout_ms);
     char chunk[4096];
@@ -13160,8 +13297,8 @@ ReadResult read_http_message_streaming(int fd,
         connection_value.find("close") != std::string::npos || client_requested_close;
     const int status_code = parse_response_status_code(headers);
     const size_t body_start = rut::test::checked_test_sum<size_t>(header_end, 4u);
-    const bool no_body = head_request || status_code == 204 || status_code == 205 ||
-                         status_code == 304 || (status_code >= 100 && status_code < 200);
+    const bool no_body = head_request || status_code == 204 || status_code == 304 ||
+                         (status_code >= 100 && status_code < 200);
 
     auto verify_post_body = [&](size_t expected_end) -> ReadResult {
         if (buf.size() > expected_end) return {buf, false, "trailing bytes after framed body"};
@@ -13316,7 +13453,7 @@ std::vector<E1ParityCase> e1_h1_parity_cases() {
                      false,
                      false,
                      "HTTP/1.1 205 Reset Content\r\n",
-                     {"x-reset: 1\r\n", "server: envoy\r\n"},
+                     {"x-reset: 1\r\n", "server: envoy\r\n", "content-length: 0\r\n"},
                      {"connection: close"},
                      ""});
     cases.push_back({"e1_205_cl_zero",
@@ -13788,6 +13925,27 @@ bool run_e1_h1_parity_for_backend(const std::string& rut_binary,
         }
         const ReadResult rr =
             read_http_message_streaming(fd, c.is_head, kClientTimeoutMs, c.client_close);
+        // For unlengthened 205 responses, verify that a standard RFC 9112
+        // keep-alive client can immediately reuse the same socket for a
+        // follow-up request without hanging for EOF.
+        bool followup_ok = true;
+        if (std::string(c.name) == "e1_205_no_cl" && rr.complete) {
+            const std::string followup_req = "GET /e1/ows HTTP/1.1\r\nHost: client.example\r\n\r\n";
+            if (!send_all(fd, followup_req)) {
+                followup_ok = false;
+            } else {
+                const ReadResult followup_rr =
+                    read_http_message_streaming(fd, false, kClientTimeoutMs, false);
+                followup_ok = followup_rr.complete &&
+                              followup_rr.bytes.find("HTTP/1.1 200 OK\r\n") == 0 &&
+                              followup_rr.bytes.find("x-padded: val\r\n") != std::string::npos;
+            }
+            if (!followup_ok) {
+                std::cerr << "FAIL [e1-h1-local-" << backend
+                          << " e1_205_no_cl]: keep-alive reuse after 205 failed\n";
+                ok = false;
+            }
+        }
         close(fd);
         if (!rr.complete) {
             std::cerr << "FAIL [e1-h1-" << backend << " " << c.name << "]: incomplete response ("
@@ -13849,7 +14007,8 @@ bool run_e1_h1_parity_for_backend(const std::string& rut_binary,
         ok = false;
     }
     if (ok) {
-        std::cerr << "PASS [e1-h1-" << backend << "] (" << cases.size() << " asserted cases)\n";
+        std::cerr << "PASS [e1-h1-local-regression-" << backend << "] (" << cases.size()
+                  << " Rut local cases)\n";
     }
     return ok;
 }
