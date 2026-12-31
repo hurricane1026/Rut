@@ -1708,11 +1708,11 @@ func TestReviewFixesBehavior(t *testing.T) {
 		}
 	})
 
-	t.Run("8 trailing-slash routes totalling 2048 target_transform bytes allowed", func(t *testing.T) {
+	t.Run("8 trailing-slash routes totalling 2040 target_transform bytes allowed", func(t *testing.T) {
 		sp := "/" + strings.Repeat("b", 126) + "/" // 128 bytes
 		var routes []string
 		for i := 0; i < 8; i++ {
-			p := "/" + strings.Repeat("a", 125) + string(rune('0'+i)) + "/" // 128 bytes
+			p := "/" + strings.Repeat("a", 124) + string(rune('0'+i)) + "/" // 127 bytes (RouteEntry::kMaxPathLen - 1)
 			routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["%s"]}`, i, p))
 		}
 		raw := fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000%s", "read_timeout": 30000, "routes": [%s]}]}`, sp, strings.Join(routes, ","))
@@ -1721,7 +1721,19 @@ func TestReviewFixesBehavior(t *testing.T) {
 			t.Fatalf("ParseConfig failed: %v", err)
 		}
 		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true}); err != nil {
-			t.Fatalf("expected exact 2048-byte target_transform storage to succeed, got: %v", err)
+			t.Fatalf("expected 2040-byte target_transform storage to succeed, got: %v", err)
+		}
+	})
+
+	t.Run("route path with 127 bytes allowed", func(t *testing.T) {
+		p := "/" + strings.Repeat("a", 126) // 127 bytes = RouteEntry::kMaxPathLen - 1
+		raw := fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["%s"], "strip_path": false}]}]}`, p)
+		cfg, err := model.ParseConfig([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseConfig failed: %v", err)
+		}
+		if _, err := Translate(cfg, Options{AllowSegmentPrefixPaths: true}); err != nil {
+			t.Fatalf("expected 127-byte route pattern to succeed, got: %v", err)
 		}
 	})
 
@@ -3044,12 +3056,24 @@ func TestFailClosedDiagnostics(t *testing.T) {
 				sp := "/" + strings.Repeat("b", 126) + "/" // 128 bytes
 				var routes []string
 				for i := 0; i < 9; i++ {
-					p := "/" + strings.Repeat("a", 125) + string(rune('0'+i)) + "/" // 128 bytes
+					p := "/" + strings.Repeat("a", 124) + string(rune('0'+i)) + "/" // 127 bytes (RouteEntry::kMaxPathLen - 1)
 					routes = append(routes, fmt.Sprintf(`{"name": "r%d", "methods": ["GET"], "paths": ["%s"]}`, i, p))
 				}
 				return fmt.Sprintf(`{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000%s", "read_timeout": 30000, "routes": [%s]}]}`, sp, strings.Join(routes, ","))
 			}(),
 			wantCode:           "UNSUPPORTED_TARGET_TRANSFORM_BUDGET",
+			allowSegmentPrefix: true,
+		},
+		{
+			name:               "route path with 128 bytes and strip_path false rejected",
+			json:               `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/` + strings.Repeat("a", 127) + `"], "strip_path": false}]}]}`,
+			wantCode:           "UNSUPPORTED_ROUTE_PATH_TOO_LONG",
+			allowSegmentPrefix: true,
+		},
+		{
+			name:               "request-termination route path with 128 bytes rejected",
+			json:               `{"_format_version": "3.0", "services": [{"name": "s", "url": "http://127.0.0.1:9000", "read_timeout": 30000, "routes": [{"methods": ["GET"], "paths": ["/` + strings.Repeat("a", 127) + `"], "plugins": [{"name": "request-termination", "config": {"status_code": 204}}]}]}]}`,
+			wantCode:           "UNSUPPORTED_ROUTE_PATH_TOO_LONG",
 			allowSegmentPrefix: true,
 		},
 	}

@@ -61,6 +61,9 @@ const (
 	// MaxTargetTransformStorageBytes matches Rut's kForwardTargetTransformBytes limit
 	// on shared strip_prefix + replace_prefix storage across distinct entries (include/rut/common/forward_target_transform.h).
 	MaxTargetTransformStorageBytes = 2048
+	// MaxRoutePatternBytes matches Rut's strict bound RouteEntry::kMaxPathLen - 1
+	// enforced by register_verified_jit_routes (include/rut/runtime/compile_to_config.h).
+	MaxRoutePatternBytes = 127
 )
 
 // Options controls translation output details.
@@ -1190,6 +1193,9 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 			curPolicy := makePreflightPolicy(rs.plugins.cors, protocolGuard)
 			for _, h := range hosts {
 				for _, p := range paths {
+					if len(p) > MaxRoutePatternBytes {
+						continue
+					}
 					rk := routeKey{host: h, method: "OPTIONS", path: canonicalRoutePath(p)}
 					if prev, exists := preflightPolicies[rk]; exists {
 						if prev.policy != curPolicy {
@@ -1240,6 +1246,12 @@ func Translate(cfg *model.Config, opts Options) (*Result, error) {
 					if !strings.HasPrefix(p, "/") {
 						addDiag(rs.routeLoc+".paths", "INVALID_PATH",
 							fmt.Sprintf("route %q path %q must start with '/'", rs.route.Name, p))
+						continue
+					}
+					if len(p) > MaxRoutePatternBytes {
+						addDiag(rs.routeLoc+".paths", "UNSUPPORTED_ROUTE_PATH_TOO_LONG",
+							fmt.Sprintf("route %q path %q is %d bytes (max %d = RouteEntry::kMaxPathLen - 1)",
+								rs.route.Name, p, len(p), MaxRoutePatternBytes))
 						continue
 					}
 					var routeTransforms []targetTransformSpec

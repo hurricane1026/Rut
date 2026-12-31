@@ -61,6 +61,8 @@ and [k8s-gateway](../helpers/k8s-gateway/README.md):
   target ports (`UNSUPPORTED_DYNAMIC_UPSTREAM_HOST_HEADER`; single-target and
   shared-port upstreams append non-default backend ports per Kong, and
   explicit `host:port` `host_header` is forwarded verbatim),
+  route paths exceeding 127 bytes (`UNSUPPORTED_ROUTE_PATH_TOO_LONG`, matching
+  `RouteEntry::kMaxPathLen - 1` enforced by `register_verified_jit_routes`),
   generated `target_transform` `strip_prefix` / `replace_prefix` exceeding
   128 bytes or failing `forward_target_valid`
   (`UNSUPPORTED_TARGET_TRANSFORM_PREFIX`, matching

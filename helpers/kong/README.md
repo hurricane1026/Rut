@@ -13,6 +13,7 @@ idiomatic `.rut` source code.
   modules exceeding 256 top-level declarations (`UNSUPPORTED_TOP_LEVEL_ITEM_BUDGET`),
   modules exceeding 16 distinct `target_transform` entries or 2048 prefix bytes
   (`UNSUPPORTED_TARGET_TRANSFORM_BUDGET`),
+  route paths exceeding 127 bytes (`UNSUPPORTED_ROUTE_PATH_TOO_LONG`),
   or modules exceeding 320 emitted helper functions (`UNSUPPORTED_FUNCTION_BUDGET`)
   produce explicit diagnostics instead of silent no-ops.
 - **Kong plugin scope precedence**: `route` > `service` > `global`. Disabled
