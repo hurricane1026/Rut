@@ -5,6 +5,8 @@
 #include "rut/runtime/callbacks_h1_tls.h"
 #include "rut/runtime/dynamic_endpoint_updater.h"
 #include "rut/runtime/endpoint_table.h"
+#include "rut/runtime/hotload_uds.h"
+#include "rut/runtime/shard_control.h"
 #include "test_helpers.h"
 #ifndef __APPLE__
 #include "rut/runtime/iouring_event_loop.h"
@@ -454,6 +456,7 @@ template <typename LoopType>
 struct DynamicLoopFixture {
     MappedUnique<LoopType> loop;
     PinnedConfigSlot config_slot{};
+    ShardControlBlock control{};
     int listen_fd = -1;
     u16 port = 0;
     pthread_t thread{};
@@ -484,6 +487,7 @@ struct DynamicLoopFixture {
         cfg->endpoint_table_store = store;
         config_slot = PinnedConfigSlot::borrowed(cfg);
         loop->config_ptr = &config_slot;
+        loop->control = &control;
         if (pthread_create(&thread, nullptr, &run_loop, this) != 0) {
             loop->shutdown();
             close(listen_fd);
@@ -1526,6 +1530,132 @@ TEST(dynamic_endpoint_loop, request_policy_materializes_dynamic_host_and_rejects
         true,
         std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase)));
 }
+
+struct UdsPushArgs {
+    const char* socket_path = nullptr;
+    u64 generation = 0;
+    const u8* payload = nullptr;
+    i64 payload_len = 0;
+    bool ok = false;
+    HotloadControlHeader reply{};
+};
+
+void* uds_push_thread(void* arg) {
+    auto* a = reinterpret_cast<UdsPushArgs*>(arg);
+    auto rc = send_hotload_uds_frame(a->socket_path,
+                                     HotloadControlOp::ApplyEndpointSnapshot,
+                                     a->generation,
+                                     a->payload,
+                                     a->payload_len,
+                                     2000);
+    if (rc.has_value()) {
+        a->ok = true;
+        a->reply = rc.value();
+    }
+    return nullptr;
+}
+
+template <typename LoopType, typename Tc>
+void run_hotload_uds_live_endpoint_suite(Tc* _tc, const char* tag) {
+    MiniOriginServer origin_a;
+    MiniOriginServer origin_b;
+    REQUIRE(origin_a.start_v4("uds-origin-A"));
+    REQUIRE(origin_b.start_v4("uds-origin-B"));
+
+    auto cfg = make_mapped<RouteConfig>();
+    REQUIRE(cfg != nullptr);
+    REQUIRE(cfg->add_upstream("svc", INADDR_LOOPBACK, 1));
+    REQUIRE(cfg->add_proxy("/api", /*method=*/0, /*upstream_id=*/0));
+
+    EndpointTableStore store{};
+    HotloadUdsServer uds{};
+    char sock_path[96]{};
+    range_int<0, __int128_t{INT32_MAX} + 1> pid{};
+    REQUIRE(pid.try_set(getpid()));
+    snprintf(sock_path, sizeof(sock_path), "/tmp/rut_ep_uds_%ld_%s.sock", pid.to<long>(), tag);
+    REQUIRE(uds.bind_and_listen(sock_path).has_value());
+
+    DynamicLoopFixture<LoopType> server;
+    if (!server.start(cfg.get(), &store)) {
+        uds.close();
+        origin_a.stop();
+        origin_b.stop();
+        return;
+    }
+
+    auto push_single = [&](u64 gen, u16 port) -> bool {
+        const u8 kLoopback[4] = {127, 0, 0, 1};
+        const EndpointAddr eps[1] = {EndpointAddr::make_ipv4(kLoopback, port, 1, 0, 0)};
+        const EndpointGroupSlice groups[1] = {{.upstream_id = 0, .offset = 0, .count = 1}};
+        u8 buf[256]{};
+        auto enc = encode_endpoint_snapshot(gen, groups, 1, eps, 1, buf, sizeof(buf));
+        if (!enc.has_value()) return false;
+        UdsPushArgs args{};
+        args.socket_path = sock_path;
+        args.generation = gen;
+        args.payload = buf;
+        args.payload_len = enc.value();
+        pthread_t tid{};
+        if (pthread_create(&tid, nullptr, &uds_push_thread, &args) != 0) return false;
+        const i64 served = uds.poll_and_serve(&store, 2000);
+        pthread_join(tid, nullptr);
+        return served == 1 && args.ok && args.reply.op == HotloadControlOp::Ack &&
+               args.reply.generation == gen;
+    };
+
+    // Gen 1 -> origin_a over live HotloadUdsServer.
+    REQUIRE(push_single(1, origin_a.port));
+    CHECK(!store.has_retired());
+    char resp1[512]{};
+    REQUIRE(http_get_local_path(server.port, "/api", resp1, sizeof(resp1)));
+    CHECK(strstr(resp1, "uds-origin-A") != nullptr);
+
+    // Gen 2 -> origin_b over live HotloadUdsServer (zero recompile).
+    REQUIRE(push_single(2, origin_b.port));
+    CHECK(store.has_retired());
+
+    // Arm shard quiescent barrier, wait for shard poll_command() to acknowledge,
+    // then reclaim retired snapshot (mirrors src/main.cc control loop).
+    server.control.tls_barrier_pending.store(true, std::memory_order_release);
+    bool cleared = false;
+    for (range_int<0, 200> wait_i; wait_i < 200; ++wait_i) {
+        if (!server.control.tls_barrier_pending.load(std::memory_order_acquire)) {
+            cleared = true;
+            break;
+        }
+        struct timespec ts = {0, 5'000'000};
+        nanosleep(&ts, nullptr);
+    }
+    REQUIRE(cleared);
+    store.reclaim_retired();
+    CHECK(!store.has_retired());
+
+    char resp2[512]{};
+    REQUIRE(http_get_local_path(server.port, "/api", resp2, sizeof(resp2)));
+    CHECK(strstr(resp2, "uds-origin-B") != nullptr);
+
+    // Gen 3 -> origin_a again: proves retired snapshot was reclaimed so gen 3 succeeds.
+    REQUIRE(push_single(3, origin_a.port));
+    CHECK(store.has_retired());
+    char resp3[512]{};
+    REQUIRE(http_get_local_path(server.port, "/api", resp3, sizeof(resp3)));
+    CHECK(strstr(resp3, "uds-origin-A") != nullptr);
+
+    server.stop();
+    uds.close();
+    origin_a.stop();
+    origin_b.stop();
+}
+
+TEST(dynamic_endpoint_loop, hotload_uds_live_switch_and_barrier_reclaim_epoll) {
+    run_hotload_uds_live_endpoint_suite<RealLoop>(_tc, "epoll");
+}
+
+#ifndef __APPLE__
+TEST(dynamic_endpoint_loop, hotload_uds_live_switch_and_barrier_reclaim_iouring) {
+    run_hotload_uds_live_endpoint_suite<IoUringEventLoop>(_tc, "iouring");
+}
+#endif
 
 int main(int argc, char** argv) {
     return rut::test::run_all(argc, argv);
