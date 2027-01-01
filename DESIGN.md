@@ -8810,6 +8810,9 @@ In practice this means:
 
 #### 11.1.3 Type System Boundaries
 
+The [external data security proposal](docs/security-model.md) explores how
+provenance and bounds could guide checks at each use. It is a design draft.
+
 Rut's type system is intentionally designed to avoid runtime type uncertainty.
 
 The target model is:
