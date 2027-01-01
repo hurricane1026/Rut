@@ -463,7 +463,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 // Phase 3: radix trie from Rutlang compiler (O(path_length) lookup).
 struct RouteConfigMetadata {
     static constexpr u32 kMaxRoutes = 128;
-    static constexpr u32 kMaxUpstreams = 64;
+    static constexpr u64 kMaxUpstreams = 128;
     // Response-body table. Populated at compile/config time; referenced
     // by JIT handlers via a 1-based index packed into
     // HandlerResult.upstream_id for ReturnStatus (0 = no custom body,
@@ -503,7 +503,7 @@ struct RouteConfigMetadata {
     // branch-predictable and allocation-free on the hot path.
     static constexpr u32 kMaxFirewallRules = 64;
 
-    static constexpr u32 kMaxHostScopes = 16;
+    static constexpr u64 kMaxHostScopes = 128;
     RouteEntry routes[kMaxRoutes];
     u32 host_scope_count = 0;
     u32 route_count = 0;
@@ -2748,6 +2748,8 @@ public:
     // never modifies them; route registration builds them afterward.
     HostScope host_scopes[kMaxHostScopes];
     // Runtime sidecar ownership is outside metadata snapshots and native payloads.
+    static_assert(BackendSelectionState::kMaxUpstreams == kMaxUpstreams,
+                  "BackendSelectionState::kMaxUpstreams must match RouteConfig::kMaxUpstreams");
     mutable MappedArray<BackendSelectionState> backend_selection{};
     [[nodiscard]] bool prepare_backend_selection() const {
         return backend_selection.init(kMaxShards).has_value();

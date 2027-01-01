@@ -840,7 +840,7 @@ struct MirSetInstance {
 };
 
 struct MirModule {
-    static constexpr u32 kMaxUpstreams = 32;
+    static constexpr u64 kMaxUpstreams = 128;
     static constexpr u32 kMaxCaches = 8;
     static constexpr u32 kMaxStructs = 64;
     static constexpr u32 kMaxVariants = 32;

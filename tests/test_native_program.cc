@@ -62,8 +62,8 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, static_backend_layout_uses_version_50) {
-    CHECK_EQ(native::kVersion, 50u);
+TEST(native_program, static_backend_layout_uses_version_51) {
+    CHECK_EQ(native::kVersion, 51u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
@@ -73,6 +73,7 @@ TEST(native_program, static_backend_layout_uses_version_50) {
     CHECK_NE(47u, native::kVersion);
     CHECK_NE(48u, native::kVersion);
     CHECK_NE(49u, native::kVersion);
+    CHECK_NE(50u, native::kVersion);
 }
 
 TEST(native_program, method_rewrite_metadata_rejects_invalid_route_shapes) {
@@ -5102,4 +5103,40 @@ TEST(native_program, native_program_registries_compatible_detects_schema_and_rem
     CHECK_FALSE(native_program_registries_compatible(*a.p, *b.p));
     b.p->config.set_instances[0].kind = 1;
     CHECK(native_program_registries_compatible(*a.p, *b.p));
+}
+
+TEST(native_program, compiles_and_loads_64_upstreams_and_32_host_scopes) {
+    std::string text;
+    for (range_int<0, 65> i; i < 64; ++i) {
+        const i64 port = (range_constant<10000>() + i).value();
+        text += "upstream u" + std::to_string(i.value()) +
+                " at \"127.0.0.1:" + std::to_string(port) + "\"\n";
+    }
+    for (range_int<0, 33> i; i < 32; ++i) {
+        const i64 uid = (i + range_constant<32>()).value();
+        text += "@host(\"h" + std::to_string(i.value()) +
+                ".example\") route GET \"/api\" { return forward(u" + std::to_string(uid) +
+                ", load_balance: .roundRobin) }\n";
+    }
+    Source source;
+    REQUIRE(source.fd >= 0);
+    REQUIRE(source.append(text.c_str()));
+    Program owner;
+    REQUIRE(owner.p);
+    char error[512]{};
+    REQUIRE_MSG(load_native_program(source.path, *owner.p, error, sizeof(error)), error);
+    CHECK_EQ(owner.p->config.upstream_count, 64u);
+    CHECK_EQ(owner.p->config.host_scope_count, 32u);
+    CHECK_EQ(owner.p->config.route_count, 32u);
+    for (range_int<0, 33> i; i < 32; ++i) {
+        const std::string host = "h" + std::to_string(i.value()) + ".example";
+        const RouteEntry* matched = owner.p->config.match_canonical(
+            lit_str("api"),
+            kRouteMethodGet,
+            nullptr,
+            nullptr,
+            0,
+            {host.data(), test::checked_test_integer<i64>(host.size())});
+        REQUIRE(matched != nullptr);
+    }
 }

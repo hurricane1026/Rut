@@ -2156,7 +2156,7 @@ struct HirGeneratedNames {
 };
 
 struct HirModule {
-    static constexpr u32 kMaxUpstreams = 32;
+    static constexpr u64 kMaxUpstreams = 128;
     static constexpr u32 kMaxImports = 64;
     static constexpr u32 kMaxAliases = 64;
     static constexpr u32 kMaxTypeAliases = 64;

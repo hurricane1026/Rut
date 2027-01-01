@@ -3605,16 +3605,16 @@ TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validatio
         REQUIRE_FALSE(*lowered);
         CHECK(to_string(lowered->error().detail).find("route parameter") != std::string::npos);
     }
-    // 17 distinct non-wildcard @host scopes exceed RouteConfig::kMaxHostScopes (16).
+    // 129 distinct non-wildcard @host scopes exceed RouteConfig::kMaxHostScopes (128).
     {
         std::string vhosts = "[";
         int domain_idx = 0;
-        for (int i = 0; i < 3; ++i) {
-            if (i > 0) vhosts += ",";
+        for (int i = 0; i < 17; ++i) {
+            if (i > 0) vhosts += ',';
             vhosts += "{\"name\": \"vh" + std::to_string(i) + "\", \"domains\": [";
-            const int count = (i < 2) ? 6 : 5;  // 6 + 6 + 5 = 17 distinct domains
+            const int count = (i < 16) ? 8 : 1;  // 16 * 8 + 1 = 129 distinct domains
             for (int d = 0; d < count; ++d) {
-                if (d > 0) vhosts += ",";
+                if (d > 0) vhosts += ',';
                 vhosts += "\"h" + std::to_string(domain_idx) + ".example.com\"";
                 domain_idx = test::checked_test_sum<int>(domain_idx, 1);
             }
@@ -3622,7 +3622,7 @@ TEST(envoy_convert, e2_codex_review_vhost_miss_barrier_and_extra_vhost_validatio
                 "], \"routes\": [{\"match\": {\"prefix\": \"/\"}, \"route\": "
                 "{\"cluster\": \"c0\", \"timeout\": \"0s\"}}]}";
         }
-        vhosts += "]";
+        vhosts += ']';
         const std::string text =
             R"({"static_resources":{"listeners":[{"name":"ingress",)"
             R"("address":{"socket_address":{"address":"0.0.0.0","port_value":8080}},)"
@@ -3805,10 +3805,11 @@ TEST(envoy_convert, e2_codex_round2_edge_cases) {
         REQUIRE(report);
         CHECK_FALSE(report.value().convertible);
     }
-    // 2. 32 clusters + 1 weighted_clusters route = 33 upstreams > HirModule::kMaxUpstreams (32).
+    // 2. 128 clusters + 1 weighted_clusters route = 129 upstreams > HirModule::kMaxUpstreams (128).
     {
         std::vector<std::string> clusters;
-        for (int i = 0; i < 32; ++i) {
+        clusters.reserve(128);
+        for (int i = 0; i < 128; ++i) {
             clusters.push_back(
                 cluster_json("c" + std::to_string(i), test::checked_test_sum<int>(9600, i)));
         }
@@ -4157,6 +4158,27 @@ TEST(envoy_convert, e2_compatibility_report_api_and_cli) {
         CHECK(cli.out.find("\"convertible\": false") != std::string::npos);
         CHECK(cli.out.find("\"status\": \"unsupported\"") != std::string::npos);
     }
+}
+
+TEST(envoy_convert, sixty_four_clusters_lower_and_compile_through_rut_compiler) {
+    std::vector<std::string> clusters;
+    clusters.reserve(64);
+    for (int i = 0; i < 64; ++i) {
+        clusters.push_back(
+            cluster_json("svc" + std::to_string(i), test::checked_test_sum<int>(9200, i)));
+    }
+    const std::string routes =
+        "[" + path_route_json("/svc63", "svc63") +
+        ", {\"match\": {\"prefix\": \"/\"}, \"route\": {\"cluster\": \"svc0\", \"timeout\": "
+        "\"0s\"}}]";
+    const std::string text = route_list_json(routes, json_array(clusters));
+    static envoy::JsonDocument doc;
+    auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+    REQUIRE(parsed);
+    CHECK_EQ(parsed.value().clusters.len, 64u);
+    auto* lowered = lower_heap(parsed.value());
+    REQUIRE(*lowered);
+    CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
 int main(int argc, char** argv) {

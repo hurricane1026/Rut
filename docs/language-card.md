@@ -5329,7 +5329,7 @@ bytes. Matching folds ASCII case, ignores a valid authority port and trailing
 dot. Exact Host beats wildcard; longer fixed wildcard text beats shorter text;
 equal wildcard specificity retains declaration order. Only scopes containing a
 matching method/path participate; a miss falls through to global routes. Within
-a scope the configured route trie keeps ordinary Rut path semantics. At most 16
+a scope the configured route trie keeps ordinary Rut path semantics. At most 128
 Host scopes share the existing 128 route limit. Duplicate Host fields or invalid
 authorities reject before scoped policy lookup. Host is client routing input,
 not an authenticated identity. Request headers cannot supply transport SNI.

@@ -677,7 +677,7 @@ private:
              child = range_int{doc_.at(child.to<unsigned>()).next_sibling}) {
             if (out->full())
                 return unsupported(doc_.at(child.to<unsigned>()).span,
-                                   lit_str("more than 32 clusters are unsupported"));
+                                   lit_str("more than 128 clusters are unsupported"));
             Cluster cluster{};
             if (auto r = parse_cluster(child.to<unsigned>(), &cluster); !r) return r;
             for (const Cluster& seen : *out) {
@@ -935,7 +935,7 @@ private:
                 cursor = doc_.at(cursor).next_sibling;
             }
             return unsupported(cursor != kJsonNoNode ? doc_.at(cursor).span : hosts_node.span,
-                               lit_str("more than 16 virtual hosts are unsupported"));
+                               lit_str("more than 128 virtual hosts are unsupported"));
         }
 
         // Parse primary virtual host (index 0).
