@@ -1433,7 +1433,7 @@ TEST(envoy_parser, clusters_list_is_bounded_ordered_and_unique) {
         Bootstrap b2;
         b2.clusters = too_many;
         REQUIRE(replace(&b2.listeners, "\"cluster\": \"backend\"", "\"cluster\": \"backend0\""));
-        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 32 clusters");
+        expect_reject(b2.render(), FrontendError::UnsupportedSyntax, "more than 128 clusters");
     }
     // Duplicate cluster names are rejected at the duplicate's own span.
     {

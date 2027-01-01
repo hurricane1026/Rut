@@ -1058,31 +1058,96 @@ TEST(route_table_final_counters, cache_gauge_preflights_transition_without_parti
 }
 
 TEST(route_table_final_counters, host_scopes_reuse_full_table_and_refuse_corrupt_count) {
+    rut::test::RouteConfigFixture fixture;
+    REQUIRE(fixture.config != nullptr);
+    auto& config = *fixture.config;
+    auto make_host = [](char (&buf)[13],
+                        range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> idx) {
+        __builtin_memcpy(buf, "h000.example", 13);
+        const auto hundreds = idx.divided_by<100>();
+        const auto tens = bounded_remainder<10>(idx.divided_by<10>().to_u64());
+        const auto ones = bounded_remainder<10>(idx.to_u64());
+        buf[1] = (range_constant<'0'>() + hundreds).to<char>();
+        buf[2] = (range_constant<'0'>() + tens).to<char>();
+        buf[3] = (range_constant<'0'>() + ones).to<char>();
+    };
+    char host[13]{};
+    RouteEntry entry{};
+    entry.path[0] = '/';
+    entry.path_len = 1;
+    entry.method = kRouteMethodGet;
+    for (range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> i;
+         i < RouteConfig::kMaxHostScopes;
+         ++i) {
+        make_host(host, i);
+        __builtin_memcpy(entry.host, host, 13);
+        entry.host_len = 12;
+        REQUIRE(config.populate_dispatch_state(entry));
+    }
+    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
+    // Reusing an existing scope succeeds when the host-scope table is full.
+    __builtin_memcpy(entry.path, "/existing", 10);
+    entry.path_len = 9;
+    REQUIRE(config.populate_dispatch_state(entry));
+    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
+    // A 129th distinct host scope fails closed.
+    range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> overflow_idx;
+    REQUIRE(overflow_idx.try_set(RouteConfig::kMaxHostScopes));
+    make_host(host, overflow_idx);
+    __builtin_memcpy(entry.host, host, 13);
+    entry.host_len = 12;
+    __builtin_memcpy(entry.path, "/new", 5);
+    entry.path_len = 4;
+    CHECK_FALSE(config.populate_dispatch_state(entry));
+    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
+    config.host_scope_count = UINT32_MAX;
+    CHECK_FALSE(config.populate_dispatch_state(entry));
+    CHECK_EQ(config.host_scope_count, UINT32_MAX);
+}
+
+TEST(route_table_final_counters, register_and_match_128_host_scopes_reject_129th) {
     using NativeRequestLength = u32;  // RUT_32BIT: ABI jit::HandlerFn request-length parameter.
     const auto handler =
         +[](void*, jit::HandlerCtx*, const u8*, NativeRequestLength, void*) -> u64 { return 0; };
-    RouteConfig config{};
-    char host[] = "a.example";
-    range_int<0, RouteConfig::kMaxHostScopes> i;
-    while (true) {
-        host[0] = (i + range_constant<'a'>()).to<char>();
+    rut::test::RouteConfigFixture fixture;
+    REQUIRE(fixture.config != nullptr);
+    auto& config = *fixture.config;
+    auto make_host = [](char (&buf)[13],
+                        range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> idx) {
+        __builtin_memcpy(buf, "h000.example", 13);
+        const auto hundreds = idx.divided_by<100>();
+        const auto tens = bounded_remainder<10>(idx.divided_by<10>().to_u64());
+        const auto ones = bounded_remainder<10>(idx.to_u64());
+        buf[1] = (range_constant<'0'>() + hundreds).to<char>();
+        buf[2] = (range_constant<'0'>() + tens).to<char>();
+        buf[3] = (range_constant<'0'>() + ones).to<char>();
+    };
+    char host[13]{};
+    for (range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> i;
+         i < RouteConfig::kMaxHostScopes;
+         ++i) {
+        make_host(host, i);
         REQUIRE(config.add_jit_handler(
-            "/", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
-        if (!i.try_set((i + range_constant<1>()).value())) break;
+            "/", kRouteMethodGet, handler, false, ForwardPreflightMode::None, 0, {host, 12}));
     }
-    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
-    REQUIRE(config.add_jit_handler(
-        "/existing", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
-    CHECK_EQ(config.host_scope_count, RouteConfig::kMaxHostScopes);
-    host[0] = 'q';
+    CHECK_EQ(config.host_scope_count, 128u);
+    CHECK_EQ(config.route_count, 128u);
+    for (range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> i;
+         i < RouteConfig::kMaxHostScopes;
+         ++i) {
+        make_host(host, i);
+        const RouteEntry* matched =
+            config.match_canonical({"/", 1}, kRouteMethodGet, nullptr, nullptr, 0, {host, 12});
+        REQUIRE(matched != nullptr);
+        CHECK_EQ(matched, &config.routes[i.index()]);
+    }
+    range_int<0, __int128_t{RouteConfig::kMaxHostScopes} + 1> overflow_idx;
+    REQUIRE(overflow_idx.try_set(RouteConfig::kMaxHostScopes));
+    make_host(host, overflow_idx);
     CHECK_FALSE(config.add_jit_handler(
-        "/new", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
-    CHECK_EQ(config.route_count, RouteConfig::kMaxHostScopes + 1);
-    config.host_scope_count = UINT32_MAX;
-    CHECK_FALSE(config.add_jit_handler(
-        "/new", 'G', handler, false, ForwardPreflightMode::None, 0, {host, 9}));
-    CHECK_EQ(config.host_scope_count, UINT32_MAX);
-    CHECK_EQ(config.route_count, RouteConfig::kMaxHostScopes + 1);
+        "/", kRouteMethodGet, handler, false, ForwardPreflightMode::None, 0, {host, 12}));
+    CHECK_EQ(config.host_scope_count, 128u);
+    CHECK_EQ(config.route_count, 128u);
 }
 
 TEST(route_table_final_counters, failed_host_route_keeps_created_scope_without_route_publication) {

@@ -2005,10 +2005,10 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
     }
 
     // Check duplicate domains across all virtual hosts, bound total emitted
-    // non-wildcard @host scopes by RouteConfig::kMaxHostScopes (16), require
+    // non-wildcard @host scopes by RouteConfig::kMaxHostScopes (128), require
     // ignore_port_in_host_matching: true for non-wildcard domains, and reject
     // mixed suffix/prefix wildcards whose precedence differs from Envoy.
-    constexpr i64 kMaxRutHostScopes = 16;
+    constexpr i64 kMaxRutHostScopes = 128;
     i64 emitted_host_scopes = 0;
     bool has_suffix_wildcard = false;
     bool has_prefix_wildcard = false;
@@ -2070,15 +2070,15 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
                 if (!try_add_to(&emitted_host_scopes, 1) || emitted_host_scopes > kMaxRutHostScopes)
                     return unsupported(
                         vhosts[vi.index()].domains_span,
-                        lit_str("BLOCKED_BY_RUT: more than 16 distinct non-wildcard @host scopes "
+                        lit_str("BLOCKED_BY_RUT: more than 128 distinct non-wildcard @host scopes "
                                 "exceed Rut's RouteConfig::kMaxHostScopes limit"));
             }
         }
     }
 
     // Bound combined emitted upstreams (clusters + synthesized weighted
-    // upstreams) by HirModule::kMaxUpstreams (32).
-    constexpr i64 kMaxRutUpstreams = 32;
+    // upstreams) by HirModule::kMaxUpstreams (128).
+    constexpr i64 kMaxRutUpstreams = 128;
     i64 weighted_route_count = 0;
     for (::safecpp::range_int<0, kMaxEnvoyVirtualHosts + 1> vi; vi < vhosts.len; ++vi) {
         const VhostView& vh = vhosts[vi.index()];
@@ -2098,7 +2098,7 @@ FrontendResult<bool> validate(const Bootstrap& model, const RutCapabilities& cap
         return unsupported(
             model.span,
             lit_str("BLOCKED_BY_RUT: total emitted upstreams (clusters + weighted_clusters "
-                    "routes) exceed Rut's HirModule::kMaxUpstreams limit (32)"));
+                    "routes) exceed Rut's HirModule::kMaxUpstreams limit (128)"));
     }
 
     bool has_envoy_h1_forward = false;

@@ -19,8 +19,8 @@ namespace rut::envoy {
 
 static constexpr u32 kMaxEnvoyNameLen = 128;
 static constexpr i64 kMaxEnvoyRoutes = 32;
-static constexpr i64 kMaxEnvoyClusters = 32;
-static constexpr i64 kMaxEnvoyVirtualHosts = 16;
+static constexpr i64 kMaxEnvoyClusters = 128;
+static constexpr i64 kMaxEnvoyVirtualHosts = 128;
 static constexpr i64 kMaxEnvoyDomainsPerVhost = 8;
 static constexpr i64 kMaxEnvoyEndpointsPerCluster = 16;
 static constexpr i64 kMaxEnvoyWeightedClusters = 16;

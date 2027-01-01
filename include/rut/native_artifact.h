@@ -36,8 +36,9 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 48 records the JWE worker-key capability.
 // Version 49 records the fixed POST-to-PUT forwarding flag.
 // Version 50 expands static upstreams to 16 backends and maps backend selection separately.
-using ArtifactVersion = u32;  // RUT_32BIT: ABI version 50 stores this field in four bytes.
-constexpr ArtifactVersion kVersion = 50;
+// Version 51 expands RouteConfig::kMaxUpstreams and RouteConfig::kMaxHostScopes to 128.
+using ArtifactVersion = u32;  // RUT_32BIT: ABI version 51 stores this field in four bytes.
+constexpr ArtifactVersion kVersion = 51;
 struct StreamHeader {
     u64 magic;
     u32 version;

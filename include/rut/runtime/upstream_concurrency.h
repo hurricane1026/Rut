@@ -19,7 +19,7 @@
 namespace rut {
 
 struct UpstreamConcurrency {
-    static constexpr u32 kMaxUpstreams = 64;  // matches RouteConfig::kMaxUpstreams
+    static constexpr i64 kMaxUpstreams = 128;  // matches RouteConfig::kMaxUpstreams
     std::atomic<u32> inflight[kMaxUpstreams];
 
     void reset() {

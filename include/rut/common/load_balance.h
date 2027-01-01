@@ -128,7 +128,8 @@ using BackendActiveCount = u32;  // RUT_32BIT: ABI shard counter pointer contrac
 // Disjoint shard-owned sidecars. Configuration RCU pins cover both metadata and
 // these gauges; old requests never decrement counters in a replacement config.
 struct alignas(64) BackendSelectionState {
-    BackendActiveCount active[64][kMaxStaticBackends]{};
+    static constexpr i64 kMaxUpstreams = 128;
+    BackendActiveCount active[kMaxUpstreams][kMaxStaticBackends]{};
     u16 cursor[kMaxForwardSites]{};
     // Smooth weighted selection is local to the forward site and shard.
     // Reset credits when eligibility changes so recovering/previously busy
