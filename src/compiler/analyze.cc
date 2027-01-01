@@ -25695,7 +25695,7 @@ static FrontendResult<void> validate_unique_chain_names(const AstFile& file) {
         const auto& item = file.items[i.index()];
         if (item.kind != AstItemKind::Chain) continue;
         for (auto j = ::rut::checked_loop_start((range_int{i} + range_constant<1>()).index());
-             j < range_int{file.items.len}.index();
+             j < file.items.len;
              ++j) {
             const auto& other = file.items[j.index()];
             if (other.kind == AstItemKind::Chain && other.chain.name.eq(item.chain.name))
@@ -34842,7 +34842,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
                 return frontend_error(FrontendError::TooManyItems, item.timer.span);
             // Analyze directly in the module's stable route slot: HirRoute has
             // internal expression pointers that must remain self-relative.
-            HirRoute& route = mod.routes.data[mod.routes.len];
+            HirRoute* route_slot = mod.routes.prepare_next();
+            if (!route_slot) return frontend_error(FrontendError::TooManyItems, item.timer.span);
+            HirRoute& route = *route_slot;
             route.~HirRoute();
             ::new (static_cast<void*>(&route)) HirRoute{};
             route.span = item.timer.span;
@@ -34866,7 +34868,9 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
         if (!decltype(statements)::try_make(route_decl.statements.len, &statements))
             return frontend_error(FrontendError::TooManyItems, route_decl.span);
         if (mod.routes.full()) return frontend_error(FrontendError::TooManyItems, route_decl.span);
-        HirRoute& route = mod.routes.data[mod.routes.len];
+        HirRoute* route_slot = mod.routes.prepare_next();
+        if (!route_slot) return frontend_error(FrontendError::TooManyItems, route_decl.span);
+        HirRoute& route = *route_slot;
         route.~HirRoute();
         ::new (static_cast<void*>(&route)) HirRoute{};
         route.span = route_decl.span;

@@ -7551,7 +7551,7 @@ struct Parser {
         if (!rbrace) return core::make_unexpected(rbrace.error());
         if (emitted == 0)
             return frontend_error(FrontendError::UnexpectedToken, span_from(*rbrace.value()));
-        return emitted.to<decltype(file->items.len)>();
+        return emitted.to<unsigned>();
     }
 };
 

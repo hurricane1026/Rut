@@ -870,7 +870,7 @@ struct MirModule {
     FixedVec<MirSetInstance, kMaxSets> sets;
     FixedVec<MirStruct, kMaxStructs> structs;
     FixedVec<MirVariant, kMaxVariants> variants;
-    FixedVec<MirFunction, kMaxFunctions> functions;
+    LazyMappedVec<MirFunction, kMaxFunctions> functions;
     FixedVec<MirTypeShape, kMaxTypeShapes> type_shapes;
 
     MirModule() = default;

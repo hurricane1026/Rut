@@ -3,6 +3,7 @@
 #include "rut/common/access_log_sink.h"
 #include "rut/common/failure_policy.h"
 #include "rut/common/forward_target_transform.h"
+#include "rut/common/lazy_mapped_vec.h"
 #include "rut/common/listener_address.h"
 #include "rut/common/load_balance.h"
 #include "rut/common/range_int.h"
@@ -833,9 +834,9 @@ struct AstFile {
     // Each literal has the existing 4 KiB bound; identical byte sequences share entries.
     static constexpr u64 kResponseBodyPoolBytes = 256ull * kMaxStrictLocalResponseBodyLen;
     static constexpr u32 kRedirectPolicyBodyPoolBytes = kMaxRedirectPolicies * kMaxRedirectBodyLen;
-    FixedVec<AstItem, kMaxItemsCap> items;
-    FixedVec<AstExpr, kMaxExprPoolCap> expr_pool;
-    FixedVec<AstStatement, kMaxStmtPoolCap> stmt_pool;
+    LazyMappedVec<AstItem, kMaxItemsCap> items;
+    LazyMappedVec<AstExpr, kMaxExprPoolCap> expr_pool;
+    LazyMappedVec<AstStatement, kMaxStmtPoolCap> stmt_pool;
     FixedVec<AstTypeRef, kMaxTypePoolCap> type_pool;
     FixedVec<ForwardResponsePolicySpec, kMaxResponsePolicies> response_policies;
     FixedVec<ForwardFailurePolicySpec, kMaxForwardFailurePolicies> failure_policies;
@@ -1186,9 +1187,11 @@ private:
     }
 
     [[nodiscard]] i64 rebased_expr_index(const AstFile& other, const AstExpr* ptr) const {
-        if (ptr == nullptr) return -1;
-        const auto* kBegin = &other.expr_pool.data[0];
-        const auto* kEnd = kBegin + range_int{other.expr_pool.len}.index();
+        if (ptr == nullptr || other.expr_pool.len == 0 || !other.expr_pool.data) return -1;
+        range_int<0, kMaxExprPoolCap + 1> count;
+        if (!count.try_set(other.expr_pool.len)) return -1;
+        const auto* kBegin = other.expr_pool.data;
+        const auto* kEnd = kBegin + count.index();
         if (ptr < kBegin || ptr >= kEnd) return -1;
         return ptr - kBegin;
     }
@@ -1205,9 +1208,11 @@ private:
     }
 
     void rebase_stmt_ptr(const AstFile& other, AstStatement*& ptr) {
-        if (ptr == nullptr) return;
-        const auto begin = &other.stmt_pool.data[0];
-        const auto end = begin + range_int{other.stmt_pool.len}.index();
+        if (ptr == nullptr || other.stmt_pool.len == 0 || !other.stmt_pool.data) return;
+        range_int<0, kMaxStmtPoolCap + 1> count;
+        if (!count.try_set(other.stmt_pool.len)) return;
+        const auto begin = other.stmt_pool.data;
+        const auto end = begin + count.index();
         if (ptr < begin || ptr >= end) return;
         const i64 index = ptr - begin;
         ptr = &stmt_pool.data[index];

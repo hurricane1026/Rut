@@ -2216,7 +2216,7 @@ struct HirModule {
     FixedVec<HirImpl, kMaxImpls> impls;
     FixedVec<HirGuardMatchArm, kMaxGuardMatchArms> guard_match_arms;
     // Holds HTTP routes (≤kMaxRoutes) plus synthesized timer routes (≤kMaxTimers).
-    FixedVec<HirRoute, kMaxRoutes + kMaxTimers> routes;
+    LazyMappedVec<HirRoute, kMaxRoutes + kMaxTimers> routes;
     FixedVec<HirTypeShape, kMaxTypeShapes> type_shapes;
     std::deque<std::string> owned_strings;
     HirGeneratedNames* generated_names = nullptr;
