@@ -3620,7 +3620,7 @@ TEST(HeaderCount, Exactly100RequestAndResponse) {
         HttpParser parser;
         ParsedRequest req;
         auto s = parse_raw(buf, pos, &req, &parser);
-        CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+        CHECK_EQ(s, ParseStatus::Complete);
         CHECK_EQ(req.header_count, kEnvoyDefaultHeaders);
     }
     {
@@ -3646,7 +3646,7 @@ TEST(HeaderCount, Exactly100RequestAndResponse) {
         ParsedResponse resp;
         resp.reset();
         auto s = parser.parse(buf, pos, &resp);
-        CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+        CHECK_EQ(s, ParseStatus::Complete);
         CHECK_EQ(resp.header_count, kEnvoyDefaultHeaders);
         CHECK(!resp.headers_truncated);
     }

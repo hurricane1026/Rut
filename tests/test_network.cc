@@ -2374,7 +2374,9 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
         CHECK(buf_has(conn.response_header_buf.data(), conn.response_header_buf.len(), last));
 
         for (const auto count : {kMaxHeaders, kMaxHeaders + 1, u64{UINT32_MAX}}) {
-            response.header_count = static_cast<decltype(response.header_count)>(count);
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_count;
+            REQUIRE(bounded_count.try_set(count));
+            REQUIRE(bounded_count.to(&response.header_count));
             response.headers_truncated = count == kMaxHeaders;
             static constexpr u8 kCanary[] = {'p', 'r', 'i', 'o', 'r'};
             conn.response_header_buf.reset();
@@ -2433,7 +2435,7 @@ TEST(response_policy, hundred_headers_request_and_response_round_trip) {
         endpoint.sin_addr.s_addr = htonl(0x7f000001u);
         endpoint.sin_port = htons(8080);
         static constexpr u16 kPreserveHost =
-            static_cast<u16>(RequestPolicyId::Http11PreserveHostLowercase);
+            std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase);
         REQUIRE(apply_request_policy(conn, endpoint, kPreserveHost));
         CHECK(buf_has(conn.recv_buf.data(), conn.recv_buf.len(), "host: client.example\r\n"));
         CHECK(buf_has(conn.recv_buf.data(), conn.recv_buf.len(), "x-req-aa: v\r\n"));
