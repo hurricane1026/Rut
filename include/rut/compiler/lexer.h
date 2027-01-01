@@ -1,9 +1,11 @@
 #pragma once
 
 #include "core/expected.h"
+#include "rut/common/mapped_unique.h"
 #include "rut/common/types.h"
 #include "rut/compiler/diagnostic.h"
 #include "rut/runtime/mapped_array.h"
+#include <utility>
 
 namespace rut {
 
@@ -135,16 +137,72 @@ struct Token {
 };
 
 struct LexedTokens {
-    // Converter-generated multi-route programs (e.g. the Envoy/nginx RUT
-    // lowering, several routes per node, each with a full request/response/
-    // failure policy) need far more headroom than a single hand-written
-    // route. A 2-node/4-route-method Envoy lowering measures 963 tokens; a
-    // realistic upper bound of 8 routes x 2 methods with the same
-    // policy-heavy shape is ~4x that (~3,852 tokens). Shared auth middleware
-    // modules can exceed that as helpers accumulate; 6144 covers both while
-    // keeping the fixed token buffer below 256 KiB.
-    static constexpr u32 kMaxTokens = 6144;
-    FixedVec<Token, kMaxTokens> tokens;
+    // Raised to 16384 to cover 1024-route configs (kMaxRoutes = 1024) plus
+    // timers, upstreams, and policy-heavy Envoy/nginx lowerings. Backing
+    // storage lives in mmap-backed MappedUnique so LexedTokens itself stays
+    // ~24 bytes on the stack.
+    static constexpr u64 kMaxTokens = 16384;
+    struct TokenBuffer {
+        struct Storage {
+            Token items[kMaxTokens];
+        };
+        MappedUnique<Storage> storage{};
+        Token* data = nullptr;
+        u64 len = 0;
+
+        TokenBuffer() = default;
+        TokenBuffer(const TokenBuffer&) = delete;
+        [[nodiscard]] TokenBuffer& operator=(const TokenBuffer&) = delete;
+        TokenBuffer(TokenBuffer&& other) noexcept
+            : storage(std::move(other.storage)), data(other.data), len(other.len) {
+            other.data = nullptr;
+            other.len = 0;
+        }
+        [[nodiscard]] TokenBuffer& operator=(TokenBuffer&& other) noexcept {
+            if (this != &other) {
+                storage = std::move(other.storage);
+                data = other.data;
+                len = other.len;
+                other.data = nullptr;
+                other.len = 0;
+            }
+            return *this;
+        }
+
+        [[nodiscard]] bool init_storage() {
+            if (data) return true;
+            storage = make_mapped<Storage>();
+            if (!storage) return false;
+            data = storage->items;
+            return true;
+        }
+
+        [[nodiscard]] bool push(const Token& tok) {
+            range_int<0, kMaxTokens> slot;
+            if (!slot.try_set(len)) return false;
+            if (!init_storage()) return false;
+            data[slot.index()] = tok;
+            len = (slot + range_constant<1>()).to_u64();
+            return true;
+        }
+
+        [[nodiscard]] bool empty() const { return len == 0; }
+        [[nodiscard]] Token& back() {
+            range_int<1, __int128_t{kMaxTokens} + 1> count;
+            return data[count.try_set(len) ? (count - range_constant<1>()).index() : 0];
+        }
+        [[nodiscard]] const Token& back() const {
+            range_int<1, __int128_t{kMaxTokens} + 1> count;
+            return data[count.try_set(len) ? (count - range_constant<1>()).index() : 0];
+        }
+        using TokenArray = Token[kMaxTokens];
+        [[nodiscard]] TokenArray& array() { return storage->items; }
+        [[nodiscard]] const TokenArray& array() const { return storage->items; }
+
+        [[nodiscard]] Token& operator[](i64 i) { return data[i]; }
+        [[nodiscard]] const Token& operator[](i64 i) const { return data[i]; }
+    };
+    TokenBuffer tokens;
 };
 
 using LexResult = core::Expected<LexedTokens, Diagnostic>;

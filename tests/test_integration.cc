@@ -2664,18 +2664,16 @@ TEST(timer_dsl, no_shard_selector_defaults_to_every_shard) {
 
 // Place all timers first so the last HTTP handler occupies the final function
 // slot, independently of its runtime route ordinal.
-[[nodiscard]] static bool route_capacity_source(char (&source)[8192],
-                                                rut::i64 routes,
-                                                rut::i64 timers,
-                                                rut::Str* result) {
+[[nodiscard]] static bool route_capacity_source(
+    char* source, rut::i64 capacity, rut::i64 routes, rut::i64 timers, rut::Str* result) {
     using namespace rut;
     checked_index_range<HirModule::kMaxTimers + 1> timer_slots;
     checked_index_range<HirModule::kMaxRoutes + 1> route_slots;
-    if (!result ||
+    if (!source || !result ||
         !checked_index_range<HirModule::kMaxTimers + 1>::try_make(timers, &timer_slots) ||
         !checked_index_range<HirModule::kMaxRoutes + 1>::try_make(routes, &route_slots))
         return false;
-    json::Writer writer{source, sizeof(source)};
+    json::Writer writer{source, capacity};
     for (const auto slot : timer_slots) {
         char digits[kFormatIntegerBufferSize];
         writer.text(lit_str("timer t"));
@@ -2696,7 +2694,8 @@ TEST(timer_dsl, route_capacity_preserves_independent_timer_slots) {
     for (const auto count : {97, 128}) {
         char source[8192];
         Str input;
-        REQUIRE(route_capacity_source(source, count, HirModule::kMaxTimers, &input));
+        REQUIRE(
+            route_capacity_source(source, sizeof(source), count, HirModule::kMaxTimers, &input));
         auto lexed = lex(input);
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());
@@ -2752,10 +2751,12 @@ TEST(timer_dsl, route_and_timer_limits_fail_independently) {
         i64 routes;
         i64 timers;
     };
-    for (const Limits limits : {Limits{129, 0}, Limits{0, 17}}) {
-        char source[8192];
+    for (const Limits limits : {Limits{range_constant<HirModule::kMaxRoutes + 1>().value(), 0},
+                                Limits{0, range_constant<HirModule::kMaxTimers + 1>().value()}}) {
+        static char source[65536];
         Str input;
-        REQUIRE(route_capacity_source(source, limits.routes, limits.timers, &input));
+        REQUIRE(
+            route_capacity_source(source, sizeof(source), limits.routes, limits.timers, &input));
         auto lexed = lex(input);
         REQUIRE(lexed);
         auto ast = parse_file(lexed.value());

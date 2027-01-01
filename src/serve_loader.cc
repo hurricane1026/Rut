@@ -374,11 +374,11 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
                 jit::dispose_module(cg.mod, cg.ctx);
                 return false;
             }
-            const auto& terminate_route = route_slot.at(ir.hir->routes.data);
+            const auto& terminate_route = ir.hir->routes[route_slot.index()];
             const HirWsHandler& h = terminate_route.ws_handler;
             if (!terminate_route.is_ws_terminate) continue;
             const auto kEmitCallback = [&](u32 root, WsCallbackPhase phase) -> bool {
-                const HirRoute& source_route = route_slot.at(ir.hir->routes.data);
+                const HirRoute& source_route = ir.hir->routes[route_slot.index()];
                 if (root >= source_route.exprs.len) {
                     jit::dispose_module(cg.mod, cg.ctx);
                     return false;
@@ -427,11 +427,8 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
                     return false;
                 }
                 err.stage = LoadStage::Codegen;
-                const bool kEmitted = jit::emit_ws_body(cg.mod,
-                                                        cg.ctx,
-                                                        callback_rir.module,
-                                                        ws_n.to<decltype(ir.hir->routes.len)>(),
-                                                        phase);
+                const bool kEmitted = jit::emit_ws_body(
+                    cg.mod, cg.ctx, callback_rir.module, ws_n.to<unsigned>(), phase);
                 callback_rir.destroy();
                 if (!kEmitted) {
                     jit::dispose_module(cg.mod, cg.ctx);
@@ -483,7 +480,7 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
                                           : std::to_underlying(h.default_verdict),
                                       guards,
                                       h.len_guards.len,
-                                      ws_n.to<decltype(ir.hir->routes.len)>())) {
+                                      ws_n.to<unsigned>())) {
                 jit::dispose_module(cg.mod, cg.ctx);
                 return false;
             }
@@ -553,15 +550,14 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
         for (HirRouteCount i; i < ir.hir->routes.len; ++i) {
             HirRouteSlot route_slot;
             if (!route_slot.try_set(i.value())) return false;
-            const auto& route = route_slot.at(ir.hir->routes.data);
+            const auto& route = ir.hir->routes[route_slot.index()];
             if (route.is_timer) continue;
             if (!route.is_ws_terminate) {
                 http_route_ordinal++;
                 continue;
             }
             char sym[64];
-            jit::format_ws_handler_symbol(
-                ws_n.to<decltype(ir.hir->routes.len)>(), sym, sizeof(sym));
+            jit::format_ws_handler_symbol(ws_n.to<unsigned>(), sym, sizeof(sym));
             auto* addr = out.engine.lookup(sym);
             if (!addr) return false;
             auto handler = reinterpret_cast<WsMessageHandlerFn>(addr);
@@ -730,19 +726,15 @@ bool copy_access_log_sink(const HirModule& hir, Str source, AccessLogSinkSpec& o
                 return false;
             auto& attached = config_route_slot.at(out.config.routes);
             if (route.ws_handler.open_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
-                                               WsCallbackPhase::Open,
-                                               sym,
-                                               sizeof(sym));
+                jit::format_ws_callback_symbol(
+                    ws_n.to<unsigned>(), WsCallbackPhase::Open, sym, sizeof(sym));
                 attached.ws_open_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_open_handler) return false;
             }
             if (route.ws_handler.close_body_expr != 0xffffffffu) {
-                jit::format_ws_callback_symbol(ws_n.to<decltype(ir.hir->routes.len)>(),
-                                               WsCallbackPhase::Close,
-                                               sym,
-                                               sizeof(sym));
+                jit::format_ws_callback_symbol(
+                    ws_n.to<unsigned>(), WsCallbackPhase::Close, sym, sizeof(sym));
                 attached.ws_close_handler =
                     reinterpret_cast<WsMessageHandlerFn>(out.engine.lookup(sym));
                 if (!attached.ws_close_handler) return false;

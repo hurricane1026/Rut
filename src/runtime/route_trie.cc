@@ -61,24 +61,35 @@ void RouteTrie::clear() {
     // push cannot fail on a fresh FixedVec; nodes starts empty.
 }
 
-u16 RouteTrie::find_child(u16 parent, Str segment, u32 first_child) const {
+[[nodiscard]] u16 RouteTrie::find_literal_child(u16 parent, Str segment) const {
     if (segment.len.value() == 0) return TrieNode::kInvalidNodeIdx;
-    const auto& p = nodes[parent];
-    // Linear scan with full segment compare. Str::eq short-circuits on
-    // length mismatch (usually the common case for heterogeneous
-    // siblings) and then on first-byte mismatch if lengths coincide,
-    // giving the same "first-byte fast path" as a separate u8 index —
-    // but without the extra array and extra branch. Bench data confirms
-    // this is faster than the httprouter-style parallel index for our
-    // segment-length distribution.
-    range_int<0, __int128_t{TrieNode::kMaxChildren} + 1> i;
-    if (!i.try_set(first_child)) return TrieNode::kInvalidNodeIdx;
-    for (; i < p.children.len; ++i) {
-        range_int<0, TrieNode::kMaxChildren> child_slot;
-        if (!child_slot.try_set(i.value())) break;
-        const u16 child_idx = child_slot.at(p.children.data);
-        if (nodes[child_idx].segment.eq(segment)) return child_idx;
+    u16 child = nodes[parent].first_literal;
+    while (child != TrieNode::kInvalidNodeIdx) {
+        if (nodes[child].segment.eq(segment)) return child;
+        child = nodes[child].next_sibling;
     }
+    return TrieNode::kInvalidNodeIdx;
+}
+
+[[nodiscard]] u16 RouteTrie::find_child_with_tail(u16 parent,
+                                                  Str segment,
+                                                  bool is_param,
+                                                  u16* out_tail) const {
+    u16 tail = TrieNode::kInvalidNodeIdx;
+    if (segment.len.value() == 0) {
+        if (out_tail) *out_tail = tail;
+        return TrieNode::kInvalidNodeIdx;
+    }
+    u16 child = is_param ? nodes[parent].first_param : nodes[parent].first_literal;
+    while (child != TrieNode::kInvalidNodeIdx) {
+        if (nodes[child].segment.eq(segment)) {
+            if (out_tail) *out_tail = tail;
+            return child;
+        }
+        tail = child;
+        child = nodes[child].next_sibling;
+    }
+    if (out_tail) *out_tail = tail;
     return TrieNode::kInvalidNodeIdx;
 }
 
@@ -106,30 +117,31 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     if (n > kMaxPathSegments) return false;
 
     // Snapshot state before any mutation so a mid-insert failure can
-    // fully undo everything we've done so far. Per-iteration
-    // pre-flights aren't sufficient on their own: a deep route that
-    // creates k-1 nodes successfully and then fails at segment k was
-    // still leaving k-1 ghost nodes (and the children-array pushes
-    // that pointed at them) in place, consuming capacity until the
-    // pool filled up and legitimate later routes got rejected. Codex
-    // P1 on #41.
+    // fully undo everything we've done so far.
     const u32 saved_nodes_len = nodes.len;
-    // Parents whose children list grew during this insert, one entry
-    // per appended child. Rollback pops each parent's children list
-    // in reverse order so they return to their pre-insert length.
-    FixedVec<u16, kMaxPathSegments> pushed_parents{};
+    struct PushedLink {
+        u16 parent;
+        u16 prev_sibling;
+        bool is_param;
+    };
+    FixedVec<PushedLink, kMaxPathSegments> pushed_links{};
 
     auto rollback = [&]() {
         constexpr auto one = range_constant<1>();
         range_int<0, __int128_t{kMaxPathSegments} + 1> remaining;
-        if (!remaining.try_set(pushed_parents.len)) RUT_TRAP("Invalid route rollback parent count");
+        if (!remaining.try_set(pushed_links.len)) RUT_TRAP("Invalid route rollback link count");
         while (remaining != 0) {
-            const auto slot = remaining.max(one) - one;
-            remaining = slot;
-            auto& children = nodes[pushed_parents[slot.index()]].children;
-            range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> count;
-            if (!count.try_set(children.len)) RUT_TRAP("Invalid route rollback child count");
-            children.len = (count - one).to<decltype(children.len)>();
+            const auto link_slot = remaining.max(one) - one;
+            remaining = link_slot;
+            const PushedLink link = pushed_links[link_slot.index()];
+            if (link.prev_sibling == TrieNode::kInvalidNodeIdx) {
+                if (link.is_param)
+                    nodes[link.parent].first_param = TrieNode::kInvalidNodeIdx;
+                else
+                    nodes[link.parent].first_literal = TrieNode::kInvalidNodeIdx;
+            } else {
+                nodes[link.prev_sibling].next_sibling = TrieNode::kInvalidNodeIdx;
+            }
         }
         nodes.len = saved_nodes_len;
     };
@@ -143,18 +155,17 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
             rollback();
             return false;
         }
-        u16 child = find_child(cur, segs[seg_slot.index()]);
+        const Str seg = segs[seg_slot.index()];
+        const bool param = is_param_segment(seg);
+        u16 tail = TrieNode::kInvalidNodeIdx;
+        u16 child = find_child_with_tail(cur, seg, param, &tail);
         if (child == TrieNode::kInvalidNodeIdx) {
-            // Capacity pre-flight — no mutation if either cap would
-            // be exceeded. This avoids the usual "push succeeded,
-            // dangling node left behind" leak on a same-iteration
-            // failure.
-            if (nodes.len >= kMaxNodes || nodes[cur].children.full()) {
+            if (nodes.len >= kMaxNodes) {
                 rollback();
                 return false;
             }
             TrieNode nn{};
-            nn.segment = segs[seg_slot.index()];
+            nn.segment = seg;
             if (!nodes.push(nn)) {
                 rollback();
                 return false;
@@ -164,19 +175,17 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
                 rollback();
                 return false;
             }
-            if (!nodes[cur].children.push(child)) {
-                // Pre-flight above rules this out, but if a future
-                // FixedVec invariant change makes it reachable, fall
-                // into the full rollback so the pool stays clean.
+            if (!pushed_links.push(PushedLink{cur, tail, param})) {
                 rollback();
                 return false;
             }
-            if (!pushed_parents.push(cur)) {
-                // Unreachable: pushed_parents has the same cap as
-                // segs (kMaxPathSegments) and we push at most one
-                // entry per iteration. Roll back defensively anyway.
-                rollback();
-                return false;
+            if (tail == TrieNode::kInvalidNodeIdx) {
+                if (param)
+                    nodes[cur].first_param = child;
+                else
+                    nodes[cur].first_literal = child;
+            } else {
+                nodes[tail].next_sibling = child;
             }
         }
         cur = child;
@@ -187,45 +196,23 @@ bool RouteTrie::insert(Str path, u8 method_char, u16 route_idx) {
     if (nodes[cur].route_idx_by_method[slot] == TrieNode::kInvalidRoute) {
         nodes[cur].route_idx_by_method[slot] = route_idx;
     }
-    // Publish the parameter partition only after all fallible work succeeds.
-    // Until here every new child was merely appended, so rollback remains
-    // a simple pop and cannot corrupt an existing parameter prefix.
-    for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < pushed_parents.len; ++i) {
-        range_int<0, kMaxPathSegments> parent_slot;
-        if (!parent_slot.try_set(i.value()))
+    // Update backtracking flag after all fallible work succeeds.
+    for (range_int<0, __int128_t{kMaxPathSegments} + 1> i; i < pushed_links.len; ++i) {
+        range_int<0, kMaxPathSegments> link_slot;
+        if (!link_slot.try_set(i.value()))
             RUT_TRAP("RouteTrie recorded parent index exceeds capacity");
-        auto& parent = nodes[pushed_parents[parent_slot.index()]];
-        // This parent recorded a successful append before publication.
-        range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> child_count;
-        if (!child_count.try_set(parent.children.len))
-            RUT_TRAP("RouteTrie recorded an empty child list after append");
-        range_int<0, TrieNode::kMaxChildren> kLast;
-        if (!kLast.try_set((child_count - range_constant<1>()).value()))
-            RUT_TRAP("RouteTrie child slot exceeds capacity");
-        const u16 kChild = kLast.at(parent.children.data);
-        if (is_param_segment(nodes[kChild].segment)) {
-            range_int<0, TrieNode::kMaxChildren> destination = kLast;
-            while (destination > parent.children.param_count) {
-                range_int<0, TrieNode::kMaxChildren> source;
-                if (!source.try_set((destination - range_constant<1>()).value()))
-                    RUT_TRAP("RouteTrie child shift underflow");
-                destination.at(parent.children.data) = source.at(parent.children.data);
-                destination = source;
-            }
-            range_int<0, TrieNode::kMaxChildren> partition;
-            if (!partition.try_set(parent.children.param_count))
-                RUT_TRAP("RouteTrie parameter partition exceeds child capacity");
-            partition.at(parent.children.data) = kChild;
-            parent.children.param_count =
-                (partition + range_constant<1>()).to<decltype(parent.children.param_count)>();
+        const auto& parent = nodes[pushed_links[link_slot.index()].parent];
+        if (parent.first_param != TrieNode::kInvalidNodeIdx &&
+            (nodes[parent.first_param].next_sibling != TrieNode::kInvalidNodeIdx ||
+             parent.first_literal != TrieNode::kInvalidNodeIdx)) {
+            needs_backtracking_ = true;
         }
-        needs_backtracking_ |= parent.children.param_count != 0 && parent.children.len > 1;
     }
     for (range_int<0, __int128_t{kMaxPathSegments} + 2> i; i < visited.len; ++i) {
         range_int<0, __int128_t{kMaxPathSegments} + 1> visited_slot;
         if (!visited_slot.try_set(i.value()))
             RUT_TRAP("RouteTrie visited index exceeds path capacity");
-        nodes[visited[visited_slot.index()]].children.method_mask |= method_bit;
+        nodes[visited[visited_slot.index()]].method_mask |= method_bit;
     }
     method_mask_ |= method_bit;
     return true;
@@ -294,7 +281,7 @@ u16 RouteTrie::match_key(Str path,
             }
             // A leaf already decides this prefix match. Never scan the suffix
             // or tokenize unrelated segments after an early mismatch.
-            if (node.children.empty()) break;
+            if (!node.has_children()) break;
             const auto path_last = path.len - range_constant<1>();
             range_int<0, INT64_MAX> pos_byte;
             while (pos_byte.try_set_at_most(position, path_last) &&
@@ -307,8 +294,15 @@ u16 RouteTrie::match_key(Str path,
                 position = pos_byte + range_constant<1>();
             // The scan starts at kStart and only advances toward path.len.
             const Str kValue = path.slice(kStart.value(), position.value());
-            const u16 kChild =
-                node.children.len == 1 ? node.children[0] : find_child(current, kValue);
+            u16 kChild = TrieNode::kInvalidNodeIdx;
+            if (node.first_param != TrieNode::kInvalidNodeIdx) {
+                kChild = node.first_param;
+            } else if (node.first_literal != TrieNode::kInvalidNodeIdx &&
+                       nodes[node.first_literal].next_sibling == TrieNode::kInvalidNodeIdx) {
+                kChild = node.first_literal;
+            } else {
+                kChild = find_literal_child(current, kValue);
+            }
             if (kChild == TrieNode::kInvalidNodeIdx) break;
             const Str kName = nodes[kChild].segment;
             if (is_param_segment(kName)) {
@@ -335,11 +329,12 @@ u16 RouteTrie::match_key(Str path,
     // Keep only the active DFS path, not a node-pool-sized collection of
     // copied capture arrays. Each pushed frame is initialized before reading.
     struct Frame {
-        u16 node;
-        u32 depth;
-        u32 next_child;
-        u32 static_segments;
-        u64 static_mask;
+        u16 node = 0;
+        u16 next_param = TrieNode::kInvalidNodeIdx;
+        decltype(out_param_cap) depth = 0;
+        decltype(out_param_cap) static_segments = 0;
+        u64 static_mask = 0;
+        bool entered = false;
     };
     FixedVec<Frame, range_int{kMaxPathSegments}.template to<i64>() + 1> stack;
     [[maybe_unused]] const bool kPushed = stack.push(Frame{});
@@ -393,7 +388,9 @@ u16 RouteTrie::match_key(Str path,
         if (!stack_count.try_set(stack.len)) RUT_TRAP("RouteTrie stack exceeds path capacity");
         Frame& frame = stack[(stack_count - range_constant<1>()).index()];
         const auto& node = nodes[frame.node];
-        if (frame.next_child == 0) {
+        if (!frame.entered) {
+            frame.entered = true;
+            frame.next_param = node.first_param;
             consider(pick_terminal(node, want_slot),
                      frame.depth,
                      frame.static_segments,
@@ -409,9 +406,7 @@ u16 RouteTrie::match_key(Str path,
             }
             // Visit the literal first, then parameter children in insertion
             // order, preserving the original tie-breaking traversal order.
-            frame.next_child = 1;
-            const u16 kLiteral =
-                find_child(frame.node, segs[frame.depth], node.children.param_count);
+            const u16 kLiteral = find_literal_child(frame.node, segs[frame.depth]);
             if (kLiteral != TrieNode::kInvalidNodeIdx) {
                 u32 depth;
                 u32 static_segments;
@@ -426,27 +421,26 @@ u16 RouteTrie::match_key(Str path,
                     (mask_depth.try_set(depth)
                          ? bit_mask_at<unsigned long long>(range_constant<63>() - mask_depth)
                          : 0ull);
-                [[maybe_unused]] const bool kOk =
-                    stack.push(Frame{kLiteral, depth, 0, static_segments, kMask});
+                [[maybe_unused]] const bool kOk = stack.push(Frame{
+                    kLiteral, TrieNode::kInvalidNodeIdx, depth, static_segments, kMask, false});
                 continue;
             }
         }
         bool descended = false;
-        while (frame.next_child <= node.children.param_count) {
-            range_int<1, __int128_t{TrieNode::kMaxChildren} + 1> child_slot;
-            if (!child_slot.try_set(frame.next_child)) return TrieNode::kInvalidRoute;
-            frame.next_child = (child_slot + range_constant<1>()).to<decltype(frame.next_child)>();
-            range_int<0, TrieNode::kMaxChildren> child_index;
-            if (!child_index.try_set((child_slot - range_constant<1>()).value()))
-                return TrieNode::kInvalidRoute;
-            const u16 kChild = child_index.at(node.children.data);
-            if ((nodes[kChild].children.method_mask & kEligibleMethods) == 0) continue;
+        while (frame.next_param != TrieNode::kInvalidNodeIdx) {
+            const u16 kChild = frame.next_param;
+            frame.next_param = nodes[kChild].next_sibling;
+            if ((nodes[kChild].method_mask & kEligibleMethods) == 0) continue;
             u32 depth;
             depth = 0;
             if (!(range_int{frame.depth} + range_int<1, 2>{}).to(&depth))
                 return TrieNode::kInvalidRoute;
-            [[maybe_unused]] const bool kOk =
-                stack.push(Frame{kChild, depth, 0, frame.static_segments, frame.static_mask});
+            [[maybe_unused]] const bool kOk = stack.push(Frame{kChild,
+                                                               TrieNode::kInvalidNodeIdx,
+                                                               depth,
+                                                               frame.static_segments,
+                                                               frame.static_mask,
+                                                               false});
             descended = true;
             break;
         }

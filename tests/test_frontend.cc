@@ -2934,41 +2934,42 @@ TEST(frontend, lex_token_capacity_boundaries_are_exact) {
         CHECK_EQ(result->tokens[4095].col, source_end_column(source.size()));
     }
 
+    constexpr u64 kCap = LexedTokens::kMaxTokens;
     {
-        const std::string source = make_ident_stream(6143);
-        auto result = lex({source.data(), static_cast<u32>(source.size())});
+        const std::string source = make_ident_stream(kCap - 1);
+        auto result = lex({source.data(), test::checked_test_integer<i64>(source.size())});
         REQUIRE(result);
-        CHECK_EQ(result->tokens.len, 6144u);  // 6143 identifiers + EOF
-        CHECK(result->tokens[6143].type == TokenType::Eof);
-        CHECK_EQ(result->tokens[6143].start, static_cast<u32>(source.size()));
-        CHECK_EQ(result->tokens[6143].end, static_cast<u32>(source.size()));
-        CHECK_EQ(result->tokens[6143].line, 1u);
-        CHECK_EQ(result->tokens[6143].col, source_end_column(source.size()));
+        CHECK_EQ(result->tokens.len, kCap);  // (kCap - 1) identifiers + EOF
+        CHECK(result->tokens[kCap - 1].type == TokenType::Eof);
+        CHECK_EQ(result->tokens[kCap - 1].start, source.size());
+        CHECK_EQ(result->tokens[kCap - 1].end, source.size());
+        CHECK_EQ(result->tokens[kCap - 1].line, 1u);
+        CHECK_EQ(result->tokens[kCap - 1].col, source_end_column(source.size()));
     }
 
     {
-        const std::string source = make_ident_stream(6144);
-        auto result = lex({source.data(), static_cast<u32>(source.size())});
+        const std::string source = make_ident_stream(kCap);
+        auto result = lex({source.data(), test::checked_test_integer<i64>(source.size())});
         REQUIRE(!result);
         CHECK_FALSE(result.has_value());
         CHECK(result.error().code == FrontendError::TooManyTokens);
-        CHECK_EQ(result.error().span.start, static_cast<u32>(source.size()));
-        CHECK_EQ(result.error().span.end, static_cast<u32>(source.size()));
+        CHECK_EQ(result.error().span.start, source.size());
+        CHECK_EQ(result.error().span.end, source.size());
         CHECK_EQ(result.error().span.line, 1u);
         CHECK_EQ(result.error().span.col, source_end_column(source.size()));
     }
 
     {
-        const std::string source = make_ident_stream(6145);
-        auto result = lex({source.data(), static_cast<u32>(source.size())});
+        const std::string source = make_ident_stream(kCap + 1);
+        auto result = lex({source.data(), test::checked_test_integer<i64>(source.size())});
         REQUIRE(!result);
         CHECK_FALSE(result.has_value());
         CHECK(result.error().code == FrontendError::TooManyTokens);
-        // The 6145th one-character identifier starts after 6144 "a " pairs.
-        CHECK_EQ(result.error().span.start, 12288u);
-        CHECK_EQ(result.error().span.end, 12289u);
+        // The (kCap + 1)th one-character identifier starts after kCap "a " pairs.
+        CHECK_EQ(result.error().span.start, kCap * 2);
+        CHECK_EQ(result.error().span.end, kCap * 2 + 1);
         CHECK_EQ(result.error().span.line, 1u);
-        CHECK_EQ(result.error().span.col, 12289u);
+        CHECK_EQ(result.error().span.col, kCap * 2 + 1);
     }
 }
 
@@ -59014,7 +59015,9 @@ TEST(frontend, analyze_lookup_caps_functions_and_aliases_with_explicit_ast_limit
               " { return 200 } else { return 500 }\n}\n";
     auto tokens = lex(lit(source.c_str()));
     REQUIRE(tokens);
-    CHECK_FALSE(parse_file(tokens.value()));
+    AstLimits low_limits{};
+    low_limits.max_items = 256;
+    CHECK_FALSE(parse_file(tokens.value(), low_limits));
     AstLimits limits{};
     limits.max_items = AstFile::kMaxItemsCap;
     auto parsed = parse_file(tokens.value(), limits);

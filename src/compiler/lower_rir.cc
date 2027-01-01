@@ -6041,7 +6041,9 @@ template <typename Predicate>
     // A local can add its initializer shape, and each block has up to three
     // inline terminator values that need not have entries in function.values.
     i64 scalar_error_carrier_cap = mir.type_shapes.len;
-    const i64 function_count = range_int{mir.functions.len}.value();
+    range_int<0, MirModule::kMaxFunctions + 1> fn_count;
+    if (!fn_count.try_set(mir.functions.len)) return frontend_error(FrontendError::TooManyItems);
+    const i64 function_count = fn_count.value();
     for (::safecpp::range_int<0> i; i < function_count; ++i) {
         i64 local_slots = 0;
         i64 terminator_slots = 0;
@@ -6065,7 +6067,10 @@ template <typename Predicate>
         return frontend_error(FrontendError::TooManyItems);
     range_int<0, 0x1'0000'0000LL> struct_cap;
     if (!struct_cap.try_set(struct_cap_value)) return frontend_error(FrontendError::TooManyItems);
-    if (!out.init(mir.functions.len == 0 ? 1 : mir.functions.len, struct_cap.value()))
+    using FuncCap = decltype(out.module.func_count);
+    const auto init_func_cap =
+        fn_count.value() == 0 ? range_constant<1>().to<FuncCap>() : fn_count.to<FuncCap>();
+    if (!out.init(init_func_cap, struct_cap.value()))
         return frontend_error(FrontendError::OutOfMemory);
 
     rir::Builder b{};

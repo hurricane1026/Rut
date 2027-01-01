@@ -2303,7 +2303,7 @@ struct BlockPlan {
     bool invalid_redirect_policy = false;
     bool invalid_forward_path = false;
     Diagnostic forward_path_error{};
-    const u32 kRouteCount = standalone_route == nullptr ? module.routes.len : 1;
+    const i64 kRouteCount = standalone_route == nullptr ? module.routes.len : 1;
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < kRouteCount; ++i) {
         const HirRoute& source_route =
             standalone_route == nullptr ? module.routes.data[i.index()] : *standalone_route;

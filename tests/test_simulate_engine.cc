@@ -1715,7 +1715,7 @@ TEST(simulate_engine, build_module_names_all_maximum_routes) {
     REQUIRE(build_module_from_manifest(manifest, ctx));
     CHECK_EQ(ctx.module.func_count, Manifest::kMaxRoutes);
     CHECK(ctx.module.functions[0].name.eq(lit_str("route_0")));
-    CHECK(ctx.module.functions[Manifest::kMaxRoutes - 1].name.eq(lit_str("route_127")));
+    CHECK(ctx.module.functions[Manifest::kMaxRoutes - 1].name.eq(lit_str("route_1023")));
     ctx.destroy();
 }
 

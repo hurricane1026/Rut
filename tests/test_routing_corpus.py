@@ -194,7 +194,7 @@ class ComparisonGateTests(unittest.TestCase):
         self.assertTrue(comparison.validate(matrix, rows))
         for row in rows:
             if row["engine"] == "rut":
-                row.update(state="unsupported", reason="Rut currently supports at most 128 routes")
+                row.update(state="unsupported", reason="Rut currently supports at most 1024 routes")
         self.assertEqual(comparison.validate(matrix, rows), [])
 
     def test_rut_exact_contract_is_explicitly_unsupported(self):

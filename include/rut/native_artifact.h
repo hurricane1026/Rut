@@ -37,8 +37,10 @@ constexpr u64 kMagic = 0x5255544e41544956ull;
 // Version 49 records the fixed POST-to-PUT forwarding flag.
 // Version 50 expands static upstreams to 16 backends and maps backend selection separately.
 // Version 51 expands RouteConfig::kMaxUpstreams and RouteConfig::kMaxHostScopes to 128.
-using ArtifactVersion = u32;  // RUT_32BIT: ABI version 51 stores this field in four bytes.
-constexpr ArtifactVersion kVersion = 51;
+// Version 52 decouples RouteTrie TrieNode from kMaxRoutes and raises RouteConfig::kMaxRoutes to
+// 1024.
+using ArtifactVersion = u32;  // RUT_32BIT: ABI version 52 stores this field in four bytes.
+constexpr ArtifactVersion kVersion = 52;
 struct StreamHeader {
     u64 magic;
     u32 version;

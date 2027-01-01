@@ -2168,7 +2168,7 @@ struct HirModule {
     static constexpr u32 kMaxProtocols = 32;
     static constexpr u32 kMaxConformances = 64;
     static constexpr u32 kMaxImpls = 64;
-    static constexpr i64 kMaxRoutes = 128;
+    static constexpr u64 kMaxRoutes = 1024;
     // Timers compile to routes (is_timer flag) to reuse route→MIR→codegen, but are
     // registered into RouteConfig.timers[] (a separate kMaxTimers table) at load,
     // so they must NOT consume HTTP-route capacity. The routes vector is sized to
@@ -2216,7 +2216,7 @@ struct HirModule {
     FixedVec<HirImpl, kMaxImpls> impls;
     FixedVec<HirGuardMatchArm, kMaxGuardMatchArms> guard_match_arms;
     // Holds HTTP routes (≤kMaxRoutes) plus synthesized timer routes (≤kMaxTimers).
-    FixedVec<HirRoute, kMaxRoutes + kMaxTimers> routes;
+    LazyMappedVec<HirRoute, kMaxRoutes + kMaxTimers> routes;
     FixedVec<HirTypeShape, kMaxTypeShapes> type_shapes;
     std::deque<std::string> owned_strings;
     HirGeneratedNames* generated_names = nullptr;

@@ -4181,6 +4181,24 @@ TEST(envoy_convert, sixty_four_clusters_lower_and_compile_through_rut_compiler) 
     CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
 }
 
+TEST(envoy_convert, twenty_prefix_routes_lower_and_compile_through_rut_compiler) {
+    // Exercise 20 prefix routes in one vhost under the raised kMaxRoutes = 1024
+    // and LexedTokens::kMaxTokens = 16384 ceilings.
+    std::string routes = "[";
+    for (int r = 0; r < 19; ++r) {
+        routes += "{\"match\":{\"prefix\":\"/svc" + std::to_string(r) +
+                  "/\"},\"route\":{\"cluster\":\"c0\",\"timeout\":\"0s\"}},";
+    }
+    routes += "{\"match\":{\"prefix\":\"/\"},\"route\":{\"cluster\":\"c0\",\"timeout\":\"0s\"}}]";
+    const std::string text = route_list_json(routes, "[" + cluster_json("c0", 9652) + "]");
+    static envoy::JsonDocument doc;
+    auto parsed = envoy::parse_bootstrap_json(str(text), doc);
+    REQUIRE(parsed);
+    auto* lowered = lower_heap(parsed.value());
+    REQUIRE(*lowered);
+    CHECK(compile_emitted_rut_through_rir(lowered->value().view()));
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: test_envoy_convert <path to rut-envoy-convert> [test options]\n");
