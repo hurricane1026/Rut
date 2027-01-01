@@ -4898,7 +4898,7 @@ TEST(http2_client, decoded_header_capacity_for_response_and_trailers) {
             c.init_client();
             c.on_trailers = on_headers;
             REQUIRE(c.open_stream(1));
-            u8 in[1024], out[128];
+            u8 in[4096], out[128];
             i64 written = 0;
             Http2Settings settings;
             settings.set_defaults();
@@ -4932,6 +4932,86 @@ TEST(http2_client, decoded_header_capacity_for_response_and_trailers) {
                 CHECK_EQ(memcmp(out, expected, sizeof(expected)), 0);
             }
         }
+    }
+}
+
+TEST(http2_client, hundred_headers_request_and_response) {
+    // Verify 100 headers (matching Envoy's default max_headers_count) decode cleanly on both
+    // server-side HTTP/2 requests and client-side HTTP/2 responses.
+    constexpr i64 kCount = 100;
+    char names[kCount][8];
+    hpack::Header fields[kCount];
+    for (::safecpp::range_int<0, kCount + 1> i; i < kCount; ++i) {
+        names[i.index()][0] = 'x';
+        names[i.index()][1] = '-';
+        names[i.index()][2] =
+            test::checked_test_sum<char>('a', divide_const<26u>(i.to<unsigned>()));
+        names[i.index()][3] =
+            test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
+        names[i.index()][4] = '\0';
+        fields[i.index()] = {{names[i.index()], 4}, {"v", 1}};
+    }
+
+    // 1. Client-side HTTP/2 response with 100 headers (:status + 99 regular headers).
+    {
+        fields[0] = {{":status", 7}, {"200", 3}};
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        c.init_client();
+        REQUIRE(c.open_stream(1));
+        u8 in[4096], out[128];
+        i64 written = 0;
+        Http2Settings settings;
+        settings.set_defaults();
+        const auto initial = write_settings_frame(in, settings);
+        REQUIRE_FALSE(c.process(in, initial.value(), out, sizeof(out), &written, &cap).close);
+        const i64 length = http2_write_headers(in, sizeof(in), 1, fields, kCount, true);
+        REQUIRE_GT(length, 0);
+        const auto result = c.process(in, length, out, sizeof(out), &written, &cap);
+        CHECK_EQ(result.consumed, length);
+        CHECK_FALSE(result.close);
+        CHECK_EQ(cap.headers_calls, 1u);
+        CHECK_EQ(cap.nh, kCount);
+        CHECK(cap.end_stream);
+        CHECK(name_is(cap, 0, ":status"));
+    }
+
+    // 2. Server-side HTTP/2 request with 100 headers (4 pseudo-headers + 96 regular headers)
+    //    and mapping into ParsedRequest.
+    {
+        fields[0] = {{":method", 7}, {"GET", 3}};
+        fields[1] = {{":path", 5}, {"/hundred", 8}};
+        fields[2] = {{":scheme", 7}, {"https", 5}};
+        fields[3] = {{":authority", 10}, {"example.com", 11}};
+        Http2Conn c;
+        Capture cap;
+        setup(c, cap);
+        u8 in[4096], out[256];
+        i64 written = 0;
+        Http2Settings settings;
+        settings.set_defaults();
+        u8 settings_frame[64];
+        const auto settings_len = write_settings_frame(settings_frame, settings);
+        const i64 hdr_len = http2_write_headers(in, sizeof(in), 1, fields, kCount, true);
+        REQUIRE_GT(hdr_len, 0);
+        const auto r1 =
+            c.process(kClientPreface, kClientPrefaceLen, out, sizeof(out), &written, &cap);
+        REQUIRE_FALSE(r1.close);
+        const auto r2 =
+            c.process(settings_frame, settings_len.value(), out, sizeof(out), &written, &cap);
+        REQUIRE_FALSE(r2.close);
+        const auto r3 = c.process(in, hdr_len, out, sizeof(out), &written, &cap);
+        CHECK_EQ(r3.consumed, hdr_len);
+        CHECK_FALSE(r3.close);
+        CHECK_EQ(cap.headers_calls, 1u);
+        CHECK_EQ(cap.nh, kCount);
+        CHECK(cap.end_stream);
+
+        ParsedRequest req{};
+        REQUIRE(h2_headers_to_request(fields, kCount, &req));
+        // 96 regular headers + synthesized Host from :authority = 97 headers.
+        CHECK_EQ(req.header_count, 97u);
     }
 }
 

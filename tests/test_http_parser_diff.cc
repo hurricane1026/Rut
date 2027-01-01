@@ -19,7 +19,7 @@ using namespace rut;
 namespace {
 
 constexpr size_t kMaxDiffBuf = 1024;
-constexpr size_t kMaxOracleHeaders = range_int{kMaxHeaders}.to_u64();
+constexpr size_t kMaxOracleHeaders = range_constant<kMaxHeaders>().to_u64();
 using DiffLen = range_int<0, __int128_t{kMaxDiffBuf} + 1>;
 using DiffIdx = range_int<0, kMaxDiffBuf>;
 

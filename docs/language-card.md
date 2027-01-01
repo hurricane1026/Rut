@@ -603,7 +603,7 @@ return resp
 
 Unwrap the result of `req.getAll` before reading `.count` or using `.get(index)`.
 Indexing starts at zero and returns `nil` outside the collection. The request
-view used by `getAll` is limited to 64 header fields. The collection copies its
+view used by `getAll` is limited to 128 header fields. The collection copies its
 values into the existing request arena and shares its allocation budget.
 
 `req.queryAll("tags")` requires a nonempty literal raw query key. Keys are

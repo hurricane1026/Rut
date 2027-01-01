@@ -1579,14 +1579,13 @@ TEST(Edge, MaxHeaders) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = 'H';
         test::append_test_byte(buf, pos) =
-            test::checked_test_sum<u8>('0', divide_const<10u>(i.to<unsigned>()));
+            test::checked_test_sum<u8>('A', divide_const<26u>(i.to<unsigned>()));
         test::append_test_byte(buf, pos) =
-            test::checked_test_sum<u8>('0', remainder_const<10u>(i.to<unsigned>()));
+            test::checked_test_sum<u8>('A', remainder_const<26u>(i.to<unsigned>()));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -1600,7 +1599,7 @@ TEST(Edge, MaxHeaders) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.header_count, 64u);
+    CHECK_EQ(req.header_count, kMaxHeaders);
 }
 
 TEST(Edge, TooManyHeaders) {
@@ -1610,14 +1609,13 @@ TEST(Edge, TooManyHeaders) {
     u32 rl_len = sizeof(rl) - 1;
     test::append_test_bytes(buf, pos, rl, rl_len);
 
-    for (::safecpp::range_int<0, 66> i; i < 65; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 2> i; i < kMaxHeaders + 1; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
-        test::append_test_byte(buf, pos) = 'H';
         test::append_test_byte(buf, pos) =
-            test::checked_test_sum<u8>('0', divide_const<10u>(i.to<unsigned>()));
+            test::checked_test_sum<u8>('A', divide_const<26u>(i.to<unsigned>()));
         test::append_test_byte(buf, pos) =
-            test::checked_test_sum<u8>('0', remainder_const<10u>(i.to<unsigned>()));
+            test::checked_test_sum<u8>('A', remainder_const<26u>(i.to<unsigned>()));
         test::append_test_byte(buf, pos) = ':';
         test::append_test_byte(buf, pos) = ' ';
         test::append_test_byte(buf, pos) = 'v';
@@ -2416,7 +2414,7 @@ TEST(NginxHeaders, LargeNumberOfHeaders) {
     HttpParser parser;
     ParsedRequest req;
     // nginx default large_client_header_buffers: 4 × 8k
-    // Test with 50 headers (within our 64 limit)
+    // Test with 50 headers (within our kMaxHeaders limit)
     u8 buf[8192];
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
@@ -3599,12 +3597,67 @@ TEST(URIChars, LongQueryString) {
 // TEST SUITE: Header count boundary
 // ============================================================================
 
-TEST(HeaderCount, Exactly63) {
+TEST(HeaderCount, Exactly100RequestAndResponse) {
+    constexpr u64 kEnvoyDefaultHeaders = 100;
+    {
+        u8 buf[8192];
+        i64 pos = 0;
+        const char rl[] = "GET / HTTP/1.1\r\n";
+        test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
+        for (::safecpp::range_int<0, 101> i; i < kEnvoyDefaultHeaders; ++i) {
+            test::append_test_byte(buf, pos) = 'X';
+            test::append_test_byte(buf, pos) = '-';
+            test::append_test_byte(buf, pos) =
+                test::checked_test_sum<u8>('A', divide_const<26u>(i.to<unsigned>()));
+            test::append_test_byte(buf, pos) =
+                test::checked_test_sum<u8>('A', remainder_const<26u>(i.to<unsigned>()));
+            const char val[] = ": v\r\n";
+            test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
+        }
+        test::append_test_byte(buf, pos) = '\r';
+        test::append_test_byte(buf, pos) = '\n';
+
+        HttpParser parser;
+        ParsedRequest req;
+        auto s = parse_raw(buf, pos, &req, &parser);
+        CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+        CHECK_EQ(req.header_count, kEnvoyDefaultHeaders);
+    }
+    {
+        u8 buf[8192];
+        i64 pos = 0;
+        const char sl[] = "HTTP/1.1 200 OK\r\n";
+        test::append_test_bytes(buf, pos, sl, sizeof(sl) - 1);
+        for (::safecpp::range_int<0, 101> i; i < kEnvoyDefaultHeaders; ++i) {
+            test::append_test_byte(buf, pos) = 'X';
+            test::append_test_byte(buf, pos) = '-';
+            test::append_test_byte(buf, pos) =
+                test::checked_test_sum<u8>('A', divide_const<26u>(i.to<unsigned>()));
+            test::append_test_byte(buf, pos) =
+                test::checked_test_sum<u8>('A', remainder_const<26u>(i.to<unsigned>()));
+            const char val[] = ": v\r\n";
+            test::append_test_bytes(buf, pos, val, sizeof(val) - 1);
+        }
+        test::append_test_byte(buf, pos) = '\r';
+        test::append_test_byte(buf, pos) = '\n';
+
+        HttpResponseParser parser;
+        parser.reset();
+        ParsedResponse resp;
+        resp.reset();
+        auto s = parser.parse(buf, pos, &resp);
+        CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
+        CHECK_EQ(resp.header_count, kEnvoyDefaultHeaders);
+        CHECK(!resp.headers_truncated);
+    }
+}
+
+TEST(HeaderCount, ExactlyMaxMinusOne) {
     u8 buf[8192];
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (::safecpp::range_int<0, 64> i; i < 63; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders}> i; i < kMaxHeaders - 1; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) =
@@ -3621,15 +3674,15 @@ TEST(HeaderCount, Exactly63) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.header_count, 63u);
+    CHECK_EQ(req.header_count, kMaxHeaders - 1);
 }
 
-TEST(HeaderCount, Exactly64) {
+TEST(HeaderCount, ExactlyMax) {
     u8 buf[8192];
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (::safecpp::range_int<0, 65> i; i < 64; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) =
@@ -3646,15 +3699,15 @@ TEST(HeaderCount, Exactly64) {
     ParsedRequest req;
     auto s = parse_raw(buf, pos, &req, &parser);
     CHECK_EQ(static_cast<u8>(s), static_cast<u8>(ParseStatus::Complete));
-    CHECK_EQ(req.header_count, 64u);
+    CHECK_EQ(req.header_count, kMaxHeaders);
 }
 
-TEST(HeaderCount, Exactly65Rejected) {
+TEST(HeaderCount, ExactlyMaxPlusOneRejected) {
     u8 buf[8192];
     u32 pos = 0;
     const char rl[] = "GET / HTTP/1.1\r\n";
     test::append_test_bytes(buf, pos, rl, sizeof(rl) - 1);
-    for (::safecpp::range_int<0, 66> i; i < 65; ++i) {
+    for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 2> i; i < kMaxHeaders + 1; ++i) {
         test::append_test_byte(buf, pos) = 'X';
         test::append_test_byte(buf, pos) = '-';
         test::append_test_byte(buf, pos) =
@@ -4306,9 +4359,12 @@ TEST(response_parser, headers_truncated_flag) {
         test::append_test_bytes(out, o, status, sizeof(status) - 1);
         for (::safecpp::range_int<0> i; i < n; ++i) {
             test::append_test_bytes(out, o, name, sizeof(name) - 1);
-            if (i >= 10)
+            if (i >= 100)
                 test::append_test_byte(out, o) =
-                    test::checked_test_sum<char>('0', divide_const<10u>(i.to_u64()));
+                    test::checked_test_sum<char>('0', divide_const<100u>(i.to_u64()));
+            if (i >= 10)
+                test::append_test_byte(out, o) = test::checked_test_sum<char>(
+                    '0', remainder_const<10u>(divide_const<10u>(i.to_u64())));
             test::append_test_byte(out, o) =
                 test::checked_test_sum<char>('0', remainder_const<10u>(i.to_u64()));
             test::append_test_bytes(out, o, value, sizeof(value) - 1);
@@ -5083,7 +5139,7 @@ TEST(parser_security, h1_method_capacity_and_64byte_simd_lane_boundaries) {
         CHECK_EQ(req.path_canon.len.value(), 0);
     }
 
-    // 2. Exact kMaxHeaders (64) vs kMaxHeaders + 1 (65) on request & response.
+    // 2. Exact kMaxHeaders (128) vs kMaxHeaders + 1 (129) on request & response.
     {
         constexpr auto kMaxHeadersVal = range_constant<kMaxHeaders>();
         constexpr auto kReqSlots = checked_index_range<kMaxHeaders>::constant<kMaxHeaders>();
