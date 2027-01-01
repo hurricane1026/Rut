@@ -1,0 +1,176 @@
+{
+  "_format_version": "3.0",
+  "upstreams": [
+    {
+      "name": "orders-pool",
+      "algorithm": "round-robin",
+      "host_header": "orders-pool:80",
+      "targets": [
+        { "target": "127.0.0.1:9001", "weight": 3 },
+        { "target": "127.0.0.1:9002", "weight": 1 },
+        { "target": "127.0.0.1:9003", "weight": 0 }
+      ]
+    },
+    {
+      "name": "tenant-pool",
+      "algorithm": "consistent-hashing",
+      "hash_on": "header",
+      "hash_on_header": "X-Tenant-ID",
+      "targets": [
+        { "target": "127.0.0.1:9101", "weight": 100 },
+        { "target": "127.0.0.1:9102", "weight": 100 }
+      ]
+    }
+  ],
+  "consumers": [
+    {
+      "username": "alice",
+      "custom_id": "cust-001",
+      "keyauth_credentials": [{ "key": "alice-secret" }],
+      "acls": [{ "group": "orders" }]
+    },
+    {
+      "username": "bob",
+      "custom_id": "cust-002",
+      "keyauth_credentials": [{ "key": "bob-secret" }],
+      "acls": [{ "group": "readonly" }]
+    }
+  ],
+  "services": [
+    {
+      "name": "orders",
+      "host": "orders-pool",
+      "port": 80,
+      "plugins": [
+        {
+          "name": "request-transformer",
+          "config": {
+            "remove": { "headers": ["X-Policy"] },
+            "add": { "headers": ["X-Policy:service"] }
+          }
+        },
+        {
+          "name": "response-transformer",
+          "config": {
+            "remove": { "headers": ["X-Internal", "X-Powered-By"] },
+            "add": { "headers": ["X-Powered-By:Rut-Kong"] }
+          }
+        }
+      ],
+      "routes": [
+        {
+          "name": "orders-api",
+          "hosts": ["shop.example.test"],
+          "paths": ["/api/orders/"],
+          "methods": ["GET"],
+          "strip_path": true,
+          "preserve_host": true,
+          "plugins": [
+            { "name": "key-auth", "config": { "key_names": ["apikey"], "key_in_query": false, "hide_credentials": true } },
+            { "name": "acl", "config": { "allow": ["orders"] } },
+            { "name": "ip-restriction", "config": { "allow": ["127.0.0.0/8"] } },
+            {
+              "name": "cors",
+              "config": {
+                "origins": ["https://app.example.com"],
+                "methods": ["GET", "POST"],
+                "credentials": true,
+                "max_age": 600
+              }
+            },
+            {
+              "name": "correlation-id",
+              "config": {
+                "header_name": "X-Request-ID",
+                "generator": "uuid",
+                "echo_downstream": false
+              }
+            }
+          ]
+        },
+        {
+          "name": "orders-override",
+          "hosts": ["shop.example.test"],
+          "paths": ["/api/override"],
+          "methods": ["GET", "POST"],
+          "strip_path": false,
+          "plugins": [
+            {
+              "name": "request-transformer",
+              "config": {
+                "remove": { "headers": ["X-Policy"] },
+                "add": { "headers": ["X-Policy:route"] }
+              }
+            }
+          ]
+        },
+        {
+          "name": "orders-admin-blocked",
+          "hosts": ["shop.example.test"],
+          "paths": ["/api/admin"],
+          "methods": ["GET", "POST"],
+          "plugins": [
+            { "name": "request-termination", "config": { "status_code": 403, "body": "blocked" } }
+          ]
+        },
+        {
+          "name": "orders-limited",
+          "hosts": ["shop.example.test"],
+          "paths": ["/api/limited"],
+          "methods": ["GET"],
+          "strip_path": false,
+          "plugins": [
+            { "name": "rate-limiting", "config": { "minute": 60, "policy": "local", "limit_by": "ip" } }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "catalog-cache",
+      "url": "http://127.0.0.1:9200",
+      "routes": [
+        {
+          "name": "cached-catalog",
+          "hosts": ["shop.example.test"],
+          "paths": ["/api/catalog"],
+          "methods": ["GET"],
+          "strip_path": false,
+          "preserve_host": true,
+          "plugins": [
+            { "name": "proxy-cache", "config": { "cache_ttl": 30, "strategy": "memory" } }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "tenants",
+      "host": "tenant-pool",
+      "routes": [
+        {
+          "name": "tenant-hash",
+          "hosts": ["tenants.example.test"],
+          "paths": ["/v1/items"],
+          "headers": { "X-Variant": ["blue"] },
+          "strip_path": true,
+          "preserve_host": true
+        }
+      ]
+    },
+    {
+      "name": "fallback",
+      "url": "http://127.0.0.1:9300",
+      "plugins": [
+        {
+          "name": "request-transformer",
+          "config": {
+            "remove": { "headers": ["X-Policy"] },
+            "add": { "headers": ["X-Policy:global"] }
+          }
+        }
+      ],
+      "routes": [
+        { "name": "root-fallback", "hosts": ["shop.example.test"], "methods": ["GET", "POST"], "paths": ["/"], "strip_path": false }
+      ]
+    }
+  ]
+}

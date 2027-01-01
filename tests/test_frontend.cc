@@ -15559,9 +15559,11 @@ route {
     }
     REQUIRE_EQ(function_effects, 3u);
     REQUIRE_EQ(hir->routes.len, 1u);
-    REQUIRE_EQ(hir->routes[0].locals.len, 3u);
-    REQUIRE(hir->routes[0].locals[0].init.lhs != nullptr);
-    CHECK_EQ(hir->routes[0].locals[0].init.lhs->kind, HirExprKind::ReqPath);
+    REQUIRE_EQ(hir->routes[0].locals.len, 0u);
+    REQUIRE_EQ(hir->routes[0].response_commit_effects.len, 3u);
+    const auto first_effect_idx = hir->routes[0].response_commit_effects[0];
+    REQUIRE(hir->routes[0].exprs[first_effect_idx].lhs != nullptr);
+    CHECK_EQ(hir->routes[0].exprs[first_effect_idx].lhs->kind, HirExprKind::ReqPath);
     CHECK(hir->routes[0].control.direct_term.commit_response_mutations);
     CHECK(hir->routes[0].guards[0].fail_term.commit_response_mutations);
 
@@ -15588,10 +15590,59 @@ route {
                                  block.insts[ii.index()].op == rir::Opcode::RespCommitHeaders);
         }
     }
-    CHECK_EQ(sets, 1u);
-    CHECK_EQ(adds, 1u);
-    CHECK_EQ(removes, 1u);
+    CHECK_EQ(sets, 2u);
+    CHECK_EQ(adds, 2u);
+    CHECK_EQ(removes, 2u);
     CHECK_EQ(commits, 2u);
+    rir.destroy();
+}
+
+TEST(frontend, chain_after_pure_effects_do_not_consume_route_locals) {
+    const char* src = R"rut(
+upstream api at "127.0.0.1:9000"
+func after_many(_ req: i32, _ resp: Response) -> i32 {
+    resp.set("Access-Control-Allow-Origin", "https://app.example.com")
+    resp.set("Access-Control-Allow-Methods", "GET, POST")
+    resp.set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+    resp.set("Access-Control-Max-Age", "600")
+    resp.set("Access-Control-Allow-Credentials", "true")
+    resp.remove("X-Internal")
+    resp.set("X-Powered-By", "Rut-Kong")
+    resp.set("X-Frame-Options", "DENY")
+    resp.set("X-Content-Type-Options", "nosniff")
+    resp.set("X-Request-ID", req.header("X-Request-ID"))
+    0
+}
+chain stacked { after after_many(req, resp) }
+route GET "/stacked" use chain stacked {
+    let a = req.header("X-A").or("")
+    let b = req.header("X-B").or("")
+    let c = req.header("X-C").or("")
+    let d = req.header("X-D").or("")
+    req.remove("X-Old-1")
+    req.remove("X-Old-2")
+    req.set("X-Out-A", a)
+    req.set("X-Out-B", b)
+    req.set("X-Out-C", c)
+    req.set("X-Out-D", d)
+    guard a != "" else { return 401 }
+    return forward(api, load_balance: .roundRobin)
+}
+)rut";
+    auto lexed = lex(lit(src));
+    REQUIRE(lexed);
+    auto ast = parse_file_heap(lexed.value());
+    REQUIRE(ast);
+    auto hir = analyze_file_heap(ast.value());
+    REQUIRE(hir);
+    REQUIRE_EQ(hir->routes.len, 1u);
+    CHECK_EQ(hir->routes[0].locals.len, 10u);
+    CHECK_EQ(hir->routes[0].response_commit_effects.len, 10u);
+    auto mir = build_mir_heap(hir.value());
+    REQUIRE(mir);
+    FrontendRirModule rir{};
+    REQUIRE(lower_to_rir(mir.value(), rir));
+    CHECK(rir::verify_module(rir.module).ok);
     rir.destroy();
 }
 

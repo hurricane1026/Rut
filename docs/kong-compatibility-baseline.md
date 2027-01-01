@@ -54,10 +54,10 @@ Consumer、Consumer Group、复合 scope、动态插件排序和插件 phase 均
 
 ## 尚未覆盖的兼容工作
 
-1. 规范化/匹配/转发三者的一致模型，以及 `strip_path`、`path_handling`、`preserve_host` 的组合。
-2. 通用 Service/Route/Upstream/Target/Consumer 配置映射；未知或无法表达的配置显式拒绝。
-3. 认证先于 Consumer 策略、同名插件配置覆盖、Consumer Group 冲突及 phase 顺序。
-4. 配置原子发布、更新/回滚及 Admin API/decK 兼容；RCU 热更新基础不代表这些已兼容。
+1. 规范化/匹配/转发三者的一致模型，以及 `strip_path`、`path_handling`、`preserve_host` 的组合（路由能力底座已由 [kong-routing-capability-gaps.md](kong-routing-capability-gaps.md) 补齐）。
+2. 通用 Service/Route/Upstream/Target/Consumer 配置映射：静态 DB-less 3.0 声明式子集已由独立纯 Go 转换器 [helpers/kong](../helpers/kong/README.md)（见 [kong-converter.md](kong-converter.md)）实现，未知字段或不支持插件显式 fail-closed 拒绝；动态 Admin API / decK 在线变更仍单独演进。
+3. 认证先于 Consumer 策略、同名插件配置覆盖与 phase 顺序已在 [helpers/kong](../helpers/kong/README.md) 中覆盖 `key-auth` / `acl` / `request-transformer` / `response-transformer` / `rate-limiting` / `cors` / `proxy-cache` / `ip-restriction` / `correlation-id` / `request-termination`；Consumer Group 冲突与动态插件排序仍待扩展。
+4. 配置原子发布、更新/回滚及 Admin API/decK 兼容；RCU 热更新与 UDS 控制面基础已落地，尚未接入 Kong Admin API 协议。
 5. 上游治理与跨节点限流，仍按主计划单独推进。
 
 本轮 HTTPS 上游实现属于独立运行时工作包；本基线只发送普通 HTTP，不借此宣称已验证 Kong

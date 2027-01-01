@@ -7534,4 +7534,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND RUT_ENABLE_JIT AND Python3_Interpreter
         set_tests_properties(test_cli_api_version_routes_${backend} PROPERTIES
             LABELS "cli;network" RUN_SERIAL TRUE TIMEOUT 180 SKIP_RETURN_CODE 77)
     endforeach()
+
+    find_program(RUT_GO_EXECUTABLE go)
+    foreach(kong_backend IN ITEMS epoll io_uring)
+        if(RUT_GO_EXECUTABLE)
+            add_test(NAME test_kong_converter_e2e_${kong_backend}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_kong_converter_e2e.py
+                        --rut $<TARGET_FILE:rut>
+                        --go ${RUT_GO_EXECUTABLE}
+                        --backends ${kong_backend})
+        else()
+            add_test(NAME test_kong_converter_e2e_${kong_backend}
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_kong_converter_e2e.py
+                        --rut $<TARGET_FILE:rut>
+                        --backends ${kong_backend})
+        endif()
+        set_tests_properties(test_kong_converter_e2e_${kong_backend} PROPERTIES
+            LABELS "integration;network" RUN_SERIAL TRUE TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
