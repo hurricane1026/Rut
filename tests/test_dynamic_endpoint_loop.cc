@@ -1618,7 +1618,7 @@ void run_hotload_uds_live_endpoint_suite(Tc* _tc, const char* tag) {
     // then reclaim retired snapshot (mirrors src/main.cc control loop).
     server.control.tls_barrier_pending.store(true, std::memory_order_release);
     bool cleared = false;
-    for (range_int<0, 200> wait_i; wait_i < 200; ++wait_i) {
+    for (range_int<0, 201> wait_i; wait_i < 200; ++wait_i) {
         if (!server.control.tls_barrier_pending.load(std::memory_order_acquire)) {
             cleared = true;
             break;
