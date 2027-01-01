@@ -141,7 +141,9 @@ TEST(node_pool, pipeline_rejects_failed_owner_storage_as_out_of_memory) {
     auto* mir = storage.alloc_t<MirModule>();
     REQUIRE(hir != nullptr);
     REQUIRE(mir != nullptr);
+    REQUIRE(hir->routes.ensure_constructed(1));
     hir->routes.len = 1;
+    REQUIRE(mir->functions.ensure_constructed(1));
     mir->functions.len = 1;
     {
         ScopedMemoryFault fault(1);

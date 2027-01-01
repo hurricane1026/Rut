@@ -31103,16 +31103,20 @@ TEST(jit, github_webhook_rotation_example_compiles) {
 TEST(jit, lexer_accepts_large_input_and_auth_imports) {
     const auto source_path = std::filesystem::path(__FILE__).parent_path().parent_path() /
                              "examples/github-webhook-rotation-auth.rut";
+    constexpr u64 kMaxIdentTokens = LexedTokens::kMaxTokens - 1;
     std::string large_source;
-    for ([[maybe_unused]] const auto i : ::safecpp::checked_index_range<6143>::constant<6143>())
+    for ([[maybe_unused]] const auto i :
+         ::safecpp::checked_index_range<kMaxIdentTokens>::constant<kMaxIdentTokens>())
         large_source += "1 ";
     {
-        auto large_tokens = lex({large_source.data(), static_cast<u32>(large_source.size())});
+        auto large_tokens =
+            lex({large_source.data(), test::checked_test_integer<i64>(large_source.size())});
         REQUIRE(large_tokens);
-        CHECK(large_tokens.value().tokens.len == 6144);
+        CHECK(large_tokens.value().tokens.len == LexedTokens::kMaxTokens);
     }
     large_source += "1 ";
-    auto overflow_tokens = lex({large_source.data(), static_cast<u32>(large_source.size())});
+    auto overflow_tokens =
+        lex({large_source.data(), test::checked_test_integer<i64>(large_source.size())});
     REQUIRE(!overflow_tokens);
     CHECK(overflow_tokens.error().code == FrontendError::TooManyTokens);
     constexpr char source[] = R"rut(
