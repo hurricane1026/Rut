@@ -35853,7 +35853,8 @@ TEST(route, response_policy_rejects_strict_invalid_final_vectors) {
     const int prefix_len = snprintf(truncated, sizeof(truncated), "HTTP/1.1 200 OK\r\n");
     REQUIRE_GT(prefix_len, 0);
     truncated_len = static_cast<u32>(prefix_len);
-    for (const auto i : ::safecpp::checked_index_range<70>::constant<70>()) {
+    for (const auto i :
+         ::safecpp::checked_index_range<kMaxHeaders + 6>::constant<kMaxHeaders + 6>()) {
         const int written =
             snprintf(truncated + truncated_len,
                      test::checked_test_difference<size_t>(sizeof(truncated), truncated_len),

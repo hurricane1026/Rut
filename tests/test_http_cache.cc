@@ -1,6 +1,7 @@
 #include "rut/common/checked_index_range.h"
 #include "rut/common/mapped_unique.h"
 #include "rut/runtime/http_cache.h"
+#include "rut/runtime/http_parser.h"
 #include "safecpp/checked_index_range.h"
 #include "test.h"
 #include <cstdio>
@@ -407,15 +408,18 @@ TEST(http_cache, max_age_age_text_and_exact_output_capacity) {
 TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
     const auto make_wire = [](i64 custom_headers) {
         std::string wire = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n";
-        checked_index_range<64> indices;
-        if (!checked_index_range<64>::try_make(custom_headers, &indices)) return std::string{};
+        checked_index_range<kMaxHeaders> indices;
+        if (!checked_index_range<kMaxHeaders>::try_make(custom_headers, &indices))
+            return std::string{};
         for (const auto index : indices)
             wire += "X-Cache-" + std::to_string(index.index()) + ": v\r\n";
         wire += "\r\nhello";
         return wire;
     };
     const auto request = key();
-    const auto exact_wire = make_wire(63);
+    constexpr i64 kExactCustom = range_constant<kMaxHeaders - 1>().value();
+    constexpr i64 kTruncatedCustom = range_constant<kMaxHeaders>().value();
+    const auto exact_wire = make_wire(kExactCustom);
     range_int<1, HttpCacheStorage::kMaxResponse + 1> exact_length;
     REQUIRE(exact_length.try_set(exact_wire.size()));
     const HttpCacheStorage::Record exact_record{
@@ -428,9 +432,11 @@ TEST(http_cache, header_range_reaches_last_slot_and_rejects_truncation) {
     REQUIRE(HttpCachePolicy::read_response(
         request, exact_record, 100, true, output, sizeof(output), &written));
     const std::string exact_text(reinterpret_cast<const char*>(output), written);
-    CHECK(exact_text.find("X-Cache-62: v\r\n") != std::string::npos);
+    const std::string last_header =
+        "X-Cache-" + std::to_string(range_constant<kMaxHeaders - 2>().value()) + ": v\r\n";
+    CHECK(exact_text.find(last_header) != std::string::npos);
 
-    const auto truncated_wire = make_wire(64);
+    const auto truncated_wire = make_wire(kTruncatedCustom);
     range_int<1, HttpCacheStorage::kMaxResponse + 1> truncated_length;
     REQUIRE(truncated_length.try_set(truncated_wire.size()));
     const HttpCacheStorage::Record truncated_record{
