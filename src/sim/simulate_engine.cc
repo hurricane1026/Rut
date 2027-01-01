@@ -499,7 +499,7 @@ static const char* action_str(jit::HandlerAction action) {
         case jit::HandlerAction::Yield:
             return "yield";
     }
-    return "status";
+    return "unknown";
 }
 
 using FormatPosition = range_int<0, __int128_t{UINT32_MAX} + 1>;

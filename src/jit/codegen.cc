@@ -30,6 +30,7 @@
 
 #include <llvm-c/Core.h>
 #include <llvm-c/Linker.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -6177,6 +6178,23 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
         }
         case rir::Opcode::RetForward:
         case rir::Opcode::RetForwardBundle: {
+            LLVMValueRef upstream;
+            if (inst.operand_count > 0) {
+                upstream = c.get_value(inst.operands[0]);
+                if (LLVMTypeOf(upstream) != c.i32_ty) {
+                    upstream = LLVMBuildZExt(c.builder, upstream, c.i32_ty, "up.ext");
+                }
+            } else {
+                upstream = LLVMConstInt(c.i32_ty, 0, 0);
+            }
+            // Both i32 and u32 operands must fit the ABI's 16-bit upstream_id.
+            // Unsigned comparison also rejects negative IDs. Truncation could
+            // select a different upstream, so fail before recording metadata.
+            c.fail_on_arithmetic_error(LLVMBuildICmp(c.builder,
+                                                     LLVMIntUGT,
+                                                     upstream,
+                                                     LLVMConstInt(c.i32_ty, UINT16_MAX, 0),
+                                                     "up.out_of_range"));
             // Backend selection is terminal metadata; recording it here preserves
             // the existing request/response policy ABI and preflight proof shape.
             LLVMValueRef lb_args[] = {c.param_conn,
@@ -6210,15 +6228,6 @@ static void emit_instruction(Ctx& c, const rir::Instruction& inst) {
             // Pack: action=Forward, upstream_id from operand. For the explicit
             // request-policy slice, operand 1 carries the compact policy id in
             // the otherwise-unused status slot.
-            LLVMValueRef upstream;
-            if (inst.operand_count > 0) {
-                upstream = c.get_value(inst.operands[0]);
-                if (LLVMTypeOf(upstream) != c.i32_ty) {
-                    upstream = LLVMBuildZExt(c.builder, upstream, c.i32_ty, "up.ext");
-                }
-            } else {
-                upstream = LLVMConstInt(c.i32_ty, 0, 0);
-            }
             const bool is_bundle = inst.op == rir::Opcode::RetForwardBundle;
             LLVMValueRef action =
                 LLVMConstInt(c.i64_ty,

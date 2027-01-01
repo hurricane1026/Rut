@@ -16068,7 +16068,7 @@ TEST(jit, ret_forward) {
     Builder b;
     b.init(&tc.mod);
 
-    auto* fn = V(b.create_function(lit("proxy_test"), lit("/"), 'G'));
+    auto* fn = V(b.create_function(lit("forward_test"), lit("/"), 'G'));
     auto entry = V(b.create_block(fn, lit("entry")));
 
     b.set_insert_point(fn, entry);
@@ -16082,7 +16082,7 @@ TEST(jit, ret_forward) {
     REQUIRE(engine.init());
     REQUIRE(engine.compile(cg.mod, cg.ctx));
 
-    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_proxy_test"));
+    auto handler = reinterpret_cast<HandlerFn>(engine.lookup("handler_forward_test"));
     REQUIRE(handler != nullptr);
 
     auto r = HandlerResult::unpack(handler(nullptr,
@@ -16093,6 +16093,54 @@ TEST(jit, ret_forward) {
     CHECK(r.action == HandlerAction::Forward);
     CHECK(r.upstream_id == 3);
 
+    engine.shutdown();
+    tc.destroy();
+}
+
+TEST(jit, ret_forward_checks_upstream_before_packing) {
+    TestContext tc;
+    REQUIRE(tc.init());
+    Builder b;
+    b.init(&tc.mod);
+    auto add = [&](const char* name, i32 id, bool bundle) {
+        auto* fn = V(b.create_function(lit(name), lit("/"), 'G'));
+        auto entry = V(b.create_block(fn, lit("entry")));
+        b.set_insert_point(fn, entry);
+        auto upstream = V(b.emit_const_i32(id));
+        auto request = V(b.emit_const_i32(1));
+        auto response = V(b.emit_const_i32(2));
+        if (bundle) {
+            VOK(b.emit_ret_forward_bundle(upstream, request, response));
+        } else {
+            VOK(b.emit_ret_forward(upstream, request, response));
+        }
+    };
+    add("forward_max", 65535, false);
+    add("forward_overflow", 65536, false);
+    add("forward_negative", -1, false);
+    add("bundle_zero", 0, true);
+    add("bundle_overflow", 65536, true);
+
+    auto cg = codegen(tc.mod);
+    REQUIRE(cg.ok);
+    JitEngine engine;
+    REQUIRE(engine.init());
+    REQUIRE(engine.compile(cg.mod, cg.ctx));
+    auto check = [&](const char* symbol, HandlerResult expected) {
+        auto handler = reinterpret_cast<HandlerFn>(engine.lookup(symbol));
+        REQUIRE(handler != nullptr);
+        const auto packed = handler(nullptr,
+                                    nullptr,
+                                    reinterpret_cast<const u8*>(kGetApiRequest),
+                                    sizeof(kGetApiRequest) - 1,
+                                    nullptr);
+        CHECK_EQ(packed, expected.pack());
+    };
+    check("handler_forward_max", HandlerResult::make_forward_with_policies(65535, 1, 2));
+    check("handler_forward_overflow", HandlerResult::make_status(500));
+    check("handler_forward_negative", HandlerResult::make_status(500));
+    check("handler_bundle_zero", HandlerResult::make_forward_with_bundle(0, 1, 2));
+    check("handler_bundle_overflow", HandlerResult::make_status(500));
     engine.shutdown();
     tc.destroy();
 }

@@ -9624,7 +9624,7 @@ RIR types (mirrors language types):
 ```
 
 ```
-RIR instruction set:
+RIR instruction set (schematic):
 
   // --- Values ---
   %0 = const.str "Bearer "
@@ -9657,7 +9657,7 @@ RIR instruction set:
   %19 = ip.in_cidr %8, 10.0.0.0/8        // → bool
   %20 = hash.hmac_sha256 %secret, %13    // → Bytes
   %21 = bytes.hex %20                     // → str
-  %22 = jwt.decode %12, %secret            // → Result(Claims) — built-in
+  %22 = json.op <JwtDecode>, %12, %secret  // Optional(str) carrying JSON
   // --- Struct operations ---
   %23 = struct.field %user, "role"         // → str
   %24 = struct.create User { id: %s1, role: %s2 }  // → User
@@ -9783,7 +9783,10 @@ route GET "/users/:id" {
 }
 ```
 
-RIR output (after inlining + state machine construction):
+Illustrative RIR after inlining and state machine construction.
+The [RIR printer](src/compiler/rir_printer.cc) prints a numeric operation ID
+for `json.op`. Here `<JwtDecode>` names the [operation](include/rut/runtime/json.h)
+and the example abbreviates JSON field extraction.
 
 ```
 func handle_get_users_id(req: Request)
@@ -9801,7 +9804,7 @@ func handle_get_users_id(req: Request)
   block_decode_jwt:
     %raw = str.trim_prefix %token, "Bearer "
     %secret = const.str env("JWT_SECRET")
-    %claims = jwt.decode %raw, %secret
+    %claims = json.op <JwtDecode>, %raw, %secret
     br %claims.is_nil, block_reject_401, block_check_exp
 
   block_check_exp:
@@ -9838,7 +9841,7 @@ func handle_get_users_id(req: Request)
 ```
 State machine (derived from yield points):
 
-  This example has no yield (jwt_decode is synchronous; rate limiting is
+  This example has no yield (jwtDecode is synchronous; rate limiting is
   enforced from Function metadata before handler dispatch).
   If auth called an external HTTP service instead:
 

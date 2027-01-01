@@ -2086,6 +2086,19 @@ TEST(simulate_engine, format_result_failed_status_uses_placeholder) {
     CHECK(strstr(buf, "502 -> -") != nullptr);
 }
 
+TEST(simulate_engine, format_result_distinguishes_unknown_action_from_status) {
+    SimulateResult result{};
+    result.verdict = Verdict::Unsupported;
+    result.action = jit::HandlerAction{0xff};
+    char buf[256];
+    REQUIRE(format_result(result, buf, sizeof(buf)) > 0);
+    CHECK(strstr(buf, " unknown ") != nullptr);
+
+    result.action = jit::HandlerAction::ReturnStatus;
+    REQUIRE(format_result(result, buf, sizeof(buf)) > 0);
+    CHECK(strstr(buf, " status ") != nullptr);
+}
+
 TEST(simulate_engine, format_result_yield_uses_placeholders) {
     SimulateResult result{};
     result.verdict = Verdict::Unsupported;
