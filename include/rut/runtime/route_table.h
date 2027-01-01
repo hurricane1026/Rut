@@ -462,7 +462,7 @@ inline u8 rate_limit_header_name_lower(u8 c) {
 // Phase 2: simple linear scan (adequate for <100 routes).
 // Phase 3: radix trie from Rutlang compiler (O(path_length) lookup).
 struct RouteConfigMetadata {
-    static constexpr u32 kMaxRoutes = 128;
+    static constexpr u64 kMaxRoutes = 1024;
     static constexpr u64 kMaxUpstreams = 128;
     // Response-body table. Populated at compile/config time; referenced
     // by JIT handlers via a 1-based index packed into
@@ -559,11 +559,11 @@ struct RouteConfigMetadata {
     void install_art_jit_fn(jit::ArtJitMatchFn fn) { art_jit_fn_ = fn; }
 
     // Segment-aware radix trie. Populated by add_* when dispatch_kind_
-    // == SegmentTrie. ~1.2 MB inline.
+    // == SegmentTrie. ~384 KiB inline (TrieNode uses constant-size flat index
+    // linked lists, decoupled from kMaxRoutes).
     RouteTrie trie;
-    static_assert(kMaxRoutes == TrieNode::kMaxChildren,
-                  "RouteConfig::kMaxRoutes must equal TrieNode::kMaxChildren so a config "
-                  "whose routes all share a single parent fits the trie's per-node fan-out.");
+    static_assert(sizeof(void*) != 8 || sizeof(TrieNode) <= 48,
+                  "TrieNode must remain O(1) and decoupled from RouteConfig::kMaxRoutes");
 
     // Adaptive Radix Tree — segment-prefix matching with adaptive node
     // sizing (Node4/16/48/256). ~35 KB inline at the current pool

@@ -162,18 +162,18 @@ struct Parser {
     [[nodiscard]] TokenIndex current_index() const {
         return pos.min(token_count - range_constant<1>());
     }
-    [[nodiscard]] const Token& cur() const { return current_index().at(toks->tokens.data); }
+    [[nodiscard]] const Token& cur() const { return current_index().at(toks->tokens.array()); }
     [[nodiscard]] const Token& prev() const {
         if (pos == 0) RUT_TRAP("parser previous token requested before the stream start");
         return (pos.max(range_constant<1>()) - range_constant<1>())
             .min(token_count - range_constant<1>())
-            .at(toks->tokens.data);
+            .at(toks->tokens.array());
     }
     [[nodiscard]] const Token& peek(i64 offset = 1) const {
         Position distance;
         const auto last = token_count - range_constant<1>();
-        if (!distance.try_set(offset)) return last.at(toks->tokens.data);
-        return (pos + distance).min(last).at(toks->tokens.data);
+        if (!distance.try_set(offset)) return last.at(toks->tokens.array());
+        return (pos + distance).min(last).at(toks->tokens.array());
     }
     template <i64 Count = 1>
         requires(Count > 0 && Count <= LexedTokens::kMaxTokens)
@@ -195,11 +195,11 @@ struct Parser {
 
     const Token* take(TokenType type) {
         if (cur().type != type) return nullptr;
-        return &consume().at(toks->tokens.data);
+        return &consume().at(toks->tokens.array());
     }
 
     FrontendResult<const Token*> expect(TokenType type) {
-        if (cur().type == type) return &consume().at(toks->tokens.data);
+        if (cur().type == type) return &consume().at(toks->tokens.array());
         if (cur().type == TokenType::Eof)
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
@@ -391,7 +391,7 @@ struct Parser {
 
     FrontendResult<const Token*> expect_field_name() {
         if (cur().type == TokenType::Ident || cur().type == TokenType::KwFunc)
-            return &consume().at(toks->tokens.data);
+            return &consume().at(toks->tokens.array());
         if (cur().type == TokenType::Eof)
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
@@ -402,7 +402,7 @@ struct Parser {
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         if (cur().type != TokenType::Ident || !cur().text.eq({"b", 1}))
             return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        const Token& prefix = consume().at(toks->tokens.data);
+        const Token& prefix = consume().at(toks->tokens.array());
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
         const auto body_start = range_int{prefix.end} + range_constant<1>();
@@ -470,7 +470,7 @@ struct Parser {
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         if (cur().type != TokenType::Ident || !cur().text.eq({"b", 1}))
             return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        const Token& prefix = consume().at(toks->tokens.data);
+        const Token& prefix = consume().at(toks->tokens.array());
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
         const auto body_start = range_int{prefix.end} + range_constant<1>();
@@ -543,7 +543,7 @@ struct Parser {
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         if (cur().type != TokenType::Ident || !cur().text.eq({"b", 1}))
             return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        const Token& prefix = consume().at(toks->tokens.data);
+        const Token& prefix = consume().at(toks->tokens.array());
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
         const auto body_start = range_int{prefix.end} + range_constant<1>();
@@ -611,7 +611,7 @@ struct Parser {
             return frontend_error(FrontendError::UnexpectedEof, span_from(cur()));
         if (cur().type != TokenType::Ident || !cur().text.eq({"b", 1}))
             return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-        const Token& prefix = consume().at(toks->tokens.data);
+        const Token& prefix = consume().at(toks->tokens.array());
         auto literal = expect(TokenType::StringLit);
         if (!literal) return core::make_unexpected(literal.error());
         const auto body_start = range_int{prefix.end} + range_constant<1>();
@@ -5975,7 +5975,7 @@ struct Parser {
         AstItem item{};
         item.kind = AstItemKind::Import;
         if (cur().type == TokenType::Ident && cur().text.eq(lit_str("Crypto"))) {
-            const Token& module = consume().at(toks->tokens.data);
+            const Token& module = consume().at(toks->tokens.array());
             item.import_decl.path = lit_str("@rut/Crypto.rut");
             item.import_decl.is_system_crypto = true;
             item.import_decl.has_namespace_alias = true;
@@ -6844,7 +6844,7 @@ struct Parser {
                                       lit_str("`ANY` is not a route keyword; omit the method"));
             if (!is_method_keyword(cur().type))
                 return frontend_error(FrontendError::UnexpectedToken, span_from(cur()), cur().text);
-            method = &consume().at(toks->tokens.data);
+            method = &consume().at(toks->tokens.array());
         }
         auto path = expect(TokenType::StringLit);
         if (!path) return core::make_unexpected(path.error());
@@ -7563,10 +7563,12 @@ struct Parser {
     if (!token_count.try_set(tokens.tokens.len))
         return frontend_error(tokens.tokens.len == 0 ? FrontendError::UnexpectedEof
                                                      : FrontendError::TooManyTokens);
+    if (!tokens.tokens.storage || !tokens.tokens.data)
+        return frontend_error(FrontendError::UnexpectedEof);
     const auto last = token_count - range_constant<1>();
-    if (last.at(tokens.tokens.data).type != TokenType::Eof)
+    if (last.at(tokens.tokens.array()).type != TokenType::Eof)
         return frontend_error(FrontendError::UnexpectedEof,
-                              Parser::span_from(last.at(tokens.tokens.data)));
+                              Parser::span_from(last.at(tokens.tokens.array())));
     auto file = make_mapped<AstFile>();
     if (!file) return frontend_error(FrontendError::OutOfMemory);
     if (limits.max_upstream_backends == 0 ||

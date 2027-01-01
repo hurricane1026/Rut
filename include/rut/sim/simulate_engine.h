@@ -33,7 +33,7 @@ struct ManifestRoute {
 };
 
 struct Manifest {
-    static constexpr u32 kMaxRoutes = 128;
+    static constexpr u64 kMaxRoutes = 1024;
     static constexpr u64 kMaxUpstreams = 128;
 
     ManifestRoute routes[kMaxRoutes];
@@ -103,7 +103,7 @@ struct SimulateSummary {
 };
 
 struct Engine {
-    static constexpr u32 kMaxRoutes = Manifest::kMaxRoutes;
+    static constexpr u64 kMaxRoutes = Manifest::kMaxRoutes;
     static constexpr u32 kMaxUpstreams = Manifest::kMaxUpstreams;
 
     struct CompiledRoute {

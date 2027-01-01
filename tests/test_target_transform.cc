@@ -971,7 +971,9 @@ TEST(route_registration_ranges, every_route_kind_publishes_only_within_terminal_
     const u8 kinds[] = {0, 1, 2};
     const char hex[] = "0123456789abcdef";
     for (u8 kind : kinds) {
-        RouteConfig config{};
+        auto config_ptr = make_mapped<RouteConfig>();
+        REQUIRE(config_ptr);
+        RouteConfig& config = *config_ptr;
         config.upstream_count = 1;
         auto append = [&](const char* path) {
             if (kind == 0) return config.add_proxy(path, 'G', 0);
@@ -981,7 +983,8 @@ TEST(route_registration_ranges, every_route_kind_publishes_only_within_terminal_
         range_int<0, RouteConfig::kMaxRoutes> index;
         while (true) {
             char path[] = {'/',
-                           index.divided_by<16>().at(hex),
+                           bounded_remainder<16>(index.divided_by<256>().to_u64()).at(hex),
+                           bounded_remainder<16>(index.divided_by<16>().to_u64()).at(hex),
                            bounded_remainder<16>(index.to_u64()).at(hex),
                            '\0'};
             REQUIRE(append(path));
@@ -990,7 +993,7 @@ TEST(route_registration_ranges, every_route_kind_publishes_only_within_terminal_
         }
         CHECK_FALSE(append("/extra"));
         CHECK_EQ(config.route_count, RouteConfig::kMaxRoutes);
-        CHECK_EQ(config.match(reinterpret_cast<const u8*>("/7f"), 3, kRouteMethodGet),
+        CHECK_EQ(config.match(reinterpret_cast<const u8*>("/3ff"), 4, kRouteMethodGet),
                  &config.routes[RouteConfig::kMaxRoutes - 1]);
         config.route_count = UINT32_MAX;
         CHECK_FALSE(append("/extra"));

@@ -5,7 +5,7 @@
 
 namespace rut::ebpf {
 constexpr u32 kPlanVersion = 2;
-constexpr u32 kMaxRoutes = 128;
+constexpr u64 kMaxRoutes = 1024;
 enum class Decision : u8 { UserSpace, BodyCandidate };
 enum class Reason : u8 {
     None,

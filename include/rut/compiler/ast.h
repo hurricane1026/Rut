@@ -776,7 +776,7 @@ struct AstItem {
 };
 
 struct AstLimits {
-    i64 max_items = 256;
+    i64 max_items = 1280;
     i64 max_expr_pool = 4096;
     i64 max_stmt_pool = 4096;
     i64 max_type_pool = 256;
@@ -796,7 +796,7 @@ struct AstLimits {
 }
 
 inline void set_global_ast_limits(AstLimits limits) {
-    if (limits.max_items == 0) limits.max_items = 256;
+    if (limits.max_items == 0) limits.max_items = 1280;
     if (limits.max_expr_pool == 0) limits.max_expr_pool = 4096;
     if (limits.max_stmt_pool == 0) limits.max_stmt_pool = 4096;
     if (limits.max_type_pool == 0) limits.max_type_pool = 256;
@@ -808,19 +808,19 @@ inline void set_global_ast_limits(AstLimits limits) {
 }
 
 struct AstFile {
-    // Imported client modules are merged into one AST; Redis pipeline helpers
-    // plus online-session helpers now exceed the old 128-item ceiling.
-    static constexpr u32 kMaxItems = 256;
-    static constexpr i64 kMaxItemsCap = 512;
+    // Sized for 1024-route configs (kMaxRoutes = 1024) plus upstreams, timers,
+    // and merged helper modules. AstFile is mmap-allocated (parse_file).
+    static constexpr u64 kMaxItems = 1280;
+    static constexpr i64 kMaxItemsCap = 1536;
     // Match-arm patterns moved into this pool alongside sub-expressions; sized
     // so pooled patterns cannot regress capacity for files that previously
-    // stored them inline (512 fully-loaded match statements at kMaxMatchArms).
+    // stored them inline and so parser_reaches_eof_at_the_full_token_capacity
+    // fits at LexedTokens::kMaxTokens = 16384.
     static constexpr u32 kMaxExprPool = 4096;
-    static constexpr i64 kMaxExprPoolCap = 8192;
+    static constexpr i64 kMaxExprPoolCap = 16384;
     // Route statements moved out of AstRouteDecl into this pool; sized to keep
-    // the pre-pool capacity of kMaxItems routes at kMaxStatements each (2560)
-    // plus nested block bodies. AstFile is heap-only (parse_file_heap), so the
-    // pools cost heap, not stack.
+    // the pre-pool capacity plus nested block bodies. AstFile is heap-only
+    // (parse_file_heap), so the pools cost heap, not stack.
     static constexpr u32 kMaxStmtPool = 4096;
     static constexpr i64 kMaxStmtPoolCap = 8192;
     static constexpr u32 kMaxTypePool = 256;
@@ -831,7 +831,7 @@ struct AstFile {
     static constexpr u32 kStrictLocalResponseBodyPoolBytes = kMaxStrictLocalResponsePolicyBytes;
     // Shared decoded-byte storage for response bodies and WebSocket Binary literals.
     // Each literal has the existing 4 KiB bound; identical byte sequences share entries.
-    static constexpr u32 kResponseBodyPoolBytes = kMaxItems * kMaxStrictLocalResponseBodyLen;
+    static constexpr u64 kResponseBodyPoolBytes = 256ull * kMaxStrictLocalResponseBodyLen;
     static constexpr u32 kRedirectPolicyBodyPoolBytes = kMaxRedirectPolicies * kMaxRedirectBodyLen;
     FixedVec<AstItem, kMaxItemsCap> items;
     FixedVec<AstExpr, kMaxExprPoolCap> expr_pool;

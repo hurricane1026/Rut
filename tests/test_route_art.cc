@@ -484,23 +484,23 @@ TEST(route_art, atomic_insert_on_pool_exhaustion) {
     }
     REQUIRE_EQ(t.n4_count(), 5u);  // root + 4 leaves
 
-    // Now extend each leaf with a single-byte tail until the N4 pool
-    // approaches its cap. Each insert: 1 N4 leaf. Stop when n4_count
-    // == kMaxN4 - 1, leaving 1 slot.
-    char p2_buf[ArtTrie::kMaxN4][4];
+    // Now extend each leaf with a 2-byte tail until the N4 pool
+    // approaches its cap. Stop when n4_count == kMaxN4 - 1, leaving 1 slot.
+    static char p2_buf[ArtTrie::kMaxN4][5];
     u32 added = 0;
     for (::safecpp::range_int<0, 5> i; i < 4 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++i) {
-        for (::safecpp::range_int<0, 257> j; j < 256 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++j) {
-            // Skip bytes that would collide with previously inserted tails.
-            if (j.to<unsigned>() == 0 || j.to<unsigned>() == '/') continue;
-            const auto idx = added;
-            test::add_test_count(added);
-            if (idx >= ArtTrie::kMaxN4) break;
-            p2_buf[idx][0] = '/';
-            p2_buf[idx][1] = route_test_byte('a', i.to<unsigned>());
-            p2_buf[idx][2] = ::rut::test::pattern_char(j.to<unsigned>());
-            p2_buf[idx][3] = '\0';
-            REQUIRE(t.insert(Str{p2_buf[idx], 3}, 0, route_test_id(1000, idx)));
+        for (::safecpp::range_int<0, 17> g; g < 16 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++g) {
+            for (::safecpp::range_int<0, 65> j; j < 64 && t.n4_count() < ArtTrie::kMaxN4 - 1; ++j) {
+                const auto idx = added;
+                test::add_test_count(added);
+                if (idx >= ArtTrie::kMaxN4) break;
+                p2_buf[idx][0] = '/';
+                p2_buf[idx][1] = route_test_byte('a', i.to<unsigned>());
+                p2_buf[idx][2] = route_test_byte('a', g.to<unsigned>());
+                p2_buf[idx][3] = route_test_byte('0', j.to<unsigned>());
+                p2_buf[idx][4] = '\0';
+                REQUIRE(t.insert(Str{p2_buf[idx], 4}, 0, route_test_id(1000, idx)));
+            }
         }
     }
     REQUIRE_EQ(t.n4_count(), ArtTrie::kMaxN4 - 1);

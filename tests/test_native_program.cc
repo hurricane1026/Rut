@@ -62,8 +62,8 @@
 #include <unistd.h>
 
 using namespace rut;
-TEST(native_program, static_backend_layout_uses_version_51) {
-    CHECK_EQ(native::kVersion, 51u);
+TEST(native_program, static_backend_layout_uses_version_52) {
+    CHECK_EQ(native::kVersion, 52u);
     CHECK_EQ(__builtin_offsetof(native::Header, route_count), 28u);
     CHECK_EQ(sizeof(native::Header::route_count), 4u);
     CHECK_NE(43u, native::kVersion);
@@ -74,6 +74,7 @@ TEST(native_program, static_backend_layout_uses_version_51) {
     CHECK_NE(48u, native::kVersion);
     CHECK_NE(49u, native::kVersion);
     CHECK_NE(50u, native::kVersion);
+    CHECK_NE(51u, native::kVersion);
 }
 
 TEST(native_program, method_rewrite_metadata_rejects_invalid_route_shapes) {
@@ -5138,5 +5139,56 @@ TEST(native_program, compiles_and_loads_64_upstreams_and_32_host_scopes) {
             0,
             {host.data(), test::checked_test_integer<i64>(host.size())});
         REQUIRE(matched != nullptr);
+    }
+}
+
+TEST(native_program, compiles_and_loads_1024_routes_and_rejects_1025) {
+    // 1024 routes: 512 multi-segment literal routes + 512 :param routes.
+    std::string text;
+    for (range_int<0, 513> i; i < 512; ++i) {
+        const std::string id = std::to_string(i.value());
+        text += "route GET \"/api/v1/s" + id + "/items\" { return 200 }\n";
+        text += "route GET \"/api/v1/s" + id + "/items/:id\" { return 201 }\n";
+    }
+    {
+        Source source;
+        REQUIRE(source.fd >= 0);
+        REQUIRE(source.append(text.c_str()));
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        REQUIRE_MSG(load_native_program(source.path, *owner.p, error, sizeof(error)), error);
+        CHECK_EQ(owner.p->config.route_count, RouteConfig::kMaxRoutes);
+        CHECK(owner.p->config.dispatch_kind() == RouteConfig::DispatchKind::SegmentTrie);
+
+        const RouteEntry* first =
+            owner.p->config.match_canonical(lit_str("api/v1/s0/items"), kRouteMethodGet);
+        REQUIRE(first != nullptr);
+        CHECK_EQ(first, &owner.p->config.routes[0]);
+
+        RouteParam params[kMaxRouteParams]{};
+        decltype(owner.p->config.route_count) param_count = 0;
+        const RouteEntry* last =
+            owner.p->config.match_canonical(lit_str("api/v1/s511/items/item-42"),
+                                            kRouteMethodGet,
+                                            params,
+                                            &param_count,
+                                            kMaxRouteParams);
+        REQUIRE(last != nullptr);
+        CHECK_EQ(last, &owner.p->config.routes[RouteConfig::kMaxRoutes - 1]);
+        REQUIRE_EQ(param_count, 1u);
+        CHECK((Str{params[0].name, params[0].name_len}.eq(lit_str("id"))));
+        CHECK((Str{params[0].value, params[0].value_len}.eq(lit_str("item-42"))));
+    }
+    // 1025th route must fail closed cleanly in the compiler.
+    text += "route GET \"/api/v1/overflow\" { return 200 }\n";
+    {
+        Source source;
+        REQUIRE(source.fd >= 0);
+        REQUIRE(source.append(text.c_str()));
+        Program owner;
+        REQUIRE(owner.p);
+        char error[512]{};
+        CHECK_FALSE(load_native_program(source.path, *owner.p, error, sizeof(error)));
     }
 }

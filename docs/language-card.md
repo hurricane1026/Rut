@@ -869,12 +869,11 @@ route GET "/users/:id" {                         // capture: req.params.id
 route POST "/form" { return 204 }                 // to this one route
 ```
 
-The compiler admits at most 128 HTTP routes in total across global and Host
-scopes, independently of up to 16 timers. For example, 16 API versions with eight
-resource routes each use the full HTTP quota. Other limits, including tokens,
-response bodies, policies, upstreams and Host scopes, remain independent and may
-be reached first. Routes are configured statically. Dynamic version management
-remains unsupported.
+The compiler admits at most 1024 HTTP routes in total across global and Host
+scopes, independently of up to 16 timers. Other limits, including tokens,
+response bodies, policies, upstreams (`kMaxUpstreams = 128`) and Host scopes
+(`kMaxHostScopes = 128`), remain independent and may be reached first. Routes
+are configured statically. Dynamic version management remains unsupported.
 
 The shipped parser accepts repeated top-level `route METHOD "pattern"`
 declarations and the method-omitted form `route "pattern"`, which matches all
@@ -5330,7 +5329,7 @@ dot. Exact Host beats wildcard; longer fixed wildcard text beats shorter text;
 equal wildcard specificity retains declaration order. Only scopes containing a
 matching method/path participate; a miss falls through to global routes. Within
 a scope the configured route trie keeps ordinary Rut path semantics. At most 128
-Host scopes share the existing 128 route limit. Duplicate Host fields or invalid
+Host scopes share the existing 1024 route limit. Duplicate Host fields or invalid
 authorities reject before scoped policy lookup. Host is client routing input,
 not an authenticated identity. Request headers cannot supply transport SNI.
 

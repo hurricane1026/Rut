@@ -73,59 +73,18 @@ inline u32 method_key_slot(u8 method_key) {
 // `segment` is the non-empty text of the path segment leading into it.
 
 struct TrieNode {
-    // Sized to match RouteConfig::kMaxRoutes exactly. A config that
-    // declares 128 routes all as distinct children of the same parent
-    // (e.g. 128 top-level paths under root) must not be rejected on
-    // topology alone — that would narrow the capacity contract the
-    // pre-trie linear scan already honored (Codex P1 on #41). Most
-    // inner nodes use very little of this (gateway routes rarely
-    // have wide fan-out past root); the wasted-slots memory is
-    // 128 × 2B − actual_children × 2B per node. Lookup metadata
-    // shares the existing length field footprint below.
-    static constexpr u32 kMaxChildren = 128;
-
     // Edge label: the path segment that leads INTO this node. Non-owning,
     // points into the original RouteEntry::path buffer on RouteConfig.
     Str segment{};
-
-    // Child node-pool indices. find_child scans these linearly with a full
-    // segment compare — see the comment at the top of this file for why
-    // we don't layer a separate first-byte index on top.
-    struct Children {
-        u16 data[kMaxChildren];
-        // 128 children fit in one byte. Reuse the old u32 length storage for
-        // all lookup metadata rather than enlarging every node in the pool.
-        u8 len = 0;
-        u8 param_count = 0;
-        u16 method_mask = 0;
-
-        bool push(u16 child) {
-            range_int<0, kMaxChildren> slot;
-            if (!slot.try_set(len)) return false;
-            len = (slot + range_constant<1>()).to<decltype(len)>();
-            slot.at(data) = child;
-            return true;
-        }
-        u16& operator[](u32 i) { return data[i]; }
-        const u16& operator[](u32 i) const { return data[i]; }
-        bool full() const { return len >= kMaxChildren; }
-        bool empty() const { return len == 0; }
-    };
-    static_assert(kMaxChildren <= 255);
-    static_assert(sizeof(Children) == sizeof(FixedVec<u16, kMaxChildren>));
-    Children children;
 
     // Per-method route index at this terminal. kInvalidRoute means "this
     // node is not terminal for that method". Slot 0 is "any"; other slots
     // are per-method (see method_slot()).
     static constexpr u16 kInvalidRoute = 0xffffu;
-    // "No child found" sentinel returned by find_child(). Numerically
+    // "No child / no sibling" sentinel for flat node-pool links. Numerically
     // equal to kInvalidRoute (both are 0xffffu — u16's max value used
     // as a "missing" sentinel) but kept as a distinct constant so
-    // call sites read clearly: a node-pool index lookup is not the
-    // same kind of thing as a route-table index lookup, even though
-    // u16 happens to carry both. Copilot caught the conflation on
-    // #43 round 4.
+    // call sites read clearly.
     static constexpr u16 kInvalidNodeIdx = 0xffffu;
     u16 route_idx_by_method[kMethodSlots] = {kInvalidRoute,
                                              kInvalidRoute,
@@ -137,10 +96,25 @@ struct TrieNode {
                                              kInvalidRoute,
                                              kInvalidRoute,
                                              kInvalidRoute};
+
+    // Constant-size flat index linked lists into RouteTrie::nodes, decoupling
+    // TrieNode size from RouteConfig::kMaxRoutes. Parameter children (`:param`)
+    // and literal children live in separate insertion-ordered chains linked
+    // through `next_sibling` (each node is either a parameter or a literal).
+    u16 first_param = kInvalidNodeIdx;
+    u16 first_literal = kInvalidNodeIdx;
+    u16 next_sibling = kInvalidNodeIdx;
+    // Bitmask of method slots reachable in this node's subtree (bit 0 = ANY).
+    u16 method_mask = 0;
+
+    [[nodiscard]] bool has_children() const {
+        return first_param != kInvalidNodeIdx || first_literal != kInvalidNodeIdx;
+    }
 };
 
-// Keep the established 64-bit node footprint; metadata must use existing space.
-static_assert(sizeof(void*) != 8 || sizeof(TrieNode) == 296);
+// Keep TrieNode O(1) and decoupled from RouteConfig::kMaxRoutes.
+static_assert(sizeof(void*) != 8 || sizeof(TrieNode) <= 48,
+              "TrieNode must remain O(1) and decoupled from kMaxRoutes");
 
 // ---------------------------------------------------------------------------
 // RouteTrie
@@ -151,19 +125,13 @@ static_assert(sizeof(void*) != 8 || sizeof(TrieNode) == 296);
 
 class RouteTrie {
 public:
-    // 128 routes × 32-segment distinct paths (no prefix sharing) need
-    // 1 + 128*32 = 4097 nodes — the +1 covers the root. Earlier
-    // values were off by one at the documented boundary: 2048
-    // rejected a valid 16-seg flat config (Codex P2 on #41 round 9),
-    // and 4096 then rejected the very 32-seg shape its own doc
-    // claimed to cover (Codex P2 on #41 round 13). 4097 is the exact
-    // worst-case for the advertised coverage; we deliberately don't
-    // round up further because deeper "pathological" configs (33-64
-    // segs per route, no sharing) are vanishingly rare and a smaller
-    // pool keeps the inline RouteConfig footprint near the existing
-    // ~1.2 MB. Memory cost: 4097 × ~290 B/node ≈ 1.2 MB per
-    // RouteConfig.
-    static constexpr u32 kMaxNodes = 4097;
+    // Sized for 1024 multi-segment routes while keeping the inline RouteTrie
+    // footprint compact: 8192 × 48 B/node ≈ 384 KiB (down from ~1.2 MiB with
+    // the old inline children[128] array). Fits comfortably in u16 node indices
+    // below TrieNode::kInvalidNodeIdx (0xffffu).
+    static constexpr u64 kMaxNodes = 8192;
+    static_assert(kMaxNodes < TrieNode::kInvalidNodeIdx,
+                  "RouteTrie::kMaxNodes must stay below u16 kInvalidNodeIdx sentinel");
     // Sized so any legal request URI or registered route fits without
     // truncation. RouteEntry::kMaxPathLen is 128 bytes, which at a
     // minimum per-segment cost of 2 bytes ('/' + one content byte)
@@ -239,15 +207,17 @@ private:
                                                FixedVec<Str, kMaxPathSegments>& out,
                                                SegmentLimit limit);
 
-    // Linear-scan child lookup: walks `children` from first_child and compares
-    // the full segment via Str::eq. Matching skips the parameter partition;
-    // insertion searches all children to reuse an existing parameter label.
-    // Returns the child's node-pool index, or
-    // TrieNode::kInvalidNodeIdx if no child matches. See the comment
-    // at the top of this file for why we don't layer a u8 first-byte
-    // index on top — at our segment-length distribution it's a net
-    // cost, not a savings.
-    u16 find_child(u16 parent, Str segment, u32 first_child = 0) const;
+    // Linear-scan literal child lookup walking `first_literal` via `next_sibling`.
+    // Returns the child's node-pool index, or TrieNode::kInvalidNodeIdx if none.
+    [[nodiscard]] u16 find_literal_child(u16 parent, Str segment) const;
+
+    // Linear-scan child lookup in either the parameter or literal sibling list.
+    // On miss, writes the tail node index (or kInvalidNodeIdx if list is empty)
+    // to `*out_tail` so insert() can append in insertion order in O(1).
+    [[nodiscard]] u16 find_child_with_tail(u16 parent,
+                                           Str segment,
+                                           bool is_param,
+                                           u16* out_tail) const;
 
     static bool is_param_segment(Str segment);
 };

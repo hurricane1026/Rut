@@ -137,7 +137,7 @@ TEST(route_trie, distinct_param_names_keep_distinct_dynamic_children) {
     CHECK_EQ(canon_match(t, S("/users/alice/profile"), 0), 22u);
 
     RouteParam params[kMaxRouteParams]{};
-    u32 param_count = 0;
+    decltype(t.node_count()) param_count = 0;
     CHECK_EQ(
         t.match_key(canonicalize_request(S("/users/alice/profile")), 0, params, &param_count, 16),
         22u);
@@ -152,7 +152,7 @@ TEST(route_trie, earlier_param_sibling_wins_equal_precedence_tie) {
     REQUIRE(build_ok(t, items, 2));
 
     RouteParam params[kMaxRouteParams]{};
-    u32 param_count = 0;
+    decltype(t.node_count()) param_count = 0;
     CHECK_EQ(t.match_key(canonicalize_request(S("/users/alice")), 0, params, &param_count, 16),
              41u);
     REQUIRE_EQ(param_count, 1u);
@@ -166,7 +166,7 @@ TEST(route_trie, earlier_literal_position_wins_same_depth_static_count_tie) {
     REQUIRE(build_ok(t, items, 2));
 
     RouteParam params[kMaxRouteParams]{};
-    u32 param_count = 0;
+    decltype(t.node_count()) param_count = 0;
     CHECK_EQ(t.match_key(canonicalize_request(S("/foo/x/z")), 0, params, &param_count, 16), 52u);
     REQUIRE_EQ(param_count, 2u);
     CHECK((Str{params[0].name, params[0].name_len}.eq(S("b"))));
@@ -181,7 +181,7 @@ TEST(route_trie, param_child_is_not_reused_as_literal_match_for_colon_segment) {
     REQUIRE(build_ok(t, items, 2));
 
     RouteParam params[kMaxRouteParams]{};
-    u32 param_count = 0;
+    decltype(t.node_count()) param_count = 0;
     CHECK_EQ(t.match_key(canonicalize_request(S("/:id/y")), 0, params, &param_count, 16), 62u);
     REQUIRE_EQ(param_count, 1u);
     CHECK((Str{params[0].name, params[0].name_len}.eq(S("name"))));
@@ -499,14 +499,13 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
     static constexpr u32 kDeepSegs = 40;
     static_assert(kDeepSegs * 3 <= 128, "deep_path must fit RouteEntry::kMaxPathLen");
 
-    // Main 2-level fill: "/pNN/cMM" paths stay within
-    // TrieNode::kMaxChildren at every level. Target budget leaves a
-    // small margin; a top-up loop below tightens the headroom.
+    // Main 2-level fill: "/pNN/cMMM" paths fill the node pool near kMaxNodes.
+    // Target budget leaves a small margin; a top-up loop below tightens the headroom.
     static constexpr u32 kParents = 40;
     static constexpr u32 kChildren = (RouteTrie::kMaxNodes - 1 - kParents - kDeepSegs) / kParents;
     static constexpr u32 kFillRoutes = kParents * kChildren;
-    static_assert(kChildren > 0 && kChildren <= TrieNode::kMaxChildren,
-                  "children count must stay within per-node cap");
+    static_assert(kChildren > 0 && kChildren < 1000,
+                  "children count must fit 3-digit segment label");
     static char fill_paths[kFillRoutes][12] = {};
     for (::safecpp::range_int<0, __int128_t{kFillRoutes} + 1> i; i < kFillRoutes; ++i) {
         const unsigned p = divide_const<kChildren>(i.to<unsigned>());
@@ -580,50 +579,85 @@ TEST(route_trie, insert_atomic_on_node_pool_exhaustion_midpath) {
     CHECK_EQ(canon_match(t, S("/ok"), 0), 500u);
 }
 
-TEST(route_trie, insert_atomic_on_child_cap_overflow) {
-    // Regression guard (Copilot P1 + Codex P2): an earlier insert()
-    // could push a new node into the pool and then fail on the
-    // subsequent children.push(), leaving a dangling unreferenced
-    // node. Repeated overflow attempts used to leak pool capacity
-    // until legitimate inserts started failing. This test asserts
-    // the pool size stays stable across 100 failed inserts after
-    // saturating a parent's child cap.
-    //
-    // Important: TrieNode::segment is a non-owning Str view into the
-    // path buffer the caller provided. Use a 2D array so every
-    // inserted path keeps its own backing storage alive for the
-    // lifetime of the trie — a single scratch buffer would alias
-    // and all children would collapse onto the same segment.
+TEST(route_trie, decoupled_trie_node_supports_1024_direct_children_and_mixed_routes) {
+    // TrieNode uses constant-size flat index linked lists (first_param,
+    // first_literal, next_sibling), decoupled from RouteConfig::kMaxRoutes.
+    static_assert(sizeof(void*) != 8 || sizeof(TrieNode) <= 48);
     RouteTrie t;
-    static constexpr u32 kN = TrieNode::kMaxChildren;
-    // 3-digit decimal encoding (/000../127) — fits kMaxChildren up to
-    // 999 and keeps every segment's bytes distinct so find_child can't
-    // coincidentally match two of our fill paths onto the same child.
-    char paths[kN][8] = {};
+    static constexpr u64 kN = 1024;
+    static char paths[kN][8] = {};
     for (::safecpp::range_int<0, __int128_t{kN} + 1> i; i < kN; ++i) {
         paths[i.index()][0] = '/';
         paths[i.index()][1] = test::checked_test_sum<char>(
-            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>())));
+            '0', remainder_const<10u>(divide_const<1000u>(i.to<unsigned>())));
         paths[i.index()][2] = test::checked_test_sum<char>(
+            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>())));
+        paths[i.index()][3] = test::checked_test_sum<char>(
             '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>())));
-        paths[i.index()][3] =
+        paths[i.index()][4] =
             test::checked_test_sum<char>('0', remainder_const<10u>(i.to<unsigned>()));
         REQUIRE(t.insert(
-            Str{paths[i.index()], 4}, 0, test::checked_test_integer<u16>(i.to<unsigned>())));
+            Str{paths[i.index()], 5}, 0, test::checked_test_integer<u16>(i.to<unsigned>())));
     }
-    const u32 saturated_count = t.node_count();
-    // Every insert from here on must hit root's child cap. None
-    // should grow node_count (what the old insert() used to leak).
-    // Use /zXX segments that can't collide with any /NNN above.
-    char overflow_paths[100][4] = {};
-    for (::safecpp::range_int<0, 101> i; i < 100; ++i) {
-        overflow_paths[i.index()][0] = '/';
-        overflow_paths[i.index()][1] = 'z';
-        overflow_paths[i.index()][2] =
-            test::checked_test_sum<char>('a', remainder_const<26u>(i.to<unsigned>()));
-        CHECK(!t.insert(Str{overflow_paths[i.index()], 3}, 0, 0));
+    CHECK_EQ(t.node_count(), kN + 1);
+    CHECK_EQ(canon_match(t, S("/0000"), kRouteMethodGet), 0u);
+    CHECK_EQ(canon_match(t, S("/0512"), kRouteMethodGet), 512u);
+    CHECK_EQ(canon_match(t, S("/1023"), kRouteMethodGet), 1023u);
+    CHECK_EQ(canon_match(t, S("/1024"), kRouteMethodGet), TrieNode::kInvalidRoute);
+}
+
+TEST(route_trie, supports_1024_multi_segment_exact_prefix_and_param_routes) {
+    RouteTrie t;
+    // 1024 routes: 512 multi-segment literal/prefix routes + 512 :param routes.
+    static constexpr u64 kHalf = 512;
+    static char lit_paths[kHalf][20] = {};
+    static char param_paths[kHalf][28] = {};
+    for (::safecpp::range_int<0, __int128_t{kHalf} + 1> i; i < kHalf; ++i) {
+        const unsigned v = i.to<unsigned>();
+        const char d0 =
+            test::checked_test_sum<char>('0', remainder_const<10u>(divide_const<100u>(v)));
+        const char d1 =
+            test::checked_test_sum<char>('0', remainder_const<10u>(divide_const<10u>(v)));
+        const char d2 = test::checked_test_sum<char>('0', remainder_const<10u>(v));
+        // /api/v1/sNNN/items
+        const char* prefix = "/api/v1/s";
+        decltype(t.node_count()) n = 0;
+        for (const auto j : checked_index_range<9>::constant<9>())
+            test::append_test_byte(lit_paths[i.index()], n) = prefix[j.index()];
+        test::append_test_byte(lit_paths[i.index()], n) = d0;
+        test::append_test_byte(lit_paths[i.index()], n) = d1;
+        test::append_test_byte(lit_paths[i.index()], n) = d2;
+        const char* suffix = "/items";
+        for (const auto j : checked_index_range<6>::constant<6>())
+            test::append_test_byte(lit_paths[i.index()], n) = suffix[j.index()];
+        REQUIRE(t.insert(
+            Str{lit_paths[i.index()], n}, kRouteMethodGet, test::checked_test_integer<u16>(v)));
+
+        // /api/v1/sNNN/items/:id
+        decltype(t.node_count()) pn = 0;
+        for (::safecpp::range_int<0, 19> j; j < n; ++j)
+            test::append_test_byte(param_paths[i.index()], pn) = lit_paths[i.index()][j.index()];
+        const char* psuffix = "/:id";
+        for (const auto j : checked_index_range<4>::constant<4>())
+            test::append_test_byte(param_paths[i.index()], pn) = psuffix[j.index()];
+        REQUIRE(t.insert(
+            Str{param_paths[i.index()], pn}, kRouteMethodGet, test::checked_test_sum<u16>(v, 512)));
     }
-    CHECK_EQ(t.node_count(), saturated_count);
+    CHECK_LT(t.node_count(), RouteTrie::kMaxNodes);
+    CHECK_EQ(canon_match(t, S("/api/v1/s000/items"), kRouteMethodGet), 0u);
+    CHECK_EQ(canon_match(t, S("/api/v1/s511/items"), kRouteMethodGet), 511u);
+
+    RouteParam params[kMaxRouteParams]{};
+    decltype(t.node_count()) param_count = 0;
+    CHECK_EQ(t.match_key(S("api/v1/s511/items/order-99"),
+                         kRouteMethodGet,
+                         params,
+                         &param_count,
+                         kMaxRouteParams),
+             1023u);
+    REQUIRE_EQ(param_count, 1u);
+    CHECK((Str{params[0].name, params[0].name_len}.eq(S("id"))));
+    CHECK((Str{params[0].value, params[0].value_len}.eq(S("order-99"))));
 }
 
 TEST(route_trie, deep_capture_path_and_truncated_output_preserve_bounds) {
@@ -721,7 +755,7 @@ TEST(route_trie, chain_dispatch_keeps_prefix_method_and_capture_boundaries) {
     CHECK_EQ(count, 0u);
 }
 
-TEST(route_trie, compact_parameter_count_at_capacity) {
+TEST(route_trie, parameter_children_exceed_legacy_128_cap) {
     RouteTrie t;
     char paths[129][7]{};
     for (::safecpp::range_int<0, 130> i; i < 129; ++i) {
@@ -737,7 +771,7 @@ TEST(route_trie, compact_parameter_count_at_capacity) {
         bool inserted = t.insert(Str{paths[i.index()], 6},
                                  kRouteMethodGet,
                                  test::checked_test_integer<u16>(i.to<unsigned>()));
-        CHECK_EQ(inserted, i < 128);
+        CHECK(inserted);
     }
     RouteParam param{};
     u32 count = 0;

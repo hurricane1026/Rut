@@ -636,6 +636,7 @@ struct ImportedModuleInfo {
     Str namespace_alias{};
     FixedVec<AstImportDecl::SelectedName, kMaxSelectedNames> selected_names;
 };
+constexpr u64 kMaxImportedModules = 256;
 
 enum class KnownValueState : u8 {
     Available,
@@ -1931,8 +1932,8 @@ static bool has_import_namespace(const HirModule& mod, Str ns) {
     return false;
 }
 
-static FrontendResult<void> validate_import_namespaces(
-    const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> validate_import_namespaces(
+    const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> i; i < imports.len; ++i) {
         if (imports[i.index()].selective) continue;
         const auto lhs = import_namespace_name(imports[i.index()].path,
@@ -1955,8 +1956,8 @@ static FrontendResult<void> validate_import_namespaces(
     return {};
 }
 
-static FrontendResult<void> validate_import_namespace_bindings(
-    const AstFile& file, const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> validate_import_namespace_bindings(
+    const AstFile& file, const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < imports.len; ++ii) {
         if (imports[ii.index()].selective) continue;
         const auto ns = import_namespace_name(imports[ii.index()].path,
@@ -25795,8 +25796,8 @@ static bool imported_module_exports_selected_name(const HirModule& mod, Str name
     return false;
 }
 
-static FrontendResult<void> validate_imported_selected_names(
-    const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> validate_imported_selected_names(
+    const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < imports.len; ++ii) {
         const auto& imported = imports[ii.index()];
         if (!imported.selective) continue;
@@ -25852,8 +25853,8 @@ static FrontendResult<void> validate_imported_selected_names(
     return true;
 }
 
-static FrontendResult<void> merge_imported_functions(
-    HirModule* mod, const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> merge_imported_functions(
+    HirModule* mod, const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     const ImportedModuleInfo* current_import = nullptr;
     const auto refresh_collection_shape = [&](u32 source, Span span) -> FrontendResult<u32> {
         if (!current_import || source >= current_import->module->type_shapes.len)
@@ -26141,8 +26142,8 @@ static FrontendResult<void> merge_imported_functions(
     return {};
 }
 
-static FrontendResult<void> merge_imported_simple_decls(
-    HirModule* mod, const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> merge_imported_simple_decls(
+    HirModule* mod, const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     auto refresh_type_arg_shape = [&](HirVariant::TypeArgRef* arg,
                                       Span span) -> FrontendResult<void> {
         auto shape = intern_hir_type_shape(mod,
@@ -26621,8 +26622,8 @@ static FrontendResult<void> merge_imported_simple_decls(
     return {};
 }
 
-static FrontendResult<void> refresh_imported_protocol_method_functions(
-    HirModule* mod, const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> refresh_imported_protocol_method_functions(
+    HirModule* mod, const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < imports.len; ++ii) {
         const auto& imported = imports[ii.index()];
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> pi; pi < imported.module->protocols.len;
@@ -26936,8 +26937,8 @@ static FrontendResult<void> remap_imported_impl_target(HirModule* mod,
     return {};
 }
 
-static FrontendResult<void> merge_imported_impls(
-    HirModule* mod, const FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& imports) {
+[[nodiscard]] static FrontendResult<void> merge_imported_impls(
+    HirModule* mod, const FixedVec<ImportedModuleInfo, kMaxImportedModules>& imports) {
     for (::safecpp::range_int<0, UINT32_MAX + 1LL> ii; ii < imports.len; ++ii) {
         const auto& imported = imports[ii.index()];
         for (::safecpp::range_int<0, UINT32_MAX + 1LL> impl_i; impl_i < imported.module->impls.len;
@@ -27087,7 +27088,7 @@ func issueJwtHs256WithIdAndScope(_ subject: str, _ issuer: str, _ audience: str,
 )rut";
 
 [[nodiscard]] static FrontendResult<void> load_imported_modules(
-    FixedVec<ImportedModuleInfo, AstFile::kMaxItems>& out,
+    FixedVec<ImportedModuleInfo, kMaxImportedModules>& out,
     const AstFile& file,
     Str source_path,
     std::deque<std::string>& owned_strings,
@@ -31270,7 +31271,7 @@ static FrontendResult<void> analyze_chain_after_response_step(const AstChainDecl
     std::vector<Str> route_decorator_names = external_decorator_names;
     collect_route_decorator_names(file, route_decorator_names);
     std::vector<MappedUnique<HirModule>> imported_storage;
-    FixedVec<ImportedModuleInfo, AstFile::kMaxItems> imported_modules;
+    FixedVec<ImportedModuleInfo, kMaxImportedModules> imported_modules;
     auto loaded_imports = load_imported_modules(imported_modules,
                                                 file,
                                                 source_path,

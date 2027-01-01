@@ -22705,7 +22705,9 @@ TEST(route, add_response_body_rejects_at_capacity) {
 }
 
 TEST(route, add_route_at_capacity) {
-    RouteConfig cfg;
+    auto cfg_ptr = make_mapped<RouteConfig>();
+    REQUIRE(cfg_ptr);
+    RouteConfig& cfg = *cfg_ptr;
     REQUIRE(cfg.add_upstream("x", 0x7F000001, 80).has_value());
     for (::safecpp::range_int<0, __int128_t{RouteConfig::kMaxRoutes} + 1> i;
          i < RouteConfig::kMaxRoutes;
@@ -22713,12 +22715,14 @@ TEST(route, add_route_at_capacity) {
         char path[8];
         path[0] = '/';
         path[1] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
-            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>()))));
+            '0', remainder_const<10u>(divide_const<1000u>(i.to<unsigned>()))));
         path[2] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
-            '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>()))));
+            '0', remainder_const<10u>(divide_const<100u>(i.to<unsigned>()))));
         path[3] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
+            '0', remainder_const<10u>(divide_const<10u>(i.to<unsigned>()))));
+        path[4] = test::checked_test_integer<char>(::rut::test::checked_test_sum<unsigned int>(
             '0', remainder_const<10u>(i.to<unsigned>())));
-        path[4] = '\0';
+        path[5] = '\0';
         CHECK(cfg.add_proxy(path, 0, 0));
     }
     CHECK(!cfg.add_proxy("/overflow", 0, 0));  // full

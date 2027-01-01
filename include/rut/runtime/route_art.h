@@ -185,32 +185,20 @@ enum class ArtMatchMode : u8 { BytePrefix, SegmentPrefix };
 class ArtTrie {
 public:
     // Pool caps, sized so the worst-case route shape (1 + 2N nodes
-    // with N = RouteConfig::kMaxRoutes = 128 → 257 nodes total) fits
+    // with N = RouteConfig::kMaxRoutes = 1024 → 2049 nodes total) fits
     // any combination of node types the build can produce, with
     // generous headroom on the upgrade-prone tiers (Node48/Node256)
     // for adversarial fan-out patterns.
     //
-    // Theoretical bound: a radix tree with N leaves has ≤ 2N-1 internal
-    // nodes. Upgrades (Node4→16→48→256) leave the source slot "wasted"
-    // since we don't recycle, so each tier needs headroom ≥ live count
-    // + upgrade churn. For N=128 the tight upper bound on Node48 is
-    // floor(2N / 17) ≈ 15 (each Node48 has ≥17 children, total parent-
-    // child edges ≤ 2N), and for Node256 it's floor(2N / 49) ≈ 5.
-    // Caps are 2× those bounds to leave room for routes registered in
-    // unusual orders that drive extra upgrade churn through edge
-    // splits and method-slot indirection.
-    //
-    // Worst-case inline memory:
-    //   Node4   × 256 × 48  B = 12.3 KB
-    //   Node16  ×  64 × 88  B =  5.6 KB
-    //   Node48  ×  32 × 392 B = 12.5 KB
-    //   Node256 ×   8 × 552 B =  4.3 KB
-    //   plus per-pool len / index overhead                ~ <1 KB
-    //   ≈ 35 KB total inline — vs ByteRadixTrie's ~75 KB.
-    static constexpr u32 kMaxN4 = 256;
-    static constexpr u32 kMaxN16 = 64;
-    static constexpr u32 kMaxN48 = 32;
-    static constexpr u32 kMaxN256 = 8;
+    // Worst-case inline memory (~227 KiB total):
+    //   Node4   × 2048 × 56  B ≈ 114.7 KB
+    //   Node16  ×  512 × 88  B ≈  45.1 KB
+    //   Node48  ×  128 × 392 B ≈  50.2 KB
+    //   Node256 ×   32 × 552 B ≈  17.7 KB
+    static constexpr u64 kMaxN4 = 2048;
+    static constexpr u64 kMaxN16 = 512;
+    static constexpr u64 kMaxN48 = 128;
+    static constexpr u64 kMaxN256 = 32;
 
     explicit ArtTrie(ArtMatchMode mode = ArtMatchMode::BytePrefix) : match_mode_(mode) { clear(); }
 

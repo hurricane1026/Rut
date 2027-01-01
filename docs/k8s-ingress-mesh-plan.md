@@ -68,14 +68,14 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 
 - **协议栈**：HTTP/1.1、HTTP/2、gRPC、gRPC-Web、WebSocket（H1/H2）、L4 TCP/UDP 代理，以及按精确可见 SNI 的 TLS Passthrough（`#1621` / `K009`）。
 - **TLS / mTLS**：静态 OpenSSL 3.5 + kTLS、ALPN、客户端 CA/CRL 校验、客户端证书 SHA-256 指纹采集，以及单身份文件原子轮换（[`tls.h`](../include/rut/runtime/tls.h)）。
-- **路由与流量治理**：128 条路由 + 16 个定时器（`#1623` / `K015`）、有界 Header/Query 路由（`#1622`）、Host 重写校验（`#1624` / `K016a`）、`RoundRobin` / `LeastRequests` / `ConsistentHash` + 平滑加权（[`load_balance.h`](../include/rut/common/load_balance.h)）、双后端主动健康检查（`epoll` 与 `io_uring` 均已实现，见 [`iouring_event_loop.h`](../include/rut/runtime/iouring_event_loop.h) `kSupportsHealthProbe = true` 与 [`test_health_probes.cc`](../tests/test_health_probes.cc)）、限流、JWT/JWKS、Forward Auth、Prometheus 与访问日志。
+- **路由与流量治理**：1024 条路由 + 16 个定时器（`RouteTrie` 节点与 `kMaxRoutes` 解耦，静态容量四上限 `kMaxRoutes = 1024` / `kMaxUpstreams = 128` / `kMaxHostScopes = 128` / `kMaxHeaders = 128` 均已提升）、有界 Header/Query 路由（`#1622`）、Host 重写校验（`#1624` / `K016a`）、`RoundRobin` / `LeastRequests` / `ConsistentHash` + 平滑加权（[`load_balance.h`](../include/rut/common/load_balance.h)）、双后端主动健康检查（`epoll` 与 `io_uring` 均已实现，见 [`iouring_event_loop.h`](../include/rut/runtime/iouring_event_loop.h) `kSupportsHealthProbe = true` 与 [`test_health_probes.cc`](../tests/test_health_probes.cc)）、限流、JWT/JWKS、Forward Auth、Prometheus 与访问日志。
 - **热更新与薄运行时**：[`ConfigReloadBatch`](../include/rut/runtime/config_reload_batch.h)、`rut-compile` 与无 LLVM 加载器分离、离线 Ingress 翻译原型 [`helpers/config/ingress.py`](../helpers/config/ingress.py)。
 
 ### 3.2 核心缺口
 
 | 场景 | 缺口类别 | 当前源码实测限制 | 目标能力 |
 |---|---|---|---|
-| **南北向 Ingress / Gateway** | 静态容量上限 | [`route_table.h`](../include/rut/runtime/route_table.h)：`kMaxRoutes = 128`、`kMaxUpstreams = 64`、`kMaxHostScopes = 16`、`kMaxBackends = 8`、`kMaxPathLen = 128`；编译器 [`hir.h`](../include/rut/compiler/hir.h) / [`mir.h`](../include/rut/compiler/mir.h) / [`rir.h`](../include/rut/compiler/rir.h)：`kMaxUpstreams = 32` | Arena/Slab 托管动态表；单 Service 支持 256+ Pod Endpoint；集群级支持 1000+ 路由与多域名 |
+| **南北向 Ingress / Gateway** | 静态容量上限 | Hard Boundary #1 四项静态上限已全部提升：[`route_table.h`](../include/rut/runtime/route_table.h) / [`hir.h`](../include/rut/compiler/hir.h) `kMaxRoutes = 1024`（`RouteTrie::TrieNode` 解耦为 O(1) 扁平索引链表）、`kMaxUpstreams = 128`、`kMaxHostScopes = 128`、`kMaxHeaders = 128`、`kMaxStaticBackends = 16`（静态兜底，动态 Pod 走 `EndpointTable`） | Arena/Slab 托管动态表；单 Service 支持 256+ Pod Endpoint；集群级支持 1000+ 路由与多域名 |
 | **南北向** | IPv6 / 双栈 | `UpstreamTarget::addrs` 为 `sockaddr_in`（仅 IPv4） | 统一 IPv4/IPv6 地址结构，支持双栈 K8s 集群 |
 | **南北向** | 多证书 SNI 终结 | [`tls.h`](../include/rut/runtime/tls.h) 仅有单 `active_ctx`，未接入 `SSL_CTX_set_tlsext_servername_callback` | 精确 + 通配 SNI 多证书终结，单 Secret 变更独立热更新零断连 |
 | **南北向** | Endpoint 变更解耦 | 后端 IP 列表硬编码在编译产物中 | 快路径 `EndpointTable` RCU 原子表，Pod 增删零编译 |
@@ -122,7 +122,7 @@ Kubernetes API Server (Gateway / HTTPRoute / GRPCRoute / Ingress / EndpointSlice
 | Batch | 状态 | 交付内容 | 依赖 | 准出门槛（Release Gate） |
 |---|---|---|---|---|
 | **K8S-0** | ✅ 已完成 | 输出本架构与实施计划文档（`#1634`），明确快慢双路径 RCU、Gateway API 一等公民与裁撤边界 | 无 | 文档与 `origin/main` 实测代码零矛盾，链接有效 |
-| **K8S-1a** | 🟡 进行中 | **数据面去硬上限与双栈底座**：已交付 `EndpointAddr` IPv4/IPv6 双栈、`EndpointTable` Arena 托管动态表、`HotloadUdsServer` + `--hotload-uds` 实时接入 `ApplyEndpointSnapshot`（`RUTE` v1）与 RCU shard barrier 安全回收（`#1637`、`#1646`、`#1658`）；**待补齐**：解除 `RouteConfig`/`HirModule` 的 `kMaxRoutes = 128`、`kMaxUpstreams = 64`、`kMaxHostScopes = 16` 编译期硬上限 | K8S-0 | 压测 1000 路由 + 单 Service 256 Pod 双后端（`io_uring` / `epoll`）通过；热路径零堆分配；无 C++ stdlib 链接检查通过 |
+| **K8S-1a** | ✅ 已完成 | **数据面去硬上限与双栈底座**：已交付 `EndpointAddr` IPv4/IPv6 双栈、`EndpointTable` Arena 托管动态表、`HotloadUdsServer` + `--hotload-uds` 实时接入 `ApplyEndpointSnapshot`（`RUTE` v1）与 RCU shard barrier 安全回收（`#1637`、`#1646`、`#1658`），并完成 Hard Boundary #1 全部四项静态上限提升：`kMaxUpstreams = 128` / `kMaxHostScopes = 128`（`#1663`）、`kMaxHeaders = 128`（`#1664`）、`RouteTrie` 节点解耦与 `kMaxRoutes = 1024` | K8S-0 | 压测 1000 路由 + 单 Service 256 Pod 双后端（`io_uring` / `epoll`）通过；热路径零堆分配；无 C++ stdlib 链接检查通过 |
 | **K8S-1b** | ✅ 已完成 | **快路径 `EndpointTable` RCU 原子表与慢路径 `.so` 热加载闭环**：实现 `RUTE` v1 快照加载与 `RUTH` v1 控制帧、`HotloadCoordinator` + `HotloadEpochRing`、`PrepareProgram`/`Commit`/`Rollback`、`ConfigBatchOutcome::Partial` 回滚收敛与全 shard pin 归零后 `dlclose` 回收（`#1637`、`#1638`、`#1646`、`#1654`、`#1658`） | K8S-1a | 畸形/截断/构型不匹配快照 fail-closed；H2/gRPC/WS 在途引用排空后安全回收；无泄漏 |
 | **K8S-1c** | ✅ 已完成 | **快路径 `SniCertTable` 多证书终结与 UDS 轮换**：接入 `SSL_CTX_set_tlsext_servername_callback`，支持精确/通配 SNI 与 `RUTS` v1 原子轮换并通过 `--hotload-uds` 实时下发（`#1636`、`#1650`） | K8S-1a | 并发握手期间热轮换与过期/损坏证书 fail-closed 拒绝测试通过 |
 | **K8S-2a** | 🟡 进行中 | **Envoy 生产等价补齐（协议与多 Listener）**：已交付 `header_order: .upstream` 对 204/205/304、chunked 流式 + trailers、1xx 中间响应与 close-delimited 响应的支持，将 `test_envoy_differential` 成对 Envoy v1.39.1 强制断言用例扩展至 27 条并验证 `io_uring` 与 `epoll` 双后端一致（`#1656`）；**待补齐**：单进程多端口 Listener（80+443+TCP/TLS）与 H2/gRPC/超时成对差分 | K8S-1a | Envoy 成对差分测试覆盖 H1/H2/gRPC、超时、取消、重置与双后端一致 |

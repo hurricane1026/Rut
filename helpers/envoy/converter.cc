@@ -2368,13 +2368,13 @@ FrontendResult<RutSource> emit_rut_source(const Bootstrap& model,
 
     const bool has_multiple_vhosts = vhosts.len > 1u;
 
-    constexpr i64 kMaxRutRoutes = 128;  // HirModule::kMaxRoutes
+    constexpr i64 kMaxRutRoutes = 1024;  // HirModule::kMaxRoutes
     i64 emitted_route_count = 0;
     auto count_emitted_route = [&](Span span) -> FrontendResult<bool> {
         if (!try_add_to(&emitted_route_count, 1) || emitted_route_count > kMaxRutRoutes)
             return unsupported(span,
                                lit_str("BLOCKED_BY_RUT: total emitted HTTP routes exceed Rut's "
-                                       "HirModule::kMaxRoutes limit (128)"));
+                                       "HirModule::kMaxRoutes limit (1024)"));
         return true;
     };
 

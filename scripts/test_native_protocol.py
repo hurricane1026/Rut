@@ -185,9 +185,9 @@ def main():
         offset = data.find(b"\x7fELF" if sys.platform.startswith("linux") else b"\xcf\xfa\xed\xfe")
         assert offset > 0, "compiler stream must contain a framed native image"
         header, image = data[:offset], data[offset:]
-        assert struct.unpack_from("<I", header, 8)[0] == 51, "unexpected native ABI version"
+        assert struct.unpack_from("<I", header, 8)[0] == 52, "unexpected native ABI version"
         old_versions = []
-        for version in (48, 49, 50):
+        for version in (48, 49, 50, 51):
             previous = bytearray(header)
             struct.pack_into("<I", previous, 8, version)
             old_versions.append(bytes(previous))
