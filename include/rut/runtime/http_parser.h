@@ -44,7 +44,7 @@ struct Header {
 };
 
 // Maximum headers we store per request. Beyond this, parsing returns error.
-static constexpr u32 kMaxHeaders = 64;
+static constexpr u64 kMaxHeaders = 128;
 static_assert(kMaxHeaders < 255, "request Content-Length count must fit in u8");
 
 // Result of an incremental parse call.

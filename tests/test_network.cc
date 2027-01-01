@@ -2373,8 +2373,10 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
         const char* last = id == synthesized_id ? "X-Last: stored\r\n" : "x-last: stored\r\n";
         CHECK(buf_has(conn.response_header_buf.data(), conn.response_header_buf.len(), last));
 
-        for (const auto count : {kMaxHeaders, kMaxHeaders + 1, UINT32_MAX}) {
-            response.header_count = count;
+        for (const auto count : {kMaxHeaders, kMaxHeaders + 1, u64{UINT32_MAX}}) {
+            range_int<0, __int128_t{UINT32_MAX} + 1> bounded_count;
+            REQUIRE(bounded_count.try_set(count));
+            REQUIRE(bounded_count.to(&response.header_count));
             response.headers_truncated = count == kMaxHeaders;
             static constexpr u8 kCanary[] = {'p', 'r', 'i', 'o', 'r'};
             conn.response_header_buf.reset();
@@ -2385,6 +2387,156 @@ TEST(response_policy, response_serializers_validate_header_count_before_writing)
             CHECK_EQ(memcmp(storage, kCanary, sizeof(kCanary)), 0);
             CHECK_EQ(storage[sizeof(kCanary)], 0xA5u);
         }
+    }
+}
+
+TEST(response_policy, hundred_headers_request_and_response_round_trip) {
+    // 100 headers (matching Envoy's default HttpProtocolOptions.max_headers_count)
+    // must parse, forward, and serialize cleanly on both request and response,
+    // while 129 headers (> kMaxHeaders) still fail closed.
+    constexpr u64 kEnvoyDefaultHeaders = 100;
+
+    // 1. Request with 100 headers (Host + 99 custom headers) forwards cleanly.
+    {
+        std::string req_raw = "GET /hundred HTTP/1.1\r\nHost: client.example\r\n";
+        for (::safecpp::range_int<0, 100> i; i < kEnvoyDefaultHeaders - 1; ++i) {
+            req_raw += "X-Req-";
+            req_raw.push_back(
+                test::checked_test_sum<char>('A', divide_const<26u>(i.to<unsigned>())));
+            req_raw.push_back(
+                test::checked_test_sum<char>('A', remainder_const<26u>(i.to<unsigned>())));
+            req_raw += ": v\r\n";
+        }
+        req_raw += "\r\n";
+
+        HttpParser parser{};
+        parser.reset();
+        ParsedRequest req{};
+        req.reset();
+        REQUIRE_EQ(parser.parse(reinterpret_cast<const u8*>(req_raw.data()), req_raw.size(), &req),
+                   ParseStatus::Complete);
+        REQUIRE_EQ(req.header_count, kEnvoyDefaultHeaders);
+
+        u8 recv_storage[SlicePool::kSliceSize]{};
+        u8 send_storage[SlicePool::kSliceSize]{};
+        Connection conn{};
+        conn.reset();
+        ReceiveSliceFixture::slot(conn.recv_slice) =
+            SliceSlot::from_raw(recv_storage, sizeof(recv_storage));
+        conn.send_slice = SliceSlot::from_raw(send_storage, sizeof(send_storage));
+        bind_test_receive_buffer(conn, recv_storage, sizeof(recv_storage));
+        conn.send_buf.bind(send_storage, sizeof(send_storage));
+        REQUIRE_EQ(conn.recv_buf.write(reinterpret_cast<const u8*>(req_raw.data()), req_raw.size()),
+                   req_raw.size());
+        capture_request_metadata(conn);
+
+        sockaddr_in endpoint{};
+        endpoint.sin_family = AF_INET;
+        endpoint.sin_addr.s_addr = htonl(0x7f000001u);
+        endpoint.sin_port = htons(8080);
+        static constexpr u16 kPreserveHost =
+            std::to_underlying(RequestPolicyId::Http11PreserveHostLowercase);
+        REQUIRE(apply_request_policy(conn, endpoint, kPreserveHost));
+        CHECK(buf_has(conn.recv_buf.data(), conn.recv_buf.len(), "host: client.example\r\n"));
+        CHECK(buf_has(conn.recv_buf.data(), conn.recv_buf.len(), "x-req-aa: v\r\n"));
+        CHECK(buf_has(conn.recv_buf.data(), conn.recv_buf.len(), "x-req-du: v\r\n"));
+    }
+
+    // 2. Request with 129 headers (> kMaxHeaders) fails closed at parse.
+    {
+        std::string req_raw = "GET /too-many HTTP/1.1\r\nHost: client.example\r\n";
+        for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i) {
+            req_raw += "X-Req-";
+            req_raw.push_back(
+                test::checked_test_sum<char>('A', divide_const<26u>(i.to<unsigned>())));
+            req_raw.push_back(
+                test::checked_test_sum<char>('A', remainder_const<26u>(i.to<unsigned>())));
+            req_raw += ": v\r\n";
+        }
+        req_raw += "\r\n";
+
+        HttpParser parser{};
+        parser.reset();
+        ParsedRequest req{};
+        req.reset();
+        CHECK_EQ(parser.parse(reinterpret_cast<const u8*>(req_raw.data()), req_raw.size(), &req),
+                 ParseStatus::Error);
+    }
+
+    // 3. Response with 100 headers (Content-Length + 99 custom headers) serializes cleanly;
+    //    129 headers sets headers_truncated and fails closed in build_strict_response_headers.
+    {
+        char server[] = "envoy";
+        ForwardResponsePolicySpec upstream_order{};
+        upstream_order.version = ResponsePolicyVersion::Http11;
+        upstream_order.framing = ResponsePolicyFraming::ContentLength;
+        upstream_order.connection = ResponsePolicyConnection::Request;
+        upstream_order.header_order = ResponsePolicyHeaderOrder::Upstream;
+        upstream_order.header_names = ResponsePolicyHeaderNames::Lowercase;
+        upstream_order.connection_header = ResponsePolicyConnectionHeader::CloseOnly;
+        upstream_order.status_reason = ResponsePolicyStatusReason::Canonical;
+        upstream_order.date = ResponsePolicyDate::PreserveOrCurrent;
+        upstream_order.server = {server, 5};
+        rut::test::RouteConfigFixture config_owner;
+        REQUIRE(config_owner.config);
+        auto& config = *config_owner.config;
+        const auto policy_id = config.add_response_policy(upstream_order);
+        REQUIRE_NE(policy_id, 0u);
+
+        std::string resp_raw = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+        for (::safecpp::range_int<0, 100> i; i < kEnvoyDefaultHeaders - 1; ++i) {
+            resp_raw += "X-Resp-";
+            resp_raw.push_back(
+                test::checked_test_sum<char>('A', divide_const<26u>(i.to<unsigned>())));
+            resp_raw.push_back(
+                test::checked_test_sum<char>('A', remainder_const<26u>(i.to<unsigned>())));
+            resp_raw += ": v\r\n";
+        }
+        resp_raw += "\r\nok";
+
+        HttpResponseParser parser{};
+        parser.reset();
+        ParsedResponse response{};
+        REQUIRE_EQ(
+            parser.parse(reinterpret_cast<const u8*>(resp_raw.data()), resp_raw.size(), &response),
+            ParseStatus::Complete);
+        REQUIRE_EQ(response.header_count, kEnvoyDefaultHeaders);
+        REQUIRE_FALSE(response.headers_truncated);
+
+        u8 storage[SlicePool::kSliceSize]{};
+        Connection conn{};
+        conn.reset();
+        conn.response_header_slice = SliceSlot::from_raw(storage, sizeof(storage));
+        conn.response_header_buf.bind(storage, sizeof(storage));
+        conn.keep_alive = conn.req_client_keep_alive = true;
+        conn.response_policy_id = policy_id;
+        REQUIRE(build_strict_response_headers(conn, config, response));
+        CHECK(buf_has(
+            conn.response_header_buf.data(), conn.response_header_buf.len(), "x-resp-aa: v\r\n"));
+        CHECK(buf_has(
+            conn.response_header_buf.data(), conn.response_header_buf.len(), "x-resp-du: v\r\n"));
+
+        // Now 129 response headers: parser truncates and build_strict_response_headers fails
+        // closed.
+        std::string resp_over = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+        for (::safecpp::range_int<0, __int128_t{kMaxHeaders} + 1> i; i < kMaxHeaders; ++i) {
+            resp_over += "X-Resp-";
+            resp_over.push_back(
+                test::checked_test_sum<char>('A', divide_const<26u>(i.to<unsigned>())));
+            resp_over.push_back(
+                test::checked_test_sum<char>('A', remainder_const<26u>(i.to<unsigned>())));
+            resp_over += ": v\r\n";
+        }
+        resp_over += "\r\nok";
+        parser.reset();
+        response.reset();
+        REQUIRE_EQ(parser.parse(
+                       reinterpret_cast<const u8*>(resp_over.data()), resp_over.size(), &response),
+                   ParseStatus::Complete);
+        CHECK_EQ(response.header_count, kMaxHeaders);
+        CHECK(response.headers_truncated);
+        conn.response_header_buf.reset();
+        CHECK_FALSE(build_strict_response_headers(conn, config, response));
     }
 }
 
@@ -6343,7 +6495,7 @@ TEST(request_policy, retained_exact_capacity_and_full_ipv4_authority) {
 TEST(request_policy, last_header_and_default_port) {
     constexpr char prefix[] = "GET / HTTP/1.1\r\nHost: 0.10.99.100\r\n";
     constexpr char field[] = "X: value\r\n";
-    u8 recv[1024]{}, scratch[1024]{}, original[1024]{};
+    u8 recv[2048]{}, scratch[2048]{}, original[2048]{};
     Connection conn{};
     bind_test_receive_buffer(conn, recv, sizeof(recv));
     conn.send_slice = SliceSlot::from_raw(scratch, sizeof(scratch));
@@ -7422,7 +7574,7 @@ TEST(request_policy, preserve_host_lowercase_wire_and_fail_closed_host) {
         "GET /connection-multi HTTP/1.1\r\nhost: client.example\r\nte: trailers\r\n"
         "x-forwarded-proto: http\r\n\r\n");
 
-    // Codex sweep-1 review: `kMaxHeaders` (64) bounds the number of physical
+    // Codex sweep-1 review: `kMaxHeaders` (128) bounds the number of physical
     // header *fields* this parser stores, not the number of comma-separated
     // *tokens* a single `Connection` field's value can carry. A single
     // field nominating 100 harmless names plus a genuine `X-Foo` nomination
@@ -26249,9 +26401,9 @@ TEST(parser_callback_gate, h1_upstream_response_framing_rejected_before_forwardi
         verify_upstream_rejected(reinterpret_cast<const u8*>(bad.ptr), bad.len.value());
     }
 
-    // Truncation-bypass proofs (> kMaxHeaders = 64 headers):
-    // Semantic framing headers appearing AFTER header #64 must still be audited.
-    constexpr size_t kTruncBufCap = 1024;
+    // Truncation-bypass proofs (> kMaxHeaders = 128 headers):
+    // Semantic framing headers appearing AFTER header #128 must still be audited.
+    constexpr size_t kTruncBufCap = 2048;
     using TruncLen = range_int<0, __int128_t{kTruncBufCap} + 1>;
     using TruncIdx = range_int<0, kTruncBufCap>;
     struct TruncatedRespBuf {
@@ -26275,7 +26427,8 @@ TEST(parser_callback_gate, h1_upstream_response_framing_rejected_before_forwardi
     auto make_truncated_response = [&](Str tail_header) {
         TruncatedRespBuf out{};
         append_str(out, lit_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"));
-        constexpr auto kPadHeaders = checked_index_range<66>::constant<66>();
+        constexpr auto kPadHeaders =
+            checked_index_range<kMaxHeaders + 2>::constant<kMaxHeaders + 2>();
         for ([[maybe_unused]] const auto i : kPadHeaders) {
             append_str(out, lit_str("X-Pad: v\r\n"));
         }

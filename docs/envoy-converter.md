@@ -810,19 +810,16 @@ is not a byte-for-byte run of the milestone's own emitted text.
    request is rejected as malformed before any route lookup runs, so no
    any-method route can observe it. Live: `PROPFIND / HTTP/1.1` got
    `HTTP/1.1 400 Bad Request`.
-5. **More than 64 response headers.** Envoy's default header-count ceiling is
-   100, applied per direction (`HttpProtocolOptions.max_headers_count`,
+5. **More than 64 response headers (resolved for Envoy's default 100-header cap).**
+   Envoy's default header-count ceiling is 100, applied per direction
+   (`HttpProtocolOptions.max_headers_count`,
    `api/envoy/config/core/v3/protocol.proto`: "If unconfigured, the default
    maximum number of headers allowed is 100"), so a 65-100-header response is
-   accepted and forwarded. Rut's `kMaxHeaders` is a fixed 64
-   (`include/rut/runtime/http_parser.h:46`); the response parser itself
-   tolerates more by setting `headers_truncated = true`
-   (`src/runtime/http_parser.cc:694-708`), but
-   `build_strict_response_headers` then rejects any response with
-   `resp.headers_truncated` (`include/rut/runtime/callbacks_impl.h:10169`),
-   which trips the route's configured failure response. Live: an origin
-   returning 90 headers plus `Content-Length: 5` got the client
-   `HTTP/1.1 502 Bad Gateway`.
+   accepted and forwarded. Historically Rut's `kMaxHeaders` was 64; it has since
+   been raised to `128` (`include/rut/runtime/http_parser.h`), covering Envoy's
+   default 100-header allowance while responses with >128 headers still set
+   `headers_truncated = true` and fail closed with `502 Bad Gateway` in
+   `build_strict_response_headers`.
 6. **HTTP/1.0 upstream response.** Envoy's `accept_http_10` `Http1Settings`
    flag gates HTTP/1.0 only on the downstream-facing server codec
    (`ServerConnectionImpl::supportsHttp10()`,
@@ -860,21 +857,14 @@ Same stated limitation as round-2: the live checks used the nginx-era policy
 shape (`tests/fixtures/nginx373_hide.inc`) instead of the milestone's own
 emitted text, since that still doesn't compile on this branch.
 
-1. **65-100 request headers.** Envoy's default `HttpProtocolOptions.max_headers_count`
-   is 100, applied per direction (`api/envoy/config/core/v3/protocol.proto`),
-   so a request with up to 100 headers is accepted — the request-side mirror
-   of the round-2 response-header-ceiling row. Rut's `kMaxHeaders` is the same
-   fixed 64 on both parsers (`include/rut/runtime/http_parser.h:46`); the
-   request parser has no `headers_truncated` tolerance the way the response
-   parser does, so `HttpParser::parse` resolves straight to
-   `ParseStatus::Error` once the count is exceeded, before any route lookup.
-   Live: a `GET /` with 73 header fields got the connection closed with no
-   response bytes — not the `400 Bad Request` the parser header comment
-   documents for `ParseStatus::Error` in general (`include/rut/runtime/http_parser.h:128`,
-   "400, close connection"). Confirmed the harness itself reproduces that
-   documented `400 Bad Request` for round-2's `PROPFIND` case on the identical
-   fixture, so the silent close is specific to the header-count-overflow path,
-   not a broken test.
+1. **65-100 request headers (resolved for Envoy's default 100-header cap).**
+   Envoy's default `HttpProtocolOptions.max_headers_count` is 100, applied per
+   direction (`api/envoy/config/core/v3/protocol.proto`), so a request with up
+   to 100 headers is accepted — the request-side mirror of the round-2
+   response-header-ceiling row. Historically Rut's `kMaxHeaders` was 64; it has
+   since been raised to `128` (`include/rut/runtime/http_parser.h`), covering
+   Envoy's default 100-header allowance while requests with >128 headers still
+   fail closed with `ParseStatus::Error`.
 2. **Request or response header block between 16 KiB and 60 KiB.** Envoy's
    default `max_request_headers_kb`/`max_response_headers_kb` is 60 KiB
    (`api/envoy/config/core/v3/protocol.proto`), so a single large header (e.g.
@@ -1378,7 +1368,7 @@ Each needs its own issue before the corresponding row can leave
 Per-request/per-response behaviors of an already-converted route (fixed-length
 request bodies larger than the 16 KiB request slice, `Expect: 100-continue`,
 `TE: trailers`, extension/unrecognized HTTP methods, upstream responses with
-more than 64 headers, HTTP/1.0 upstream responses, and upstream responses with
+more than 128 headers (previously 64), HTTP/1.0 upstream responses, and upstream responses with
 an empty reason phrase) are a different kind of gap from everything above: the
 bootstrap still lowers and converts the same way regardless of them, so they
 are not `RutCapabilities` dependencies and are not listed here. See "Round-2

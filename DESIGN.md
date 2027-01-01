@@ -555,7 +555,7 @@ is shared by response accounting and positive copy witnesses. Full-width metrics
 use checked subtraction; intentional unsigned PRNG shifts use a modulo operation
 whose distance is constrained at compile time. No field is narrowed to discard
 valid full-width state.
-io_uring exact-header and date scans carry the parser's 64-header bound through
+io_uring exact-header and date scans carry the parser's 128-header bound through
 iteration and match counts. Batch pin/owner counts, deferred accepts and relay
 queue positions retain their fixed storage capacities; relay call budgets keep
 the 16-call turn ceiling. Deferred receive counts use the connection-capacity
@@ -958,7 +958,7 @@ input span. Full nonnegative i64 capacity arguments remain valid; input and
 capacity rejection still happen before output writes. Exact input/output alias
 remains supported, and other overlapping views remain outside the contract.
 
-Response-header classification carries the parser's 64-slot physical array
+Response-header classification carries the parser's 128-slot physical array
 bound into local `range_int` counts and indices. Reject an impossible stored
 header count before indexing. Content-Range, Server, Date, Content-Type and
 Connection occurrence counts cannot wrap. The compact Content-Type view keeps
@@ -7783,7 +7783,7 @@ struct ParsedRequest {
     Str path;
     Str query;
     u8  version;         // 0 = HTTP/1.0, 1 = HTTP/1.1
-    struct { Str key; Str val; } headers[64];
+    struct { Str key; Str val; } headers[128];
     u16 header_count;
     u32 content_length;
     bool chunked;

@@ -3407,6 +3407,30 @@ std::vector<CaseSpec> run1_cases() {
                      false,
                      "/e1/status-504",
                      "HTTP/1.1 504 Slow\r\nContent-Length: 4\r\n\r\nlate"});
+    {
+        std::string req_96 = std::string("GET /e1/req-96-headers HTTP/1.1\r\n") + kHost;
+        for (const auto i : ::safecpp::checked_index_range<95>::constant<95>()) {
+            req_96 += "X-Req-H" + std::to_string(i.to_u64()) + ": v\r\n";
+        }
+        req_96 += "\r\n";
+        cases.push_back({"e1_req_96_headers",
+                         req_96,
+                         false,
+                         "/e1/req-96-headers",
+                         "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"});
+    }
+    {
+        std::string resp_96 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+        for (const auto i : ::safecpp::checked_index_range<95>::constant<95>()) {
+            resp_96 += "X-Resp-H" + std::to_string(i.to_u64()) + ": v\r\n";
+        }
+        resp_96 += "\r\nok";
+        cases.push_back({"e1_resp_96_headers",
+                         std::string("GET /e1/resp-96-headers HTTP/1.1\r\n") + kHost + "\r\n",
+                         false,
+                         "/e1/resp-96-headers",
+                         resp_96});
+    }
     // Record-only E1 cases (capture pinned Envoy v1.39.1 behavior without
     // assuming enable_trailers or early-hints forwarding defaults).
     cases.push_back({"e1_chunked_with_trailers_coalesced",
@@ -3467,7 +3491,9 @@ constexpr const char* kAssertedCaseNames[] = {"get_smoke",
                                               "e1_resp_te_and_trailer_headers",
                                               "e1_resp_canonical_status_202",
                                               "e1_resp_canonical_status_422",
-                                              "e1_resp_canonical_status_504"};
+                                              "e1_resp_canonical_status_504",
+                                              "e1_req_96_headers",
+                                              "e1_resp_96_headers"};
 
 bool is_asserted_case(const std::string& name) {
     for (const char* asserted : kAssertedCaseNames)
@@ -13824,6 +13850,53 @@ std::vector<E1ParityCase> e1_h1_parity_cases() {
                      {},
                      {},
                      ""});
+
+    // G. >64 headers (96 headers, within Envoy's default 100-header cap and Rut's 128 cap)
+    {
+        std::string req_96 = "GET /e1/req-96-headers HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+        for (const auto i : ::safecpp::checked_index_range<95>::constant<95>()) {
+            req_96 += "X-Req-H" + std::to_string(i.to_u64()) + ": v\r\n";
+        }
+        req_96 += "\r\n";
+        cases.push_back({"e1_req_96_headers",
+                         req_96,
+                         false,
+                         false,
+                         "/e1/req-96-headers",
+                         {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"},
+                         false,
+                         0,
+                         false,
+                         false,
+                         "HTTP/1.1 200 OK\r\n",
+                         {"content-length: 2\r\n", "server: envoy\r\n"},
+                         {},
+                         "ok"});
+    }
+    {
+        std::string resp_96 = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n";
+        for (const auto i : ::safecpp::checked_index_range<95>::constant<95>()) {
+            resp_96 += "X-Resp-H" + std::to_string(i.to_u64()) + ": v\r\n";
+        }
+        resp_96 += "\r\nok";
+        cases.push_back({"e1_resp_96_headers",
+                         get_req("/e1/resp-96-headers"),
+                         false,
+                         false,
+                         "/e1/resp-96-headers",
+                         {resp_96},
+                         false,
+                         0,
+                         false,
+                         false,
+                         "HTTP/1.1 200 OK\r\n",
+                         {"x-resp-h0: v\r\n",
+                          "x-resp-h94: v\r\n",
+                          "content-length: 2\r\n",
+                          "server: envoy\r\n"},
+                         {},
+                         "ok"});
+    }
 
     return cases;
 }
