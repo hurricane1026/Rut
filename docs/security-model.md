@@ -63,6 +63,101 @@ and a separate limit in grapheme clusters. Choose those rules per field.
 | Export credentials or tokens | Permit only declared recipients, redact diagnostics | Compiler and API |
 | Loop, decompress, retry or buffer | Bound aggregate work, elapsed time and storage | Compiler and shard runtime |
 
+## When may a request value be used?
+
+Treat every externally supplied payload as unverified on arrival. A route can
+inspect it, reject it, pass it to a helper that preserves its origin, or
+give it to an API that enforces the required checks. Before a protected
+effect, the compiler must establish one of two conditions.
+
+1. The operation's requirements hold on every path reaching the effect.
+2. The receiving API checks the missing conditions on the actual value
+   before committing the effect, with a defined failure path.
+
+Otherwise reject the use. An unknown API has no implicit authority to
+consume unchecked values in the proposed strict mode. A checked writer
+can accept external data directly. Requiring every caller to run a regex
+first would duplicate work without establishing the writer's guarantees.
+
+### Independent facts about the same value
+
+| Evidence | What it establishes | What remains unknown |
+| --- | --- | --- |
+| Successful optional binding | A value was returned | Whether duplicate inputs were accepted |
+| Successful [unique header read](language-card.md#unique-credential-headers) | Exactly one occurrence in the original request | Whether it is nonempty or authentic |
+| Byte interval | Size of this representation | Encoded size, alphabet and meaning |
+| Successful full match | Membership in a specific format | Identity, ownership and authorization |
+| Checked integer conversion | Numeric interval | Original spelling and permitted business action |
+| Verified credential bound to a configured account | Principal for this request under that policy | Permission to access another tenant's resource |
+
+Treat query, path, header, cookie, body and derived JSON fields consistently
+across indexed access, collections, aliases and helpers. Reading from a
+cache or receiving a response over TLS does not automatically establish a
+business invariant. A parsed count or protocol enum may have structural
+guarantees while remaining caller-controlled.
+
+For a field that must occur once, check multiplicity on the same request
+and key using the consumer's interpretation of names. If the gateway and
+upstream decode names differently, rebuild the forwarded field from the
+validated value or reject the ambiguity. Check the representation resulting
+from decoding before use. Keep the original byte cap as a separate limit.
+
+### Example policy for a protected upstream
+
+Suppose an upstream uses `X-Consumer-ID` as authenticated identity. Require
+exactly one such field on every request forwarded to this upstream. Its
+value must come from verification of this request against configured
+credentials. Strip all configured credential headers before forwarding.
+Only the gateway may reach that upstream with this authority.
+This is an example deployment policy, not a reserved header name in Rut.
+
+Today [the auth proxy example](../examples/auth-proxy.rut) removes
+credentials and replaces client identity fields in a selected match arm.
+[The authentication helpers](../examples/middleware/auth.rut) return an
+ordinary `Identity`. The current type alone carries no verification evidence.
+The proposed check must cover the final forwarded request, including fields
+the route never reads.
+
+| Outbound action | Decision under this policy |
+| --- | --- |
+| Forward unchanged, even after authenticating | Reject. A caller can supply the identity field or omit it. |
+| Set the ID from a unique, length-checked request header | Reject. The caller still chooses the principal. |
+| Use a literal ID, a manually constructed Identity or a fallback on authentication failure | Reject. None proves a credential-to-account binding. |
+| Verify against a key or account ID supplied by the same caller | Reject. The account mapping must come from the configured policy. |
+| Replace all occurrences with the verified ID and strip credentials | Allow if the final writer also accepts the bytes and capacity. |
+| Append another ID after replacement, including a differently cased field name | Reject. The final field is ambiguous. |
+
+Model the outbound field at each forward site. Start in an unknown state
+because the client may have supplied any number of occurrences. Removal
+establishes absence. Replacement establishes one value with the replacement's
+origin. Append invalidates a singleton guarantee unless absence was proven.
+Merge only guarantees shared by every incoming path. A local rejection has
+no forward obligation. Recheck the final state after all rewrites, including
+implicit forwarding. If a path cannot be analyzed, keep it out of the
+protected profile until a runtime gate can enforce the same contract.
+Apply the same analysis to each credential header, requiring absence
+at publication. Removing a header changes only the outbound request.
+Verification still reads the original request.
+
+The compiler must recognize a verified result through a checked implementation
+or a narrowly defined built-in contract. A function's name, return type or
+user assertion cannot grant that privilege. Bind the evidence to the current
+request, credential policy and resulting principal. Never infer it from
+string equality alone. Until such a verifier exists, the proposed strict
+profile must report this case as unsupported.
+
+### What a diagnostic should explain
+
+```text
+Cannot forward to the protected backend.
+X-Consumer-ID must identify the authenticated principal for this request.
+The value came from req.uniqueHeader("X-Consumer-ID").
+Uniqueness and byte length were checked. Authentication is missing.
+```
+
+Report source locations for the read, lost proof and protected operation
+when available. Exclude credential bytes and request values.
+
 ## Two boundaries in detail
 
 ### SQL injection
@@ -178,6 +273,24 @@ Use independent expected outcomes. Remove a required check in a test
 variant and verify that compilation fails or a boundary test catches the
 change. Observe the value delivered and whether the operation ran, since
 an HTTP status alone can hide substitution or a partial write.
+
+### Follow-up experiment for authenticated forwarding
+
+Use the existing [JIT tests](../tests/test_jit.cc) as a starting point for
+unique credential reads and request header mutations. Add end-to-end cases
+for HTTP/1 and the HTTP/2-to-HTTP/1 bridge. Observe the upstream request
+and the number of deliveries, including zero on rejection.
+
+- With valid credentials and two client-supplied identity fields, forward
+  exactly one verified ID and no credential fields.
+- With missing, duplicated or invalid required credentials, never forward.
+  Include identical duplicates and differently cased names.
+- Replace verification with an always-true helper, substitute an unverified
+  field on one branch, or skip replacement on an early forward. Each
+  variant must lose the static guarantee.
+- Exhaust the mutation budget and cancel before publication. Verify that
+  neither path falls back to forwarding the original request. Reuse the
+  connection for a different principal and check for stale evidence.
 
 Open questions for review include which existing writer to pilot, how
 imported functions expose checked facts, and how to report a missing
