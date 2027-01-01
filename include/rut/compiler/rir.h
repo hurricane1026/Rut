@@ -810,7 +810,7 @@ struct Module {
         ActiveHealthType hc_type = ActiveHealthType::Http;
         u32 hc_timeout_ms = 0;  // 0 inherits the host loop upstream timeout
     };
-    static constexpr i64 kMaxUpstreams = 128;
+    static constexpr u64 kMaxUpstreams = 128;
     Upstream upstreams[kMaxUpstreams];
     u32 upstream_count = 0;
 

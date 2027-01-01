@@ -34,7 +34,7 @@ struct ManifestRoute {
 
 struct Manifest {
     static constexpr u32 kMaxRoutes = 128;
-    static constexpr i64 kMaxUpstreams = 128;
+    static constexpr u64 kMaxUpstreams = 128;
 
     ManifestRoute routes[kMaxRoutes];
     u32 route_count = 0;
