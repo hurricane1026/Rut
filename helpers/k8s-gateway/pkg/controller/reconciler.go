@@ -1587,6 +1587,12 @@ func computeListenerHash(snap *model.ClusterSnapshot, res *translator.Translatio
 		}
 	}
 
+	if len(bindingSet) == 0 && res.ListenPort > 0 {
+		// Normalize implicit Ingress-only HTTP listener so adding a Gateway
+		// sharing the same HTTP listen port hashes identically.
+		bindingSet[fmt.Sprintf("l:%d:HTTP", res.ListenPort)] = struct{}{}
+	}
+
 	bindings := make([]string, 0, len(bindingSet))
 	for b := range bindingSet {
 		bindings = append(bindings, b)

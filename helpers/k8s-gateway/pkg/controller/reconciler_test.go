@@ -2950,3 +2950,84 @@ func TestNewReconcilerFailsClosedWithoutOutRutPathInSlowPathMode(t *testing.T) {
 		t.Fatalf("expected 0 compiler calls and 0 UDS ops, got comp=%d ops=%+v", comp.callCount(), srv.recordedAllOps())
 	}
 }
+
+func TestSlowPathIngressOnlyAddingGatewayOnSamePortSucceeds(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Bootstrap Ingress-only deployment (implicit HTTP listener on port 8080).
+	snapIngressOnly := []byte(`{
+  "ingresses": [{
+    "metadata": { "name": "web", "namespace": "default" },
+    "spec": {
+      "ingressClassName": "rut",
+      "rules": [{
+        "http": {
+          "paths": [{
+            "path": "/ing",
+            "pathType": "Prefix",
+            "backend": { "service": { "name": "web-svc", "port": { "number": 80 } } }
+          }]
+        }
+      }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "web-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "web-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.44.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snapIngressOnly); err != nil {
+		t.Fatalf("Ingress-only bootstrap failed: %v", err)
+	}
+
+	// 2. Add a Gateway on the same HTTP port 8080 + HTTPRoute:
+	// effective listen socket (:8080 HTTP) is unchanged -> MUST succeed via slow-path hotload!
+	snapWithGateway := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "api", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "web-svc", "port": 80 }] }]
+    }
+  }],
+  "ingresses": [{
+    "metadata": { "name": "web", "namespace": "default" },
+    "spec": {
+      "ingressClassName": "rut",
+      "rules": [{
+        "http": {
+          "paths": [{
+            "path": "/ing",
+            "pathType": "Prefix",
+            "backend": { "service": { "name": "web-svc", "port": { "number": 80 } } }
+          }]
+        }
+      }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "web-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "web-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.44.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+	res, err := rec.ReconcileOnce(context.Background(), snapWithGateway)
+	if err != nil {
+		t.Fatalf("adding Gateway on same port 8080 after Ingress-only bootstrap should succeed, got: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration != 1 {
+		t.Fatalf("expected slow-path program reload gen 1, got %+v", res)
+	}
+}
