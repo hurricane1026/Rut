@@ -1832,7 +1832,8 @@ func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
 	waitUntil(t, 5*time.Second, "slow-path program commit gen 1", func() bool {
 		progGen, _, _, _ := udsSrv.programStats()
 		epGen, _, _ := udsSrv.snapshotStats()
-		return progGen == 1 && epGen == 2
+		st := rec.Status()
+		return progGen == 1 && epGen == 2 && st.LastProgramGeneration == 1 && st.LastAppliedGeneration == 2
 	})
 
 	if comp.callCount() != 1 {
@@ -1912,7 +1913,7 @@ func TestLiveControllerScalesServiceAboveEightEndpointsWithoutStrippingRoute(t *
 	)
 	waitUntil(t, 5*time.Second, "RUTE push with 9 endpoints", func() bool {
 		gen, _, ep := udsSrv.snapshotStats()
-		return gen == 2 && ep != nil && len(ep.Endpoints) == 9
+		return gen == 2 && ep != nil && len(ep.Endpoints) == 9 && rec.Status().LastAppliedGeneration == 2
 	})
 
 	if comp.callCount() != 0 {
