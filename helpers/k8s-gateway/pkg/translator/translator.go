@@ -37,6 +37,11 @@ const (
 	ReasonUnsupportedValue           = "UnsupportedValue"
 )
 
+// ErrUpstreamSlotsExhausted is returned when dense 0-based monotonic upstream
+// slot allocation exceeds MaxUpstreams and requires a data-plane rolling
+// restart to reclaim retired tombstone slots.
+var ErrUpstreamSlotsExhausted = errors.New("translate: upstream slots exhausted; rolling restart required to reclaim retired slots")
+
 // Condition mirrors standard Kubernetes status conditions.
 type Condition struct {
 	Type    string `json:"type"`
@@ -138,9 +143,40 @@ type svcKey struct {
 	svc string
 }
 
+// TranslateOptions controls optional dynamic-hotload translation behaviors.
+type TranslateOptions struct {
+	// ZeroBasedUpstreamIDs assigns dense 0-based upstream_ids (0..N-1) matching
+	// Rut's compiler-assigned upstream slot indices (src/compiler/analyze.cc)
+	// and emits unreferenced tombstones for unoccupied gap slots `< maxSlot`.
+	ZeroBasedUpstreamIDs bool
+
+	// DynamicEndpoints ensures every referenced Service backend emits an
+	// upstream declaration and forwarding handler even when it currently has
+	// zero ready IPv4 endpoints (or IPv6-only endpoints), using a valid static
+	// placeholder address (`127.0.0.1:<port>`). Only enable this when a live
+	// RUTE EndpointTable is attached (--hotload-uds); in file-only mode, keep
+	// DynamicEndpoints=false so zero-endpoint Services emit static `return 503`
+	// instead of forwarding to `127.0.0.1:<port>`.
+	DynamicEndpoints bool
+
+	// PreferredUpstreamIDs preserves existing BackendKey -> upstream_id
+	// assignments across reloads so surviving Services keep their numeric
+	// upstream_id when other Services are added or removed. All IDs present in
+	// PreferredUpstreamIDs are also reserved for this transition so newly added
+	// Services never collide with IDs still referenced by the active program
+	// during pre-commit RUTE publication.
+	PreferredUpstreamIDs map[model.BackendKey]uint32
+}
+
 // Translate deterministically converts a ClusterSnapshot into unified routes,
 // upstream_id assignments, Kubernetes status summaries, and valid .rut source.
 func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
+	return TranslateWithOptions(snap, TranslateOptions{})
+}
+
+// TranslateWithOptions deterministically converts a ClusterSnapshot using the
+// specified dynamic-hotload options.
+func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*TranslationResult, error) {
 	if snap == nil {
 		return nil, errors.New("translate: nil cluster snapshot")
 	}
@@ -653,7 +689,16 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		}
 	}
 
-	// 3. Assign deterministic 1-based upstream_ids sorted by (Namespace, Service, Port).
+	// 3. Assign deterministic upstream_ids.
+	// In static mode (DynamicEndpoints=false), IDs are 1-based (1..N) sorted by
+	// (Namespace, Service, Port).
+	// In dynamic hotload mode (DynamicEndpoints=true), IDs are 0-based (0..N-1)
+	// so they match Rut's compiler-assigned 0-based upstream slot index
+	// (src/compiler/analyze.cc) 1:1. When opts.PreferredUpstreamIDs is provided,
+	// surviving Services keep their existing numeric upstream_id, and all IDs
+	// present in PreferredUpstreamIDs (including Services removed in this
+	// transition) are reserved so newly added Services never collide with an ID
+	// still referenced by the active program during pre-commit RUTE publication.
 	sortedKeys := make([]model.BackendKey, 0, len(backendSet))
 	for k := range backendSet {
 		sortedKeys = append(sortedKeys, k)
@@ -668,13 +713,86 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		return sortedKeys[i].Port < sortedKeys[j].Port
 	})
 
-	upstreamIDs := make(map[model.BackendKey]uint32, len(sortedKeys))
-	orderedBackends := make([]BackendBinding, 0, len(sortedKeys))
-	for idx, key := range sortedKeys {
-		uid := uint32(idx + 1)
-		upstreamIDs[key] = uid
+	useZeroBased := opts.ZeroBasedUpstreamIDs || opts.DynamicEndpoints
+	minID := uint32(1)
+	if useZeroBased {
+		minID = 0
+	}
+
+	type endpointInfo struct {
+		v4    []string
+		total int
+	}
+	epByKey := make(map[model.BackendKey]endpointInfo, len(sortedKeys))
+	assignKeys := make([]model.BackendKey, 0, len(sortedKeys))
+	for _, key := range sortedKeys {
 		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
-		if len(v4) > MaxStaticUpstreamBackends {
+		epByKey[key] = endpointInfo{v4: v4, total: total}
+		// In file-only zero-based mode (!DynamicEndpoints), empty Services do
+		// not emit an `upstream` declaration (their routes emit static `return
+		// 503`), so omit them from UpstreamIDs to keep 0-based slot indices
+		// aligned 1:1 with Rut's compiler declaration order.
+		if opts.ZeroBasedUpstreamIDs && !opts.DynamicEndpoints && len(v4) == 0 {
+			continue
+		}
+		assignKeys = append(assignKeys, key)
+	}
+
+	upstreamIDs := make(map[model.BackendKey]uint32, len(assignKeys))
+	reservedIDs := make(map[uint32]struct{}, len(opts.PreferredUpstreamIDs)+len(assignKeys))
+	for _, id := range opts.PreferredUpstreamIDs {
+		if id >= minID {
+			reservedIDs[id] = struct{}{}
+		}
+	}
+	claimedIDs := make(map[uint32]struct{}, len(assignKeys))
+	for _, key := range assignKeys {
+		if id, ok := opts.PreferredUpstreamIDs[key]; ok && id >= minID {
+			if _, dup := claimedIDs[id]; !dup {
+				upstreamIDs[key] = id
+				claimedIDs[id] = struct{}{}
+			}
+		}
+	}
+	nextID := minID
+	for _, key := range assignKeys {
+		if _, ok := upstreamIDs[key]; ok {
+			continue
+		}
+		for {
+			_, inReserved := reservedIDs[nextID]
+			_, inClaimed := claimedIDs[nextID]
+			if !inReserved && !inClaimed {
+				break
+			}
+			nextID++
+		}
+		upstreamIDs[key] = nextID
+		claimedIDs[nextID] = struct{}{}
+		reservedIDs[nextID] = struct{}{}
+		nextID++
+	}
+
+	sort.Slice(assignKeys, func(i, j int) bool {
+		return upstreamIDs[assignKeys[i]] < upstreamIDs[assignKeys[j]]
+	})
+
+	orderedBackends := make([]BackendBinding, 0, len(assignKeys))
+	placeholderPort := uint16(1)
+	if listenPort == 1 {
+		placeholderPort = 2
+	}
+	for _, key := range assignKeys {
+		uid := upstreamIDs[key]
+		epInfo := epByKey[key]
+		v4, total := epInfo.v4, epInfo.total
+		if opts.DynamicEndpoints {
+			if len(v4) == 0 {
+				v4 = []string{fmt.Sprintf("127.0.0.1:%d", placeholderPort)}
+			} else if len(v4) > MaxStaticUpstreamBackends {
+				v4 = v4[:MaxStaticUpstreamBackends]
+			}
+		} else if len(v4) > MaxStaticUpstreamBackends {
 			return nil, fmt.Errorf(
 				"backend %s has %d ready IPv4 endpoints, exceeding Rut static upstream limit of %d",
 				key.String(),
@@ -719,7 +837,7 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		return routeStatuses[i].Name < routeStatuses[j].Name
 	})
 
-	rutSource, err := emitRutSource(listenPort, orderedBackends, routes)
+	rutSource, err := emitRutSource(listenPort, orderedBackends, routes, opts.DynamicEndpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -1383,10 +1501,15 @@ type rutEmitState struct {
 }
 
 // emitRutSource renders valid Rutlang (.rut) source matching docs/language-card.md.
+// When denseZeroBased is true, upstream declarations are emitted in exact dense
+// 0-based slot order (0..maxSlot) with unreferenced tombstones filling any gap
+// slot so Rut's compiler-assigned 0-based upstream index matches RUTE's
+// upstream_id 1:1.
 func emitRutSource(
 	listenPort uint16,
 	backends []BackendBinding,
 	routes []ResolvedRoute,
+	denseZeroBased bool,
 ) (string, error) {
 	var b strings.Builder
 	b.WriteString("// Generated by rut-gateway-translate. Do not edit manually.\n")
@@ -1396,23 +1519,12 @@ func emitRutSource(
 		b.WriteString("// no accepted HTTP listener configured\n\n")
 	}
 
-	emittedUpstreams := 0
-	for _, be := range backends {
-		if len(be.IPv4Endpoints) > 0 {
-			emittedUpstreams++
-		}
-	}
-	if emittedUpstreams > MaxUpstreams {
-		return "", fmt.Errorf(
-			"generated config has %d upstream declarations, exceeding Rut limit of %d",
-			emittedUpstreams,
-			MaxUpstreams,
-		)
-	}
-
 	backendByID := make(map[uint32]BackendBinding, len(backends))
 	for _, be := range backends {
 		backendByID[be.UpstreamID] = be
+	}
+
+	emitBackend := func(be BackendBinding) {
 		fmt.Fprintf(&b, "// upstream_id=%d service=%s\n", be.UpstreamID, be.Key.String())
 		switch len(be.IPv4Endpoints) {
 		case 0:
@@ -1430,6 +1542,48 @@ func emitRutSource(
 				b.WriteString(strconv.Quote(ep))
 			}
 			b.WriteString("]\n}\n")
+		}
+	}
+
+	if denseZeroBased && len(backends) > 0 {
+		maxSlot := backends[len(backends)-1].UpstreamID
+		totalSlots := int(maxSlot) + 1
+		if totalSlots > MaxUpstreams {
+			return "", fmt.Errorf(
+				"%w: generated config requires %d upstream slots (including tombstones), exceeding Rut limit of %d",
+				ErrUpstreamSlotsExhausted,
+				totalSlots,
+				MaxUpstreams,
+			)
+		}
+		tombstonePort := uint16(1)
+		if listenPort == 1 {
+			tombstonePort = 2
+		}
+		for slot := uint32(0); slot <= maxSlot; slot++ {
+			if be, ok := backendByID[slot]; ok {
+				emitBackend(be)
+			} else {
+				fmt.Fprintf(&b, "// upstream_id=%d (retired slot tombstone)\n", slot)
+				fmt.Fprintf(&b, "upstream rut_tombstone_%d at \"127.0.0.1:%d\"\n", slot, tombstonePort)
+			}
+		}
+	} else {
+		emittedUpstreams := 0
+		for _, be := range backends {
+			if len(be.IPv4Endpoints) > 0 {
+				emittedUpstreams++
+			}
+		}
+		if emittedUpstreams > MaxUpstreams {
+			return "", fmt.Errorf(
+				"generated config has %d upstream declarations, exceeding Rut limit of %d",
+				emittedUpstreams,
+				MaxUpstreams,
+			)
+		}
+		for _, be := range backends {
+			emitBackend(be)
 		}
 	}
 	if len(backends) > 0 {
@@ -2006,7 +2160,7 @@ func formatNonRedirectTerminator(
 		return "return 500", nil
 	}
 	be, ok := backendByID[primary.UpstreamID]
-	if !ok || len(be.IPv4Endpoints) == 0 {
+	if !ok || be.Key != primary.Key || len(be.IPv4Endpoints) == 0 {
 		return "return 503", nil
 	}
 	if rewriteFilter != nil && rewriteFilter.Path != nil && rewriteFilter.Path.Type == "ReplacePrefixMatch" {
@@ -2088,8 +2242,8 @@ func emitRouteAction(
 		return stmtCount + 1, nil
 	}
 	be, ok := backendByID[primary.UpstreamID]
-	if !ok || len(be.IPv4Endpoints) == 0 {
-		fmt.Fprintf(b, "%s// upstream_id=%d has no ready IPv4 endpoints\n", indent, primary.UpstreamID)
+	if !ok || be.Key != primary.Key || len(be.IPv4Endpoints) == 0 {
+		fmt.Fprintf(b, "%s// backend %s has no ready IPv4 endpoints\n", indent, primary.Key.String())
 		fmt.Fprintf(b, "%sreturn 503\n", indent)
 		return stmtCount + 1, nil
 	}

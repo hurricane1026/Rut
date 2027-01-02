@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/compiler"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/controller"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/k8sclient"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
@@ -34,6 +35,9 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 	outEndpointsPath := fs.String("out-endpoints", "", "Optional path to write RUTE v1 binary endpoint snapshot atomically")
 	udsSocketPath := fs.String("uds-socket", "", "Optional path to Rut HotloadUdsServer Unix Domain Socket")
 	udsTimeout := fs.Duration("uds-timeout", uds.DefaultTimeout, "UDS dial/read/write timeout")
+	rutCompileBin := fs.String("rut-compile-bin", "", "Optional path to rut-compile binary to enable slow-path .so program hotload over UDS (empty keeps endpoint-only mode)")
+	optLevel := fs.Int("opt-level", compiler.DefaultOptLevel, "Optimization level passed to rut-compile (0..3)")
+	compileTimeout := fs.Duration("compile-timeout", compiler.DefaultTimeout, "Timeout for each rut-compile invocation")
 	healthAddr := fs.String("health-addr", ":8081", "HTTP listen address for /healthz, /readyz, /metrics (empty disables)")
 	pollInterval := fs.Duration("poll-interval", controller.DefaultPollInterval, "Interval for polling --snapshot in --mode=file")
 	debounce := fs.Duration("debounce", controller.DefaultDebounce, "Debounce window for coalescing rapid updates")
@@ -75,6 +79,28 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "error: --uds-timeout must be > 0")
 		return 2
 	}
+	if *optLevel < compiler.MinOptLevel || *optLevel > compiler.MaxOptLevel {
+		fmt.Fprintf(stderr, "error: --opt-level must be between %d and %d\n", compiler.MinOptLevel, compiler.MaxOptLevel)
+		return 2
+	}
+	if *compileTimeout <= 0 {
+		fmt.Fprintln(stderr, "error: --compile-timeout must be > 0")
+		return 2
+	}
+	if *udsSocketPath != "" && *rutCompileBin != "" && *outRutPath == "" {
+		fmt.Fprintln(stderr, "error: --rut-compile-bin with --uds-socket requires --out-rut for durable hotload recovery state")
+		return 2
+	}
+
+	var progCompiler compiler.Compiler
+	if *rutCompileBin != "" {
+		var err error
+		progCompiler, err = compiler.NewExecCompiler(*rutCompileBin, *optLevel, *compileTimeout)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: configure rut-compile: %v\n", err)
+			return 2
+		}
+	}
 
 	effectiveSnapshot := *snapshotFile
 	if effectiveSnapshot == "" {
@@ -108,6 +134,10 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		UdsTimeout:       *udsTimeout,
 		Debounce:         *debounce,
 		PollInterval:     *pollInterval,
+		Compiler:         progCompiler,
+		RutCompileBin:    *rutCompileBin,
+		OptLevel:         *optLevel,
+		CompileTimeout:   *compileTimeout,
 		Logf:             logf,
 	})
 

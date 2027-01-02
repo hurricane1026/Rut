@@ -26,10 +26,11 @@ const (
 	ControlOpApplySniSnapshot      ControlOp = 4
 	ControlOpAck                   ControlOp = 5
 	ControlOpNack                  ControlOp = 6
+	ControlOpRollback              ControlOp = 7
 )
 
 func validControlOp(op ControlOp) bool {
-	return op >= ControlOpPrepareProgram && op <= ControlOpNack
+	return op >= ControlOpPrepareProgram && op <= ControlOpRollback
 }
 
 var (

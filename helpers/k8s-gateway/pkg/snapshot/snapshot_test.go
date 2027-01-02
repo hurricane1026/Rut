@@ -511,3 +511,17 @@ func TestBuildEndpointSnapshotUnnamedServicePortNamedTargetPort(t *testing.T) {
 		t.Fatalf("expected resolved unnamed EndpointPort 8080, got %d", snap.Endpoints[0].Port)
 	}
 }
+
+func TestControlFrameRollbackRoundTrip(t *testing.T) {
+	wire, err := EncodeControlFrame(ControlOpRollback, 0, 42, nil)
+	if err != nil {
+		t.Fatalf("EncodeControlFrame(ControlOpRollback) failed: %v", err)
+	}
+	hdr, payload, err := DecodeControlFrame(wire)
+	if err != nil {
+		t.Fatalf("DecodeControlFrame(ControlOpRollback) failed: %v", err)
+	}
+	if hdr.Op != ControlOpRollback || hdr.Generation != 42 || hdr.PayloadLen != 0 || len(payload) != 0 {
+		t.Fatalf("unexpected decoded rollback frame: hdr=%+v payloadLen=%d", hdr, len(payload))
+	}
+}
