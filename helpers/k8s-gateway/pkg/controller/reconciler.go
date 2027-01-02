@@ -194,7 +194,13 @@ func NewReconciler(cfg Config) *Reconciler {
 		}
 	}
 	if cfg.OutRutPath != "" {
-		if data, err := os.ReadFile(cfg.OutRutPath); err == nil && len(data) > 0 {
+		data, err := os.ReadFile(cfg.OutRutPath)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				r.initErr = fmt.Errorf("reconcile: read persisted rut %s: %w", cfg.OutRutPath, err)
+				r.lastError = r.initErr.Error()
+			}
+		} else if len(data) > 0 {
 			content := string(data)
 			if h, ok := parseTopologyHashHeader(content); ok {
 				r.appliedTopologyHash = h
@@ -209,14 +215,24 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.reservedUpstreamIDs = copyUpstreamIDs(ids)
 			}
 		}
-		if jData, err := os.ReadFile(hotloadJournalPath(cfg.OutRutPath)); err == nil && len(jData) > 0 {
+
+		journalPath := hotloadJournalPath(cfg.OutRutPath)
+		jData, jReadErr := os.ReadFile(journalPath)
+		if jReadErr != nil {
+			if !errors.Is(jReadErr, os.ErrNotExist) && r.initErr == nil {
+				r.initErr = fmt.Errorf("reconcile: read hotload journal %s: %w", journalPath, jReadErr)
+				r.lastError = r.initErr.Error()
+			}
+		} else if r.initErr == nil {
 			j, jIDs, jTopoHash, hasJTopoHash, jErr := parseHotloadJournal(jData)
 			if jErr != nil {
-				r.initErr = fmt.Errorf("reconcile: malformed hotload journal %s: %w", hotloadJournalPath(cfg.OutRutPath), jErr)
+				r.initErr = fmt.Errorf("reconcile: malformed hotload journal %s: %w", journalPath, jErr)
+				r.lastError = r.initErr.Error()
 			} else {
 				merged, err := mergeUpstreamIDsChecked(r.reservedUpstreamIDs, jIDs)
 				if err != nil {
-					r.initErr = fmt.Errorf("reconcile: conflicting hotload journal %s: %w", hotloadJournalPath(cfg.OutRutPath), err)
+					r.initErr = fmt.Errorf("reconcile: conflicting hotload journal %s: %w", journalPath, err)
+					r.lastError = r.initErr.Error()
 				} else {
 					r.reservedUpstreamIDs = merged
 					if j.PendingRollbackGen > 0 {

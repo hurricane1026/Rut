@@ -2602,3 +2602,72 @@ func TestFileOnlyModeDoesNotExhaustUpstreamSlotsAcrossReplacements(t *testing.T)
 		}
 	}
 }
+
+func TestNewReconcilerFailsClosedOnCorruptOrUnreadableHotloadJournal(t *testing.T) {
+	t.Run("UnreadableJournalDirectory", func(t *testing.T) {
+		dir := t.TempDir()
+		outRut := filepath.Join(dir, "routes.rut")
+		// Place a directory at the journal path so os.ReadFile fails with EISDIR (even under root).
+		if err := os.Mkdir(hotloadJournalPath(outRut), 0o755); err != nil {
+			t.Fatalf("mkdir journal path: %v", err)
+		}
+		srv := newMockHotloadServer(t)
+		comp := &fakeProgramCompiler{}
+		rec := NewReconciler(Config{
+			OutRutPath:    outRut,
+			UdsSocketPath: srv.sockPath,
+			UdsTimeout:    time.Second,
+			Compiler:      comp,
+		})
+		if rec.Status().LastError == "" {
+			t.Fatal("expected init error to be recorded in Status().LastError")
+		}
+		if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.38.0.1")); err == nil {
+			t.Fatal("expected ReconcileOnce to fail closed when hotload journal cannot be read")
+		}
+		if comp.callCount() != 0 || len(srv.recordedAllOps()) != 0 {
+			t.Fatalf("expected 0 compiler calls and 0 UDS ops on unreadable journal, got comp=%d ops=%+v",
+				comp.callCount(), srv.recordedAllOps())
+		}
+	})
+
+	t.Run("TruncatedEmptyJournalFile", func(t *testing.T) {
+		dir := t.TempDir()
+		outRut := filepath.Join(dir, "routes.rut")
+		if err := os.WriteFile(hotloadJournalPath(outRut), nil, 0o600); err != nil {
+			t.Fatalf("write empty journal: %v", err)
+		}
+		srv := newMockHotloadServer(t)
+		rec := NewReconciler(Config{
+			OutRutPath:    outRut,
+			UdsSocketPath: srv.sockPath,
+			UdsTimeout:    time.Second,
+		})
+		if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.38.0.1")); err == nil {
+			t.Fatal("expected ReconcileOnce to fail closed on 0-byte corrupt journal")
+		}
+		if len(srv.recordedAllOps()) != 0 {
+			t.Fatalf("expected 0 UDS ops on empty journal, got %+v", srv.recordedAllOps())
+		}
+	})
+
+	t.Run("MalformedJSONJournalFile", func(t *testing.T) {
+		dir := t.TempDir()
+		outRut := filepath.Join(dir, "routes.rut")
+		if err := os.WriteFile(hotloadJournalPath(outRut), []byte("{not-json"), 0o600); err != nil {
+			t.Fatalf("write malformed journal: %v", err)
+		}
+		srv := newMockHotloadServer(t)
+		rec := NewReconciler(Config{
+			OutRutPath:    outRut,
+			UdsSocketPath: srv.sockPath,
+			UdsTimeout:    time.Second,
+		})
+		if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.38.0.1")); err == nil {
+			t.Fatal("expected ReconcileOnce to fail closed on malformed JSON journal")
+		}
+		if len(srv.recordedAllOps()) != 0 {
+			t.Fatalf("expected 0 UDS ops on malformed journal, got %+v", srv.recordedAllOps())
+		}
+	})
+}
