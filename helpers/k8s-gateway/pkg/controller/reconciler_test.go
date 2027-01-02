@@ -2336,3 +2336,145 @@ func TestSlowPathWriteAheadJournalPreservesBindingsAcrossCommitCrash(t *testing.
 		t.Fatalf("expected restarted controller to load journal {A:0,B:1} and assign C=2, got:\n%s", srcC)
 	}
 }
+
+func TestSlowPathRestartRecoversPreparedTransactionBeforeNextPrepare(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp1 := &fakeProgramCompiler{}
+
+	rec1 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp1,
+	})
+
+	// 1. Bootstrap /api cleanly to disk.
+	if _, err := rec1.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.34.0.1")); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// 2. Start slow-path to /v2: WAL persists PendingRollbackGen=1 before PrepareProgram.
+	// Server accepts PrepareProgram(1), drops Ack, AND fails immediate RollbackProgram
+	// (simulating controller crash right after PrepareProgram succeeded).
+	srv.mu.Lock()
+	srv.dropPrepareAckOnce = true
+	srv.failRollbackOnce = true
+	srv.mu.Unlock()
+	if _, err := rec1.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.34.0.1")); err == nil {
+		t.Fatal("expected error when PrepareProgram Ack is dropped")
+	}
+	if _, _, _, hasPrepared := srv.programStats(); !hasPrepared {
+		t.Fatal("expected server to remain in Prepared state before restart")
+	}
+
+	// 3. Brand-new Reconciler restarts from disk: MUST load PendingRollbackGen=1
+	// from the WAL, call RollbackProgram(1) FIRST to clear TransactionInFlight,
+	// and then prepare & commit /v2 at gen 2!
+	comp2 := &fakeProgramCompiler{}
+	rec2 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp2,
+	})
+	res, err := rec2.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.34.0.1"))
+	if err != nil {
+		t.Fatalf("restarted controller failed to recover Prepared transaction: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration != 2 {
+		t.Fatalf("expected restarted reload at program gen 2, got %+v", res)
+	}
+	activeProg, commits, ops, hasPrepared := srv.programStats()
+	if activeProg != 2 || hasPrepared || len(commits) != 1 || commits[0] != 2 {
+		t.Fatalf("unexpected server state after restart recovery: active=%d hasPrepared=%v commits=%v", activeProg, hasPrepared, commits)
+	}
+	wantOps := []programOpRecord{
+		{op: snapshot.ControlOpPrepareProgram, gen: 1},
+		{op: snapshot.ControlOpRollback, gen: 1}, // failed immediate rollback before crash
+		{op: snapshot.ControlOpRollback, gen: 1}, // retried after restart from WAL
+		{op: snapshot.ControlOpPrepareProgram, gen: 2},
+		{op: snapshot.ControlOpCommit, gen: 2},
+	}
+	if len(ops) != len(wantOps) {
+		t.Fatalf("progOps=%+v, want %+v", ops, wantOps)
+	}
+	for i := range wantOps {
+		if ops[i] != wantOps[i] {
+			t.Fatalf("progOps[%d]=%+v, want %+v (full=%+v)", i, ops[i], wantOps[i], ops)
+		}
+	}
+}
+
+func TestSlowPathRestartRecoversUncertainTopologyAfterCommitCrash(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp1 := &fakeProgramCompiler{}
+
+	rec1 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp1,
+	})
+
+	// 1. Bootstrap /api cleanly to disk.
+	snapAPI := sampleSnapshotWithPathJSON("/api", "10.35.0.1")
+	if _, err := rec1.ReconcileOnce(context.Background(), snapAPI); err != nil {
+		t.Fatalf("bootstrap /api failed: %v", err)
+	}
+	staleRutAPI, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read initial routes.rut: %v", err)
+	}
+
+	// 2. Commit /v2 on server, but fail OutRutPath write (simulating crash right after CommitProgram).
+	if err := os.Remove(outRut); err != nil {
+		t.Fatalf("remove outRut: %v", err)
+	}
+	if err := os.Mkdir(outRut, 0o755); err != nil {
+		t.Fatalf("mkdir outRut: %v", err)
+	}
+	if _, err := rec1.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.35.0.1")); err == nil {
+		t.Fatal("expected outRut write error after CommitProgram succeeded")
+	}
+	// Restore stale /api routes.rut while keeping the WAL (which recorded /v2 commit + ProgramStateUncertain=true).
+	if err := os.Remove(outRut); err != nil {
+		t.Fatalf("remove dir outRut: %v", err)
+	}
+	if err := os.WriteFile(outRut, staleRutAPI, 0o644); err != nil {
+		t.Fatalf("restore stale outRut: %v", err)
+	}
+
+	// 3. Brand-new Reconciler restarts and receives desired /api:
+	// MUST NOT treat /api as a no-op! Must recompile & commit /api at gen 2 so /v2 is replaced!
+	comp2 := &fakeProgramCompiler{}
+	rec2 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp2,
+	})
+	res, err := rec2.ReconcileOnce(context.Background(), snapAPI)
+	if err != nil {
+		t.Fatalf("post-restart revert to /api failed: %v", err)
+	}
+	if !res.Changed || !res.ProgramReloaded || res.ProgramGeneration != 2 {
+		t.Fatalf("expected post-restart revert to recompile & commit /api at gen 2, got %+v", res)
+	}
+	if comp2.callCount() != 1 {
+		t.Fatalf("expected 1 compiler call to replace /v2 with /api, got %d", comp2.callCount())
+	}
+	activeProg, commits, _, _ := srv.programStats()
+	if activeProg != 2 || len(commits) != 2 || commits[0] != 1 || commits[1] != 2 {
+		t.Fatalf("expected commits [1 (/v2), 2 (/api)], got active=%d commits=%v", activeProg, commits)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -208,16 +209,41 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.reservedUpstreamIDs = copyUpstreamIDs(ids)
 			}
 		}
-		if jData, err := os.ReadFile(upstreamIDsJournalPath(cfg.OutRutPath)); err == nil && len(jData) > 0 {
-			jIDs, ok := parseUpstreamIDsHeader(string(jData))
-			if !ok {
-				r.initErr = fmt.Errorf("reconcile: malformed upstream-id journal %s", upstreamIDsJournalPath(cfg.OutRutPath))
+		if jData, err := os.ReadFile(hotloadJournalPath(cfg.OutRutPath)); err == nil && len(jData) > 0 {
+			j, jIDs, jTopoHash, hasJTopoHash, jErr := parseHotloadJournal(jData)
+			if jErr != nil {
+				r.initErr = fmt.Errorf("reconcile: malformed hotload journal %s: %w", hotloadJournalPath(cfg.OutRutPath), jErr)
 			} else {
 				merged, err := mergeUpstreamIDsChecked(r.reservedUpstreamIDs, jIDs)
 				if err != nil {
-					r.initErr = fmt.Errorf("reconcile: conflicting upstream-id journal %s: %w", upstreamIDsJournalPath(cfg.OutRutPath), err)
+					r.initErr = fmt.Errorf("reconcile: conflicting hotload journal %s: %w", hotloadJournalPath(cfg.OutRutPath), err)
 				} else {
 					r.reservedUpstreamIDs = merged
+					if j.PendingRollbackGen > 0 {
+						r.pendingRollbackGen = j.PendingRollbackGen
+						r.hasPendingRollback = true
+					}
+					if j.ProgramStateUncertain {
+						r.programStateUncertain = true
+					}
+					if hasJTopoHash {
+						r.lastPushedTopologyHash = jTopoHash
+						r.hasPushedTopology = true
+					}
+					if j.LastPushedProgramGen > r.lastPushedProgramGen {
+						r.lastPushedProgramGen = j.LastPushedProgramGen
+					}
+					if j.LastPushedProgramGen > r.programGenerationFloor {
+						r.programGenerationFloor = j.LastPushedProgramGen
+					}
+					if j.PendingRollbackGen > r.programGenerationFloor {
+						r.programGenerationFloor = j.PendingRollbackGen
+					}
+					if !r.programStateUncertain && !r.hasPendingRollback &&
+						r.hasAppliedTopology && r.hasPushedTopology &&
+						r.lastPushedTopologyHash == r.appliedTopologyHash {
+						r.lastAppliedProgramGen = r.lastPushedProgramGen
+					}
 				}
 			}
 		}
@@ -398,6 +424,14 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			r.pendingRollbackGen = 0
 			r.mu.Unlock()
 			hasPendingRollback = false
+			curPendingRollbackGen = 0
+			_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+				ReservedUpstreamIDs:    encodeUpstreamIDMap(knownUpstreamIDs),
+				PendingRollbackGen:     0,
+				ProgramStateUncertain:  programUncertain,
+				LastPushedTopologyHash: hexHashIf(hasPushedTopology, lastPushedTopologyHash),
+				LastPushedProgramGen:   curPushedProgGen,
+			})
 		} else {
 			r.mu.Lock()
 			r.programReloadErrorsTotal++
@@ -415,17 +449,6 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	}
 
 	nextReservedUpstreamIDs := mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
-
-	// Durably persist any newly allocated upstream slot bindings to the
-	// write-ahead journal BEFORE sending any UDS frames (ApplyEndpointSnapshot,
-	// PrepareProgram, CommitProgram) so a crash after CommitProgram cannot
-	// lose slot assignments and cause cross-Service slot reuse on restart.
-	if r.cfg.OutRutPath != "" && len(nextReservedUpstreamIDs) > len(knownUpstreamIDs) {
-		journalContent := fmt.Sprintf("%s%s\n", upstreamIDsHeaderPrefix, formatUpstreamIDsHeader(nextReservedUpstreamIDs))
-		if err := snapshot.WriteAtomicSnapshot(upstreamIDsJournalPath(r.cfg.OutRutPath), []byte(journalContent)); err != nil {
-			return recordErr(fmt.Errorf("reconcile: write upstream-id journal: %w", err))
-		}
-	}
 
 	baseGen := curAppliedGen
 	if curPushedGen > baseGen {
@@ -525,6 +548,28 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			return recordErr(fmt.Errorf("reconcile: compile program gen %d: %w", nextProgGen, err))
 		}
 
+		// 1b. Durably persist the write-ahead hotload journal BEFORE sending
+		// ANY UDS frames (pre-commit RUTE, PrepareProgram, CommitProgram) so a
+		// crash after PrepareProgram or CommitProgram is fully recoverable on
+		// restart without losing slot bindings, pending rollbacks, or uncertain
+		// topology state.
+		walProgGen := curPushedProgGen
+		if nextProgGen > walProgGen {
+			walProgGen = nextProgGen
+		}
+		if err := writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+			ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+			PendingRollbackGen:     nextProgGen,
+			ProgramStateUncertain:  true,
+			LastPushedTopologyHash: hexHashIf(hasPushedTopology, lastPushedTopologyHash),
+			LastPushedProgramGen:   walProgGen,
+		}); err != nil {
+			r.mu.Lock()
+			r.programReloadErrorsTotal++
+			r.mu.Unlock()
+			return recordErr(fmt.Errorf("reconcile: write hotload journal: %w", err))
+		}
+
 		// 2. Push the pre-commit RUTE snapshot BEFORE PrepareProgram/CommitProgram.
 		// Surviving Services keep their exact upstream_ids, currently active
 		// Services being removed retain their endpoints for the still-running
@@ -614,6 +659,22 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 				}
 			}
 			r.mu.Unlock()
+			nextPendingRB := uint64(0)
+			if !isNack && rollbackFailed {
+				nextPendingRB = nextProgGen
+			}
+			nextUncertain := programUncertain || !isNack
+			nextWalGen := curPushedProgGen
+			if !isNack && nextProgGen > nextWalGen {
+				nextWalGen = nextProgGen
+			}
+			_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+				ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+				PendingRollbackGen:     nextPendingRB,
+				ProgramStateUncertain:  nextUncertain,
+				LastPushedTopologyHash: hexHashIf(hasPushedTopology, lastPushedTopologyHash),
+				LastPushedProgramGen:   nextWalGen,
+			})
 			return recordErr(fmt.Errorf("reconcile: prepare program gen %d: %w", nextProgGen, err))
 		}
 
@@ -633,7 +694,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 				r.hasPendingRollback = true
 			}
 			var nackErr *uds.NackError
-			if errors.As(err, &nackErr) {
+			isNack := errors.As(err, &nackErr)
+			if isNack {
 				if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
 					floor := nextProgGen
 					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
@@ -664,7 +726,19 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 					r.reservedUpstreamIDs = mergeUpstreamIDs(translated.UpstreamIDs, r.reservedUpstreamIDs)
 				}
 			}
+			nextUncertain := r.programStateUncertain
 			r.mu.Unlock()
+			nextPendingRB := uint64(0)
+			if rollbackFailed {
+				nextPendingRB = nextProgGen
+			}
+			_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+				ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+				PendingRollbackGen:     nextPendingRB,
+				ProgramStateUncertain:  nextUncertain,
+				LastPushedTopologyHash: hexHashIf(hasPushedTopology, lastPushedTopologyHash),
+				LastPushedProgramGen:   walProgGen,
+			})
 			return recordErr(fmt.Errorf("reconcile: commit program gen %d: %w", nextProgGen, err))
 		}
 
@@ -687,6 +761,17 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		r.mu.Unlock()
 		programReloaded = true
 		effectiveProgGen = nextProgGen
+
+		// Record the committed topology in the WAL with ProgramStateUncertain=true
+		// until OutRutPath is durably written so a crash before OutRutPath write
+		// knows the runtime is running topologyHash rather than the stale file.
+		_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+			ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+			PendingRollbackGen:     0,
+			ProgramStateUncertain:  true,
+			LastPushedTopologyHash: hex.EncodeToString(topologyHash[:]),
+			LastPushedProgramGen:   nextProgGen,
+		})
 
 		// 4. If any old Services were removed, push a post-commit RUTE snapshot
 		// that keeps 0-endpoint groups for retired slots (so any suspended
@@ -717,6 +802,17 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			effectiveGen = postGen
 		}
 	} else {
+		if r.cfg.OutRutPath != "" && len(nextReservedUpstreamIDs) > len(knownUpstreamIDs) {
+			if err := writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+				ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+				PendingRollbackGen:     0,
+				ProgramStateUncertain:  programUncertain,
+				LastPushedTopologyHash: hexHashIf(hasPushedTopology, lastPushedTopologyHash),
+				LastPushedProgramGen:   curPushedProgGen,
+			}); err != nil {
+				return recordErr(fmt.Errorf("reconcile: write hotload journal: %w", err))
+			}
+		}
 		epSnap, err = snapshot.BuildEndpointSnapshotWithServices(
 			nextGen,
 			clusterSnap.EndpointSlices,
@@ -766,6 +862,13 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
 		}
 		wroteRut = true
+		_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+			ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+			PendingRollbackGen:     0,
+			ProgramStateUncertain:  false,
+			LastPushedTopologyHash: hex.EncodeToString(topologyHash[:]),
+			LastPushedProgramGen:   effectiveProgGen,
+		})
 	}
 	if r.cfg.OutEndpointsPath != "" {
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutEndpointsPath, ruteBytes); err != nil {
@@ -1183,11 +1286,108 @@ func copyUpstreamIDs(src map[model.BackendKey]uint32) map[model.BackendKey]uint3
 	return dst
 }
 
-func upstreamIDsJournalPath(outRutPath string) string {
+const hotloadJournalVersion = 1
+
+type hotloadJournal struct {
+	Version                int               `json:"version"`
+	ReservedUpstreamIDs    map[string]uint32 `json:"reserved_upstream_ids,omitempty"`
+	PendingRollbackGen     uint64            `json:"pending_rollback_gen,omitempty"`
+	ProgramStateUncertain  bool              `json:"program_state_uncertain,omitempty"`
+	LastPushedTopologyHash string            `json:"last_pushed_topology_hash,omitempty"`
+	LastPushedProgramGen   uint64            `json:"last_pushed_program_gen,omitempty"`
+}
+
+func hotloadJournalPath(outRutPath string) string {
 	if outRutPath == "" {
 		return ""
 	}
-	return outRutPath + ".upstream-ids"
+	return outRutPath + ".hotload-state.json"
+}
+
+func hexHashIf(ok bool, h [sha256.Size]byte) string {
+	if !ok {
+		return ""
+	}
+	return hex.EncodeToString(h[:])
+}
+
+func encodeUpstreamIDMap(ids map[model.BackendKey]uint32) map[string]uint32 {
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make(map[string]uint32, len(ids))
+	for k, id := range ids {
+		ns := k.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		out[fmt.Sprintf("%s/%s:%d", ns, k.Service, k.Port)] = id
+	}
+	return out
+}
+
+func writeHotloadJournal(outRutPath string, j hotloadJournal) error {
+	if outRutPath == "" {
+		return nil
+	}
+	j.Version = hotloadJournalVersion
+	data, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return snapshot.WriteAtomicSnapshot(hotloadJournalPath(outRutPath), data)
+}
+
+func parseHotloadJournal(data []byte) (hotloadJournal, map[model.BackendKey]uint32, [sha256.Size]byte, bool, error) {
+	var (
+		j        hotloadJournal
+		zeroHash [sha256.Size]byte
+	)
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&j); err != nil {
+		return j, nil, zeroHash, false, err
+	}
+	if j.Version != hotloadJournalVersion {
+		return j, nil, zeroHash, false, fmt.Errorf("unsupported hotload journal version %d", j.Version)
+	}
+	ids := make(map[model.BackendKey]uint32, len(j.ReservedUpstreamIDs))
+	seenIDs := make(map[uint32]struct{}, len(j.ReservedUpstreamIDs))
+	for rawKey, id := range j.ReservedUpstreamIDs {
+		nsPart, svcPort, ok := strings.Cut(rawKey, "/")
+		if !ok || nsPart == "" {
+			return j, nil, zeroHash, false, fmt.Errorf("invalid backend key %q", rawKey)
+		}
+		colonIdx := strings.LastIndex(svcPort, ":")
+		if colonIdx <= 0 || colonIdx >= len(svcPort)-1 {
+			return j, nil, zeroHash, false, fmt.Errorf("invalid backend key %q", rawKey)
+		}
+		portVal, err := strconv.ParseUint(svcPort[colonIdx+1:], 10, 16)
+		if err != nil {
+			return j, nil, zeroHash, false, fmt.Errorf("invalid backend port in %q: %w", rawKey, err)
+		}
+		if _, dup := seenIDs[id]; dup {
+			return j, nil, zeroHash, false, fmt.Errorf("duplicate upstream_id %d in journal", id)
+		}
+		bk := model.BackendKey{Namespace: nsPart, Service: svcPort[:colonIdx], Port: uint16(portVal)}
+		ids[bk] = id
+		seenIDs[id] = struct{}{}
+	}
+	var topoHash [sha256.Size]byte
+	hasTopoHash := false
+	if j.LastPushedTopologyHash != "" {
+		if len(j.LastPushedTopologyHash) != sha256.Size*2 {
+			return j, nil, zeroHash, false, fmt.Errorf("invalid last_pushed_topology_hash length")
+		}
+		rawHash, err := hex.DecodeString(j.LastPushedTopologyHash)
+		if err != nil || len(rawHash) != sha256.Size {
+			return j, nil, zeroHash, false, fmt.Errorf("invalid last_pushed_topology_hash: %w", err)
+		}
+		copy(topoHash[:], rawHash)
+		hasTopoHash = true
+	}
+	return j, ids, topoHash, hasTopoHash, nil
 }
 
 func mergeUpstreamIDsChecked(a, b map[model.BackendKey]uint32) (map[model.BackendKey]uint32, error) {
