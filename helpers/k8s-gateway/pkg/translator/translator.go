@@ -816,7 +816,7 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 		return routeStatuses[i].Name < routeStatuses[j].Name
 	})
 
-	rutSource, err := emitRutSource(listenPort, orderedBackends, routes, useZeroBased)
+	rutSource, err := emitRutSource(listenPort, orderedBackends, routes, opts.DynamicEndpoints)
 	if err != nil {
 		return nil, err
 	}

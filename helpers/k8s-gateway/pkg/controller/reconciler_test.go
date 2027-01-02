@@ -2679,3 +2679,63 @@ func TestNewReconcilerFailsClosedOnCorruptOrUnreadableHotloadJournal(t *testing.
 		}
 	})
 }
+
+func TestFileOnlyModeAllowsManyEmptyServicesAlongsideHealthyService(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+
+	// 1 healthy Service + 35 empty Services (> MaxUpstreams=32 total Services,
+	// but only 1 emitted upstream declaration): file-only mode must succeed!
+	var routes []string
+	var slices []string
+	routes = append(routes, `{
+      "metadata": { "name": "healthy", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/healthy" } }], "backendRefs": [{ "name": "healthy-svc", "port": 80 }] }]
+      }
+    }`)
+	slices = append(slices, `{
+      "metadata": { "name": "healthy-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "healthy-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.39.0.1"], "conditions": { "ready": true } }]
+    }`)
+	for i := 0; i < 35; i++ {
+		name := "empty-" + string(rune('a'+(i/26))) + string(rune('a'+(i%26)))
+		routes = append(routes, `{
+      "metadata": { "name": "`+name+`", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/`+name+`" } }], "backendRefs": [{ "name": "`+name+`-svc", "port": 80 }] }]
+      }
+    }`)
+		slices = append(slices, `{
+      "metadata": { "name": "`+name+`-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "`+name+`-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": []
+    }`)
+	}
+
+	snap := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [` + strings.Join(routes, ",") + `],
+  "endpointSlices": [` + strings.Join(slices, ",") + `]
+}`)
+
+	res, err := rec.ReconcileOnce(context.Background(), snap)
+	if err != nil {
+		t.Fatalf("file-only mode with 1 healthy + 35 empty Services failed: %v", err)
+	}
+	if !res.Changed || res.EndpointCount != 1 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}

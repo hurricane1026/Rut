@@ -1685,6 +1685,13 @@ func routeTopologyHash(
 	syntheticSnap.EndpointSlices = syntheticSlices
 	syntheticRes, err := translator.TranslateWithOptions(&syntheticSnap, opts)
 	if err != nil {
+		if !opts.DynamicEndpoints {
+			// In file-only mode with >MaxUpstreams total Services (where most
+			// have 0 ready endpoints and emit static `return 503`), synthesizing
+			// ready endpoints for every Service would exceed MaxUpstreams; fall
+			// back to hashing the already-validated static RutSource.
+			return sha256.Sum256([]byte(res.RutSource)), nil
+		}
 		return [sha256.Size]byte{}, err
 	}
 	return sha256.Sum256([]byte(syntheticRes.RutSource)), nil
