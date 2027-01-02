@@ -2836,3 +2836,90 @@ func TestBootstrapWithEmptyServiceAlignsSlotsOnLiveUdsUpgrade(t *testing.T) {
 		t.Fatalf("expected RUTE groups [0(bbb=1 ep), 1(aaa=0 ep)], got %+v", epSnap)
 	}
 }
+
+func TestBootstrapMultiPortServiceEmptyPortUpgradesOnLiveUds(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	// Single multi-port Service "multi-svc" with port 80 healthy and port 81 empty.
+	snap := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "p80", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/p80" } }], "backendRefs": [{ "name": "multi-svc", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "p81", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/p81" } }], "backendRefs": [{ "name": "multi-svc", "port": 81 }] }]
+      }
+    }
+  ],
+  "services": [{
+    "metadata": { "name": "multi-svc", "namespace": "default" },
+    "spec": {
+      "ports": [
+        { "name": "http80", "port": 80, "targetPort": 8080, "protocol": "TCP" },
+        { "name": "http81", "port": 81, "targetPort": 8081, "protocol": "TCP" }
+      ]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "multi-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "multi-svc" } },
+    "addressType": "IPv4",
+    "ports": [{ "name": "http80", "port": 8080, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.42.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+
+	// 1. File-only bootstrap emits only multi-svc:80 (slot 0); multi-svc:81 bakes static 503.
+	bootstrap := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+	if _, err := bootstrap.ReconcileOnce(context.Background(), snap); err != nil {
+		t.Fatalf("file-only bootstrap failed: %v", err)
+	}
+	bootRut, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read bootstrapped routes.rut: %v", err)
+	}
+	if !strings.Contains(string(bootRut), "// rut-upstream-ids: default/multi-svc:80=0\n") {
+		t.Fatalf("expected bootstrapped header with only multi-svc:80=0, got:\n%s", string(bootRut))
+	}
+
+	// 2. Live UDS controller with compiler starts from bootstrapped files:
+	// MUST detect topology mismatch for port 81 and run slow-path upgrade!
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	live := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp,
+	})
+	res, err := live.ReconcileOnce(context.Background(), snap)
+	if err != nil {
+		t.Fatalf("live UDS upgrade failed: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration != 1 {
+		t.Fatalf("expected ProgramReloaded=true to upgrade multi-svc:81 from static 503, got %+v", res)
+	}
+	comp.mu.Lock()
+	upgradedSrc := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(upgradedSrc, "// upstream_id=0 service=default/multi-svc:80") ||
+		!strings.Contains(upgradedSrc, "// upstream_id=1 service=default/multi-svc:81") {
+		t.Fatalf("expected multi-svc:80=0 and multi-svc:81=1 in upgraded .rut, got:\n%s", upgradedSrc)
+	}
+}

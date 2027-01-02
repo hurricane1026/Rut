@@ -1641,8 +1641,15 @@ func routeTopologyHash(
 	for _, sk := range orderedSvcs {
 		var esPorts []model.EndpointPort
 		if svcObj := svcByKey[sk]; svcObj != nil && len(svcObj.Spec.Ports) > 0 {
+			wantedPorts := make(map[uint16]struct{}, len(portsBySvc[sk]))
+			for _, p := range portsBySvc[sk] {
+				wantedPorts[p] = struct{}{}
+			}
 			for _, sp := range svcObj.Spec.Ports {
 				if !model.IsTCPProtocol(sp.Protocol) || sp.Port == 0 {
+					continue
+				}
+				if _, ok := wantedPorts[sp.Port]; !ok {
 					continue
 				}
 				targetPort := sp.Port
