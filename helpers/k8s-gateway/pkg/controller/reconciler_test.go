@@ -49,6 +49,7 @@ type mockHotloadServer struct {
 	forceCommitNack    bool
 	commitNackCode     uint16
 	dropPrepareAckOnce bool
+	dropCommitAckOnce  bool
 	failRollbackOnce   bool
 }
 
@@ -202,6 +203,10 @@ func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.Contr
 		s.hasPrepared = false
 		s.preparedGen = 0
 		s.preparedArtifact = nil
+		if s.dropCommitAckOnce {
+			s.dropCommitAckOnce = false
+			return
+		}
 		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
 
 	case snapshot.ControlOpRollback:
@@ -224,6 +229,10 @@ func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.Contr
 		s.hasPrepared = false
 		s.preparedGen = 0
 		s.preparedArtifact = nil
+		if s.dropCommitAckOnce {
+			s.dropCommitAckOnce = false
+			return
+		}
 		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
 	}
 }
@@ -2067,5 +2076,142 @@ func TestSlowPathSecondGatewaySamePortSucceedsWhilePortChangeFailsClosed(t *test
 	snapPort9090 := []byte(strings.ReplaceAll(string(snapTwoGWsSamePort), `"port": 8080, "protocol": "HTTP"`, `"port": 9090, "protocol": "HTTP"`))
 	if _, err := rec.ReconcileOnce(context.Background(), snapPort9090); !errors.Is(err, ErrListenerReloadUnsupported) {
 		t.Fatalf("expected ErrListenerReloadUnsupported on port change, got %v", err)
+	}
+}
+
+func TestFileOnlyModeEmitsStatic503ForZeroEndpointService(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	// File-only mode (UdsSocketPath == "") has no attached EndpointTable in Rut,
+	// so a 0-endpoint Service on port 8080 MUST emit static `return 503` (NOT
+	// `upstream svc_0 at "127.0.0.1:8080"` which would self-loop on listen :8080).
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+	snapZeroPort8080 := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "api", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "api-svc", "port": 8080 }] }]
+    }
+  }],
+  "services": [{
+    "metadata": { "name": "api-svc", "namespace": "default" },
+    "spec": { "ports": [{ "port": 8080, "targetPort": 8080, "protocol": "TCP" }] }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "api-svc-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "api-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 8080, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.31.0.1"], "conditions": { "ready": false } }]
+  }]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snapZeroPort8080); err != nil {
+		t.Fatalf("file-only reconcile failed: %v", err)
+	}
+	rutBytes, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read routes.rut: %v", err)
+	}
+	rutStr := string(rutBytes)
+	if strings.Contains(rutStr, `127.0.0.1:8080`) {
+		t.Fatalf("file-only mode must not emit self-forwarding placeholder 127.0.0.1:8080, got:\n%s", rutStr)
+	}
+	if !strings.Contains(rutStr, "return 503") {
+		t.Fatalf("file-only mode must emit static return 503 for 0-endpoint Service, got:\n%s", rutStr)
+	}
+}
+
+func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	makeSingleSvcSnap := func(svc, path, ip string) []byte {
+		return []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "` + svc + `", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "` + path + `" } }], "backendRefs": [{ "name": "` + svc + `", "port": 80 }] }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "` + svc + `-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "` + svc + `" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["` + ip + `"], "conditions": { "ready": true } }]
+  }]
+}`)
+	}
+
+	// 1. Bootstrap with A at slot 0.
+	if _, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-a", "/a", "10.32.0.1")); err != nil {
+		t.Fatalf("bootstrap A failed: %v", err)
+	}
+
+	// 2. Slow-path to B (slot 1): server commits B, then drops Commit Ack!
+	// Immediate Rollback returns NoPreparedCandidate -> controller MUST reserve B=1.
+	srv.mu.Lock()
+	srv.dropCommitAckOnce = true
+	srv.mu.Unlock()
+	if _, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-b", "/b", "10.32.0.2")); err == nil {
+		t.Fatal("expected error when CommitProgram Ack is dropped")
+	}
+
+	// 3. Slow-path to C while PrepareProgram NACKs:
+	// Both A=0 and B=1 MUST remain reserved, so C MUST get slot 2 (NOT 1!),
+	// and slot 1 MUST NOT be overwritten with C's endpoints!
+	srv.setForcePrepareNack(true, uds.StatusInvalidSnapshot)
+	if _, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.32.0.3")); err == nil {
+		t.Fatal("expected PrepareProgram NACK for C")
+	}
+	comp.mu.Lock()
+	srcC := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(srcC, "// upstream_id=2 service=default/svc-c:80") {
+		t.Fatalf("expected C to be assigned slot 2 (preserving A=0 and uncertain B=1), got:\n%s", srcC)
+	}
+	_, _, epSnap := srv.snapshotStats()
+	if epSnap == nil || len(epSnap.Groups) != 3 {
+		t.Fatalf("expected pre-commit RUTE snapshot with 3 disjoint groups [0, 1, 2], got %+v", epSnap)
+	}
+	// Group 1 (B's slot) must have 0 endpoints (B was absent in snap C), NOT C's IP 10.32.0.3!
+	if epSnap.Groups[1].UpstreamID != 1 || epSnap.Groups[1].Count != 0 {
+		t.Fatalf("expected slot 1 (B) not to be overwritten by C, got group=%+v", epSnap.Groups[1])
+	}
+	// Group 2 (C's slot) must have C's IP 10.32.0.3.
+	if epSnap.Groups[2].UpstreamID != 2 || epSnap.Groups[2].Count != 1 ||
+		[4]byte(epSnap.Endpoints[epSnap.Groups[2].Offset].Addr[:4]) != [4]byte{10, 32, 0, 3} {
+		t.Fatalf("expected slot 2 to hold C (10.32.0.3), got group=%+v", epSnap.Groups[2])
+	}
+
+	// 4. Once PrepareProgram succeeds and C definitively commits, reservedUpstreamIDs
+	// clears and post-commit RUTE cleanup leaves only group 2 (C).
+	srv.setForcePrepareNack(false, uds.StatusOk)
+	resOK, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.32.0.3"))
+	if err != nil {
+		t.Fatalf("subsequent commit of C failed: %v", err)
+	}
+	if !resOK.ProgramReloaded {
+		t.Fatalf("expected C to commit cleanly, got %+v", resOK)
+	}
+	_, _, finalEp := srv.snapshotStats()
+	if finalEp == nil || len(finalEp.Groups) != 1 || finalEp.Groups[0].UpstreamID != 2 {
+		t.Fatalf("expected post-commit RUTE snapshot with only group [2], got %+v", finalEp)
 	}
 }

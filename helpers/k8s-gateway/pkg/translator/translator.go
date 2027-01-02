@@ -140,12 +140,18 @@ type svcKey struct {
 
 // TranslateOptions controls optional dynamic-hotload translation behaviors.
 type TranslateOptions struct {
+	// ZeroBasedUpstreamIDs assigns dense 0-based upstream_ids (0..N-1) matching
+	// Rut's compiler-assigned upstream slot indices (src/compiler/analyze.cc)
+	// and emits unreferenced tombstones for unoccupied gap slots `< maxSlot`.
+	ZeroBasedUpstreamIDs bool
+
 	// DynamicEndpoints ensures every referenced Service backend emits an
 	// upstream declaration and forwarding handler even when it currently has
 	// zero ready IPv4 endpoints (or IPv6-only endpoints), using a valid static
-	// placeholder address (`127.0.0.1:<port>`). Runtime forwarding uses the
-	// RUTE v1 EndpointTable group (where a 0-endpoint group returns 503
-	// without falling back to the placeholder).
+	// placeholder address (`127.0.0.1:<port>`). Only enable this when a live
+	// RUTE EndpointTable is attached (--hotload-uds); in file-only mode, keep
+	// DynamicEndpoints=false so zero-endpoint Services emit static `return 503`
+	// instead of forwarding to `127.0.0.1:<port>`.
 	DynamicEndpoints bool
 
 	// PreferredUpstreamIDs preserves existing BackendKey -> upstream_id
@@ -702,8 +708,9 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 		return sortedKeys[i].Port < sortedKeys[j].Port
 	})
 
+	useZeroBased := opts.ZeroBasedUpstreamIDs || opts.DynamicEndpoints
 	minID := uint32(1)
-	if opts.DynamicEndpoints {
+	if useZeroBased {
 		minID = 0
 	}
 	upstreamIDs := make(map[model.BackendKey]uint32, len(sortedKeys))
@@ -804,7 +811,7 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 		return routeStatuses[i].Name < routeStatuses[j].Name
 	})
 
-	rutSource, err := emitRutSource(listenPort, orderedBackends, routes, opts.DynamicEndpoints)
+	rutSource, err := emitRutSource(listenPort, orderedBackends, routes, useZeroBased)
 	if err != nil {
 		return nil, err
 	}

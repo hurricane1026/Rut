@@ -123,6 +123,7 @@ type Reconciler struct {
 	lastPushedTopologyHash   [sha256.Size]byte
 	hasPushedTopology        bool
 	activeUpstreamIDs        map[model.BackendKey]uint32
+	reservedUpstreamIDs      map[model.BackendKey]uint32
 	artifactsDirty           bool
 	lastPushedEndpointsHash  [sha256.Size]byte
 	hasPushedEndpoints       bool
@@ -298,6 +299,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	hasPushedTopology := r.hasPushedTopology
 	lastPushedTopologyHash := r.lastPushedTopologyHash
 	curActiveUpstreamIDs := copyUpstreamIDs(r.activeUpstreamIDs)
+	curReservedUpstreamIDs := copyUpstreamIDs(r.reservedUpstreamIDs)
 	hasPushedEps := r.hasPushedEndpoints
 	lastPushedEpsHash := r.lastPushedEndpointsHash
 	hasAppliedTopology := r.hasAppliedTopology
@@ -337,9 +339,11 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(fmt.Errorf("reconcile: %w", err))
 	}
 
+	knownUpstreamIDs := mergeUpstreamIDs(curReservedUpstreamIDs, curActiveUpstreamIDs)
 	translateOpts := translator.TranslateOptions{
-		DynamicEndpoints:     true,
-		PreferredUpstreamIDs: curActiveUpstreamIDs,
+		ZeroBasedUpstreamIDs: true,
+		DynamicEndpoints:     r.udsClient != nil,
+		PreferredUpstreamIDs: knownUpstreamIDs,
 	}
 	translated, err := translator.TranslateWithOptions(clusterSnap, translateOpts)
 	if err != nil {
@@ -484,10 +488,11 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		}
 
 		// 2. Push the pre-commit RUTE snapshot BEFORE PrepareProgram/CommitProgram.
-		// Surviving Services keep their exact upstream_ids, removed Services are
-		// retained in this pre-commit snapshot for the still-active old program,
+		// Surviving Services keep their exact upstream_ids, removed Services
+		// (and any candidate bindings from an earlier indeterminate commit) are
+		// retained in this pre-commit snapshot for whichever program is active,
 		// and newly added Services are pre-populated at fresh disjoint IDs.
-		preCommitIDs := mergeUpstreamIDs(translated.UpstreamIDs, curActiveUpstreamIDs)
+		preCommitIDs := mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
 		hasRemovedUpstreams := len(preCommitIDs) > len(translated.UpstreamIDs)
 		preSnap, err := snapshot.BuildEndpointSnapshotWithServices(
 			nextGen,
@@ -596,11 +601,21 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 					if nextProgGen > r.programGenerationFloor {
 						r.programGenerationFloor = nextProgGen
 					}
+					r.reservedUpstreamIDs = mergeUpstreamIDs(translated.UpstreamIDs, r.reservedUpstreamIDs)
 				}
 			} else {
+				// Indeterminate CommitProgram transport/timeout error: the
+				// server may have already committed this candidate (in which
+				// case RollbackProgram returns NoPreparedCandidate). Reserve
+				// the candidate's upstream IDs until a subsequent commit
+				// definitively succeeds so later reloads never reuse/overwrite
+				// its slots while it might be live.
 				r.programStateUncertain = true
 				if nextProgGen > r.programGenerationFloor {
 					r.programGenerationFloor = nextProgGen
+				}
+				if rbErr != nil {
+					r.reservedUpstreamIDs = mergeUpstreamIDs(translated.UpstreamIDs, r.reservedUpstreamIDs)
 				}
 			}
 			r.mu.Unlock()
@@ -620,6 +635,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		r.lastPushedTopologyHash = topologyHash
 		r.hasPushedTopology = true
 		r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
+		r.reservedUpstreamIDs = nil
 		r.mu.Unlock()
 		programReloaded = true
 		effectiveProgGen = nextProgGen
