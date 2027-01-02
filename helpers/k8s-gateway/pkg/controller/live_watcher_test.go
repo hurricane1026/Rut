@@ -1845,3 +1845,81 @@ func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
 	cancel()
 	<-runErrCh
 }
+
+func TestLiveControllerScalesServiceAboveEightEndpointsWithoutStrippingRoute(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/api/v1/services",
+		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api-svc","namespace":"default","resourceVersion":"4"},"spec":{"ports":[{"port":80,"targetPort":8080,"protocol":"TCP"}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 8080, "10.40.0.1"),
+	)
+
+	rec := NewReconciler(Config{
+		UdsSocketPath: udsSrv.sockPath,
+		UdsTimeout:    2 * time.Second,
+		Compiler:      comp,
+	})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:                  k8sSrv.newClient(t),
+		Reconciler:              rec,
+		GatewayClassName:        "rut",
+		PatchStatus:             false,
+		Debounce:                15 * time.Millisecond,
+		RetryInitial:            30 * time.Millisecond,
+		ReflectorBackoffInitial: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	waitUntil(t, 5*time.Second, "initial endpoint push gen 1", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1
+	})
+
+	// Scale api-svc from 1 to 9 ready IPv4 endpoints (> MaxStaticUpstreamBackends=8):
+	// live preflight MUST use DynamicEndpoints=true so the HTTPRoute is preserved
+	// (NOT stripped to 404) and only RUTE updates with all 9 endpoints!
+	if !k8sSrv.waitForWatcher("/apis/discovery.k8s.io/v1/endpointslices", 3*time.Second) {
+		t.Fatal("endpointslices watcher did not start")
+	}
+	k8sSrv.sendWatchEvent(
+		"/apis/discovery.k8s.io/v1/endpointslices",
+		"MODIFIED",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "6", "IPv4", 8080,
+			"10.40.0.1", "10.40.0.2", "10.40.0.3", "10.40.0.4", "10.40.0.5",
+			"10.40.0.6", "10.40.0.7", "10.40.0.8", "10.40.0.9"),
+	)
+	waitUntil(t, 5*time.Second, "RUTE push with 9 endpoints", func() bool {
+		gen, _, ep := udsSrv.snapshotStats()
+		return gen == 2 && ep != nil && len(ep.Endpoints) == 9
+	})
+
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 slow-path compiler calls when scaling endpoints to 9, got %d", comp.callCount())
+	}
+	if st := rec.Status(); st.ReconcileErrorsTotal != 0 || st.LastProgramGeneration != 0 {
+		t.Fatalf("unexpected reconciler status after scaling to 9 endpoints: %+v", st)
+	}
+
+	cancel()
+	<-runErrCh
+}

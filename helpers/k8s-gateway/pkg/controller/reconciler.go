@@ -258,6 +258,13 @@ func (r *Reconciler) HasDataPlaneTarget() bool {
 	return r.udsClient != nil || r.cfg.OutRutPath != "" || r.cfg.OutEndpointsPath != ""
 }
 
+func (r *Reconciler) preflightTranslateOptions() translator.TranslateOptions {
+	return translator.TranslateOptions{
+		ZeroBasedUpstreamIDs: true,
+		DynamicEndpoints:     r.udsClient != nil,
+	}
+}
+
 // Status returns a consistent snapshot of the reconciler's readiness and counters.
 func (r *Reconciler) Status() Status {
 	r.mu.RLock()
@@ -573,10 +580,15 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		// 2. Push the pre-commit RUTE snapshot BEFORE PrepareProgram/CommitProgram.
 		// Surviving Services keep their exact upstream_ids, currently active
 		// Services being removed retain their endpoints for the still-running
-		// old program, already-retired slots get 0-endpoint groups (returning
-		// 503 to any late suspended readers), and newly added Services are
-		// pre-populated at fresh disjoint IDs.
+		// old program, any possibly-committed candidates during uncertain
+		// program state also retain their live endpoints until the replacement
+		// definitively commits, already-retired slots get 0-endpoint groups
+		// (returning 503 to any late suspended readers), and newly added
+		// Services are pre-populated at fresh disjoint IDs.
 		preCommitActiveIDs := mergeUpstreamIDs(translated.UpstreamIDs, curActiveUpstreamIDs)
+		if programUncertain {
+			preCommitActiveIDs = mergeUpstreamIDs(preCommitActiveIDs, curReservedUpstreamIDs)
+		}
 		hasRemovedUpstreams := len(preCommitActiveIDs) > len(translated.UpstreamIDs)
 		preSnap, err := snapshot.BuildEndpointSnapshotWithServices(
 			nextGen,
@@ -1468,17 +1480,37 @@ func mergeUpstreamIDs(nextIDs, prevIDs map[model.BackendKey]uint32) map[model.Ba
 	return merged
 }
 
-// computeListenerHash computes a canonical SHA-256 over deduplicated effective
-// socket/TLS listener bindings that require a socket rebind / rolling restart
-// (effective listen port, listener ports, protocols, and deduplicated TLS
-// certificate bindings). Gateway identities, listener names, hostnames, and
-// allowedRoutes are excluded so adding another Gateway sharing the same
-// effective listener port does not trigger ErrListenerReloadUnsupported.
+// computeListenerHash computes a canonical SHA-256 over deduplicated ACCEPTED
+// effective socket/TLS listener bindings that require a socket rebind / rolling
+// restart (effective listen port, accepted listener ports, protocols, and
+// deduplicated TLS certificate bindings). Rejected/unsupported listeners (e.g.
+// HTTPS:443 rejected by the cleartext translator), Gateway identities, listener
+// names, hostnames, and allowedRoutes are excluded so adding another Gateway on
+// the same effective port or adding an unsupported listener does not trigger
+// ErrListenerReloadUnsupported.
 func computeListenerHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) [sha256.Size]byte {
 	h := sha256.New()
 	var portBuf [2]byte
 	binary.BigEndian.PutUint16(portBuf[:], res.ListenPort)
 	h.Write(portBuf[:])
+
+	type gwListenerKey struct {
+		ns   string
+		gw   string
+		name string
+	}
+	acceptedListeners := make(map[gwListenerKey]bool)
+	for _, gwSt := range res.GatewayStatuses {
+		ns := gwSt.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		for _, lSt := range gwSt.Listeners {
+			if lSt.Accepted {
+				acceptedListeners[gwListenerKey{ns: ns, gw: gwSt.Name, name: lSt.Name}] = true
+			}
+		}
+	}
 
 	bindingSet := make(map[string]struct{})
 	for _, gw := range snap.Gateways {
@@ -1487,6 +1519,9 @@ func computeListenerHash(snap *model.ClusterSnapshot, res *translator.Translatio
 			gwNS = "default"
 		}
 		for _, l := range gw.Spec.Listeners {
+			if !acceptedListeners[gwListenerKey{ns: gwNS, gw: gw.Metadata.Name, name: l.Name}] {
+				continue
+			}
 			proto := l.Protocol
 			if proto == "" {
 				proto = "HTTP"

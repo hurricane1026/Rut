@@ -2192,11 +2192,38 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 		t.Fatal("expected error when CommitProgram Ack is dropped")
 	}
 
-	// 3. Slow-path to C while PrepareProgram NACKs:
+	// 3. Slow-path to C while PrepareProgram NACKs (and svc-b's EndpointSlice is
+	// still present in the cluster):
 	// Both A=0 and B=1 MUST remain reserved, so C MUST get slot 2 (NOT 1!),
-	// and slot 1 MUST NOT be overwritten with C's endpoints!
+	// AND B's healthy endpoint 10.32.0.2 at slot 1 MUST stay populated in pre-commit
+	// RUTE (NOT zeroed out or overwritten with C's endpoints) while B may be live!
+	snapCWithBSlices := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "svc-c", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/c" } }], "backendRefs": [{ "name": "svc-c", "port": 80 }] }]
+    }
+  }],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "svc-b-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-b" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.32.0.2"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "svc-c-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-c" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.32.0.3"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
 	srv.setForcePrepareNack(true, uds.StatusInvalidSnapshot)
-	if _, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.32.0.3")); err == nil {
+	if _, err := rec.ReconcileOnce(context.Background(), snapCWithBSlices); err == nil {
 		t.Fatal("expected PrepareProgram NACK for C")
 	}
 	comp.mu.Lock()
@@ -2209,9 +2236,10 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 	if epSnap == nil || len(epSnap.Groups) != 3 {
 		t.Fatalf("expected pre-commit RUTE snapshot with 3 disjoint groups [0, 1, 2], got %+v", epSnap)
 	}
-	// Group 1 (B's slot) must have 0 endpoints (B was absent in snap C), NOT C's IP 10.32.0.3!
-	if epSnap.Groups[1].UpstreamID != 1 || epSnap.Groups[1].Count != 0 {
-		t.Fatalf("expected slot 1 (B) not to be overwritten by C, got group=%+v", epSnap.Groups[1])
+	// Group 1 (possibly-live B's slot) MUST retain B's healthy IP 10.32.0.2 while programStateUncertain is true!
+	if epSnap.Groups[1].UpstreamID != 1 || epSnap.Groups[1].Count != 1 ||
+		[4]byte(epSnap.Endpoints[epSnap.Groups[1].Offset].Addr[:4]) != [4]byte{10, 32, 0, 2} {
+		t.Fatalf("expected slot 1 (possibly-live B) to retain healthy IP 10.32.0.2, got group=%+v", epSnap.Groups[1])
 	}
 	// Group 2 (C's slot) must have C's IP 10.32.0.3.
 	if epSnap.Groups[2].UpstreamID != 2 || epSnap.Groups[2].Count != 1 ||
@@ -2222,7 +2250,7 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 	// 4. Once PrepareProgram succeeds and C definitively commits, post-commit RUTE
 	// retains 0-endpoint groups for retired slots [0, 1] and active group [2] for C.
 	srv.setForcePrepareNack(false, uds.StatusOk)
-	resOK, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.32.0.3"))
+	resOK, err := rec.ReconcileOnce(context.Background(), snapCWithBSlices)
 	if err != nil {
 		t.Fatalf("subsequent commit of C failed: %v", err)
 	}
@@ -2476,5 +2504,62 @@ func TestSlowPathRestartRecoversUncertainTopologyAfterCommitCrash(t *testing.T) 
 	activeProg, commits, _, _ := srv.programStats()
 	if activeProg != 2 || len(commits) != 2 || commits[0] != 1 || commits[1] != 2 {
 		t.Fatalf("expected commits [1 (/v2), 2 (/api)], got active=%d commits=%v", activeProg, commits)
+	}
+}
+
+func TestSlowPathIgnoresRejectedUnsupportedListenerWithoutRestartError(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Bootstrap with HTTP:8080 Gateway.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.36.0.1")); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// 2. Add an unsupported HTTPS:443 listener to the Gateway alongside an endpoint update:
+	// the translator rejects HTTPS:443 (Accepted=False) and keeps listen :8080 unchanged,
+	// so ReconcileOnce MUST NOT return ErrListenerReloadUnsupported!
+	snapWithRejectedHTTPS := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": {
+      "gatewayClassName": "rut",
+      "listeners": [
+        { "name": "http", "port": 8080, "protocol": "HTTP" },
+        { "name": "https-unsupported", "port": 443, "protocol": "HTTPS" }
+      ]
+    }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "api", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "api-svc", "port": 80 }] }]
+    }
+  }],
+  "services": [{
+    "metadata": { "name": "api-svc", "namespace": "default" },
+    "spec": { "ports": [{ "port": 80, "targetPort": 8080, "protocol": "TCP" }] }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "api-svc-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "api-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 8080, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.36.0.2"], "conditions": { "ready": true } }]
+  }]
+}`)
+	res, err := rec.ReconcileOnce(context.Background(), snapWithRejectedHTTPS)
+	if err != nil {
+		t.Fatalf("rejected unsupported HTTPS listener must not fail reconciliation: %v", err)
+	}
+	if !res.Changed || res.ProgramReloaded || !res.UdsPushed || res.Generation != 2 {
+		t.Fatalf("expected fast-path endpoint update gen 2 without program reload, got %+v", res)
+	}
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls when only a rejected listener was added, got %d", comp.callCount())
 	}
 }

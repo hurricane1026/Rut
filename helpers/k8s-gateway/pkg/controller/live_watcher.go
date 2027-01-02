@@ -1244,14 +1244,15 @@ func (c *LiveController) reconcileNow(ctx context.Context) error {
 	// single offending route or Ingress cannot poison valid routes or block
 	// EndpointSlice UDS pushes.
 	if len(view.snapshot.HTTPRoutes) > 0 || len(view.snapshot.Ingresses) > 0 {
-		if _, trErr := translator.Translate(&view.snapshot); trErr != nil {
+		preflightOpts := c.reconciler.preflightTranslateOptions()
+		if _, trErr := translator.TranslateWithOptions(&view.snapshot, preflightOpts); trErr != nil {
 			if len(view.snapshot.HTTPRoutes) > 0 {
 				validRoutes := make([]model.HTTPRoute, 0, len(view.snapshot.HTTPRoutes))
 				for _, hr := range view.snapshot.HTTPRoutes {
 					probe := view.snapshot
 					probe.HTTPRoutes = []model.HTTPRoute{hr}
 					probe.Ingresses = nil
-					if _, hrErr := translator.Translate(&probe); hrErr != nil {
+					if _, hrErr := translator.TranslateWithOptions(&probe, preflightOpts); hrErr != nil {
 						c.logf("isolating unsupported HTTPRoute %s/%s: %v", defaultNS(hr.Metadata.Namespace), hr.Metadata.Name, hrErr)
 						view.rejectedRoutes = append(view.rejectedRoutes, rejectedHTTPRoute{
 							route:  hr,
@@ -1269,7 +1270,7 @@ func (c *LiveController) reconcileNow(ctx context.Context) error {
 					probe := view.snapshot
 					probe.HTTPRoutes = nil
 					probe.Ingresses = []model.Ingress{ing}
-					if _, ingErr := translator.Translate(&probe); ingErr != nil {
+					if _, ingErr := translator.TranslateWithOptions(&probe, preflightOpts); ingErr != nil {
 						c.logf("isolating unsupported Ingress %s/%s: %v", defaultNS(ing.Metadata.Namespace), ing.Metadata.Name, ingErr)
 						continue
 					}
