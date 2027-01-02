@@ -37,6 +37,11 @@ const (
 	ReasonUnsupportedValue           = "UnsupportedValue"
 )
 
+// ErrUpstreamSlotsExhausted is returned when dense 0-based monotonic upstream
+// slot allocation exceeds MaxUpstreams and requires a data-plane rolling
+// restart to reclaim retired tombstone slots.
+var ErrUpstreamSlotsExhausted = errors.New("translate: upstream slots exhausted; rolling restart required to reclaim retired slots")
+
 // Condition mirrors standard Kubernetes status conditions.
 type Condition struct {
 	Type    string `json:"type"`
@@ -1524,7 +1529,8 @@ func emitRutSource(
 		totalSlots := int(maxSlot) + 1
 		if totalSlots > MaxUpstreams {
 			return "", fmt.Errorf(
-				"generated config has %d upstream slots (including tombstones), exceeding Rut limit of %d",
+				"%w: generated config requires %d upstream slots (including tombstones), exceeding Rut limit of %d",
+				ErrUpstreamSlotsExhausted,
 				totalSlots,
 				MaxUpstreams,
 			)

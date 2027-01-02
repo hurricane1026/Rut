@@ -44,6 +44,11 @@ var ErrRouteReloadUnsupported = errors.New("reconcile: route program (.rut) chan
 // listening sockets without a rolling restart.
 var ErrListenerReloadUnsupported = errors.New("reconcile: listener configuration changed; live program hotload cannot rebind sockets (rolling restart required)")
 
+// ErrUpstreamSlotsExhausted is returned when append-only monotonic upstream
+// slot allocation exceeds translator.MaxUpstreams and requires a rolling
+// restart to reclaim retired tombstone slots.
+var ErrUpstreamSlotsExhausted = translator.ErrUpstreamSlotsExhausted
+
 // Config configures the debounced snapshot reconciler and UDS pusher.
 type Config struct {
 	SnapshotFile     string
@@ -124,6 +129,7 @@ type Reconciler struct {
 	hasPushedTopology        bool
 	activeUpstreamIDs        map[model.BackendKey]uint32
 	reservedUpstreamIDs      map[model.BackendKey]uint32
+	initErr                  error
 	artifactsDirty           bool
 	lastPushedEndpointsHash  [sha256.Size]byte
 	hasPushedEndpoints       bool
@@ -198,7 +204,21 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.hasAppliedListener = true
 			}
 			if ids, ok := parseUpstreamIDsHeader(content); ok {
-				r.activeUpstreamIDs = ids
+				r.activeUpstreamIDs = copyUpstreamIDs(ids)
+				r.reservedUpstreamIDs = copyUpstreamIDs(ids)
+			}
+		}
+		if jData, err := os.ReadFile(upstreamIDsJournalPath(cfg.OutRutPath)); err == nil && len(jData) > 0 {
+			jIDs, ok := parseUpstreamIDsHeader(string(jData))
+			if !ok {
+				r.initErr = fmt.Errorf("reconcile: malformed upstream-id journal %s", upstreamIDsJournalPath(cfg.OutRutPath))
+			} else {
+				merged, err := mergeUpstreamIDsChecked(r.reservedUpstreamIDs, jIDs)
+				if err != nil {
+					r.initErr = fmt.Errorf("reconcile: conflicting upstream-id journal %s: %w", upstreamIDsJournalPath(cfg.OutRutPath), err)
+				} else {
+					r.reservedUpstreamIDs = merged
+				}
 			}
 		}
 	}
@@ -281,6 +301,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	hashHex := hex.EncodeToString(digest[:])
 
 	r.mu.RLock()
+	initErr := r.initErr
 	uncertain := r.runtimeStateUncertain
 	programUncertain := r.programStateUncertain
 	hasPendingRollback := r.hasPendingRollback
@@ -332,6 +353,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		r.lastError = err.Error()
 		r.mu.Unlock()
 		return partialRes, err
+	}
+
+	if initErr != nil {
+		return recordErr(initErr)
 	}
 
 	clusterSnap, err := model.DecodeClusterSnapshot(bytes.NewReader(rawSnapshot))
@@ -387,6 +412,19 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	if r.udsClient != nil && topologyChanged && r.compiler == nil {
 		return recordErr(ErrRouteReloadUnsupported)
+	}
+
+	nextReservedUpstreamIDs := mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
+
+	// Durably persist any newly allocated upstream slot bindings to the
+	// write-ahead journal BEFORE sending any UDS frames (ApplyEndpointSnapshot,
+	// PrepareProgram, CommitProgram) so a crash after CommitProgram cannot
+	// lose slot assignments and cause cross-Service slot reuse on restart.
+	if r.cfg.OutRutPath != "" && len(nextReservedUpstreamIDs) > len(knownUpstreamIDs) {
+		journalContent := fmt.Sprintf("%s%s\n", upstreamIDsHeaderPrefix, formatUpstreamIDsHeader(nextReservedUpstreamIDs))
+		if err := snapshot.WriteAtomicSnapshot(upstreamIDsJournalPath(r.cfg.OutRutPath), []byte(journalContent)); err != nil {
+			return recordErr(fmt.Errorf("reconcile: write upstream-id journal: %w", err))
+		}
 	}
 
 	baseGen := curAppliedGen
@@ -488,27 +526,35 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		}
 
 		// 2. Push the pre-commit RUTE snapshot BEFORE PrepareProgram/CommitProgram.
-		// Surviving Services keep their exact upstream_ids, removed Services
-		// (and any candidate bindings from an earlier indeterminate commit) are
-		// retained in this pre-commit snapshot for whichever program is active,
-		// and newly added Services are pre-populated at fresh disjoint IDs.
-		preCommitIDs := mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
-		hasRemovedUpstreams := len(preCommitIDs) > len(translated.UpstreamIDs)
+		// Surviving Services keep their exact upstream_ids, currently active
+		// Services being removed retain their endpoints for the still-running
+		// old program, already-retired slots get 0-endpoint groups (returning
+		// 503 to any late suspended readers), and newly added Services are
+		// pre-populated at fresh disjoint IDs.
+		preCommitActiveIDs := mergeUpstreamIDs(translated.UpstreamIDs, curActiveUpstreamIDs)
+		hasRemovedUpstreams := len(preCommitActiveIDs) > len(translated.UpstreamIDs)
 		preSnap, err := snapshot.BuildEndpointSnapshotWithServices(
 			nextGen,
 			clusterSnap.EndpointSlices,
 			clusterSnap.Services,
-			preCommitIDs,
+			preCommitActiveIDs,
 			nil,
 		)
 		if err != nil {
 			return recordErr(fmt.Errorf("reconcile: build pre-commit endpoint snapshot: %w", err))
 		}
+		appendRetiredZeroEndpointGroups(preSnap, preCommitActiveIDs, nextReservedUpstreamIDs)
 		preBytes, err := snapshot.EncodeEndpointSnapshot(preSnap)
 		if err != nil {
 			return recordErr(fmt.Errorf("reconcile: encode pre-commit endpoint snapshot: %w", err))
 		}
 		preContentHash := endpointSnapshotContentHash(preBytes)
+		// Lock in the new monotonic slot reservations in memory before sending
+		// any UDS frames so even if Prepare/Commit fails, slots are never reused
+		// by a different Service.
+		r.mu.Lock()
+		r.reservedUpstreamIDs = copyUpstreamIDs(nextReservedUpstreamIDs)
+		r.mu.Unlock()
 		if !uncertain && hasPushedEps && lastPushedEpsHash == preContentHash && curPushedGen > 0 {
 			effectiveGen = curPushedGen
 			preSnap.Generation = effectiveGen
@@ -624,6 +670,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 		// Preserve committed program state immediately so subsequent failures
 		// never lose track of the live program running in Rut.
+		// reservedUpstreamIDs remains strictly append-only for the lifetime of
+		// the data-plane process so retired readers never misroute to a reused slot.
 		r.mu.Lock()
 		r.programStateUncertain = false
 		r.hasPendingRollback = false
@@ -635,13 +683,15 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		r.lastPushedTopologyHash = topologyHash
 		r.hasPushedTopology = true
 		r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
-		r.reservedUpstreamIDs = nil
+		r.reservedUpstreamIDs = copyUpstreamIDs(nextReservedUpstreamIDs)
 		r.mu.Unlock()
 		programReloaded = true
 		effectiveProgGen = nextProgGen
 
-		// 4. If any old Services were removed, push a clean post-commit RUTE
-		// snapshot containing only the newly active Services.
+		// 4. If any old Services were removed, push a post-commit RUTE snapshot
+		// that keeps 0-endpoint groups for retired slots (so any suspended
+		// request on a retired program cleanly gets 503 rather than falling back
+		// or routing to another Service).
 		if hasRemovedUpstreams {
 			postGen := effectiveGen + 1
 			postSnap, err := snapshot.BuildEndpointSnapshotWithServices(
@@ -654,6 +704,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			if err != nil {
 				return recordErr(fmt.Errorf("reconcile: build post-commit endpoint snapshot: %w", err))
 			}
+			appendRetiredZeroEndpointGroups(postSnap, translated.UpstreamIDs, nextReservedUpstreamIDs)
 			postBytes, err := snapshot.EncodeEndpointSnapshot(postSnap)
 			if err != nil {
 				return recordErr(fmt.Errorf("reconcile: encode post-commit endpoint snapshot: %w", err))
@@ -676,6 +727,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		if err != nil {
 			return recordErr(fmt.Errorf("reconcile: build endpoint snapshot: %w", err))
 		}
+		appendRetiredZeroEndpointGroups(epSnap, translated.UpstreamIDs, nextReservedUpstreamIDs)
 
 		ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
 		if err != nil {
@@ -708,7 +760,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		rutWithHeader := fmt.Sprintf("%s%s\n%s%s\n%s%s\n%s",
 			topologyHeaderPrefix, hex.EncodeToString(topologyHash[:]),
 			listenerHeaderPrefix, hex.EncodeToString(curListenerHash[:]),
-			upstreamIDsHeaderPrefix, formatUpstreamIDsHeader(translated.UpstreamIDs),
+			upstreamIDsHeaderPrefix, formatUpstreamIDsHeader(nextReservedUpstreamIDs),
 			translated.RutSource)
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(rutWithHeader)); err != nil {
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
@@ -739,6 +791,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		}
 	}
 	r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
+	r.reservedUpstreamIDs = copyUpstreamIDs(nextReservedUpstreamIDs)
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
 	r.appliedTopologyHash = topologyHash
@@ -1128,6 +1181,77 @@ func copyUpstreamIDs(src map[model.BackendKey]uint32) map[model.BackendKey]uint3
 		dst[k] = v
 	}
 	return dst
+}
+
+func upstreamIDsJournalPath(outRutPath string) string {
+	if outRutPath == "" {
+		return ""
+	}
+	return outRutPath + ".upstream-ids"
+}
+
+func mergeUpstreamIDsChecked(a, b map[model.BackendKey]uint32) (map[model.BackendKey]uint32, error) {
+	merged := make(map[model.BackendKey]uint32, len(a)+len(b))
+	byID := make(map[uint32]model.BackendKey, len(a)+len(b))
+	addAll := func(src map[model.BackendKey]uint32) error {
+		for k, id := range src {
+			if prevID, ok := merged[k]; ok && prevID != id {
+				return fmt.Errorf("backend %s has conflicting upstream_id %d vs %d", k.String(), prevID, id)
+			}
+			if prevKey, ok := byID[id]; ok && prevKey != k {
+				return fmt.Errorf("upstream_id %d has conflicting backends %s vs %s", id, prevKey.String(), k.String())
+			}
+			merged[k] = id
+			byID[id] = k
+		}
+		return nil
+	}
+	if err := addAll(a); err != nil {
+		return nil, err
+	}
+	if err := addAll(b); err != nil {
+		return nil, err
+	}
+	return merged, nil
+}
+
+// appendRetiredZeroEndpointGroups ensures every retired upstream slot in
+// allReservedIDs that is absent from activeIDs has an explicit 0-endpoint group
+// in snap.Groups (sorted by ascending UpstreamID) so any late suspended reader
+// on a retired program cleanly receives 503 instead of falling back.
+func appendRetiredZeroEndpointGroups(
+	snap *snapshot.EndpointSnapshot,
+	activeIDs map[model.BackendKey]uint32,
+	allReservedIDs map[model.BackendKey]uint32,
+) {
+	if snap == nil || len(allReservedIDs) == 0 {
+		return
+	}
+	present := make(map[uint32]struct{}, len(snap.Groups))
+	for _, g := range snap.Groups {
+		present[g.UpstreamID] = struct{}{}
+	}
+	added := false
+	for k, id := range allReservedIDs {
+		if _, isActive := activeIDs[k]; isActive {
+			continue
+		}
+		if _, exists := present[id]; exists {
+			continue
+		}
+		snap.Groups = append(snap.Groups, snapshot.GroupSlice{
+			UpstreamID: id,
+			Offset:     0,
+			Count:      0,
+		})
+		present[id] = struct{}{}
+		added = true
+	}
+	if added {
+		sort.Slice(snap.Groups, func(i, j int) bool {
+			return snap.Groups[i].UpstreamID < snap.Groups[j].UpstreamID
+		})
+	}
 }
 
 // mergeUpstreamIDs returns the union of nextIDs and prevIDs so a pre-commit

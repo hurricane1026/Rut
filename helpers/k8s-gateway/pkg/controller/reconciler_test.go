@@ -1646,8 +1646,13 @@ func TestSlowPathStableUpstreamIDsAndEndpointsBeforeCommit(t *testing.T) {
 		t.Fatalf("expected tombstone at 0, aaa-svc=1, and ccc-svc=2 in compiled .rut, got:\n%s", src3)
 	}
 	_, _, finalEp := srv.snapshotStats()
-	if finalEp == nil || len(finalEp.Groups) != 2 || finalEp.Groups[0].UpstreamID != 1 || finalEp.Groups[1].UpstreamID != 2 {
-		t.Fatalf("expected post-commit RUTE snapshot with groups [1, 2], got %+v", finalEp)
+	// Group 0 (retired bbb-svc) has Count=0 so any late suspended reader cleanly gets 503;
+	// active groups 1 (aaa-svc) and 2 (ccc-svc) each have 1 ready endpoint.
+	if finalEp == nil || len(finalEp.Groups) != 3 ||
+		finalEp.Groups[0].UpstreamID != 0 || finalEp.Groups[0].Count != 0 ||
+		finalEp.Groups[1].UpstreamID != 1 || finalEp.Groups[1].Count != 1 ||
+		finalEp.Groups[2].UpstreamID != 2 || finalEp.Groups[2].Count != 1 {
+		t.Fatalf("expected post-commit RUTE snapshot with groups [0(empty), 1(ready), 2(ready)], got %+v", finalEp)
 	}
 }
 
@@ -1751,7 +1756,7 @@ func TestSlowPathRetriesFailedRollbackBeforeNextPrepare(t *testing.T) {
 	}
 }
 
-func TestSlowPathDenseTombstoneAndSlotReuse(t *testing.T) {
+func TestSlowPathMonotonicSlotsNeverReuseAcrossServices(t *testing.T) {
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
@@ -1800,8 +1805,8 @@ func TestSlowPathDenseTombstoneAndSlotReuse(t *testing.T) {
 	}
 
 	// 2. Remove svc-a (slot 0) while svc-b (slot 1) survives:
-	// generated .rut MUST emit a tombstone at declaration index 0 and svc-b at declaration index 1
-	// so Rut's compiler-assigned 0-based index for svc-b stays 1 (matching RUTE group ID 1).
+	// generated .rut MUST emit a tombstone at declaration index 0 and svc-b at declaration index 1,
+	// and post-commit RUTE keeps group 0 as a 0-endpoint group so retired readers cleanly get 503.
 	snapB := []byte(`{
   "gateways": [{
     "metadata": { "name": "edge", "namespace": "default" },
@@ -1836,12 +1841,14 @@ func TestSlowPathDenseTombstoneAndSlotReuse(t *testing.T) {
 		t.Fatalf("expected rut_tombstone_0 at slot 0 before svc_1 at slot 1, got:\n%s", srcB)
 	}
 	_, _, epAfterB := srv.snapshotStats()
-	if epAfterB == nil || len(epAfterB.Groups) != 1 || epAfterB.Groups[0].UpstreamID != 1 {
-		t.Fatalf("expected RUTE group [1] for svc-b, got %+v", epAfterB)
+	if epAfterB == nil || len(epAfterB.Groups) != 2 ||
+		epAfterB.Groups[0].UpstreamID != 0 || epAfterB.Groups[0].Count != 0 ||
+		epAfterB.Groups[1].UpstreamID != 1 || epAfterB.Groups[1].Count != 1 {
+		t.Fatalf("expected RUTE groups [0(empty), 1(ready)], got %+v", epAfterB)
 	}
 
-	// 3. Subsequent reload adds svc-c: slot 0 is no longer active in the running program,
-	// so svc-c safely reuses slot 0 while svc-b remains at slot 1 (no tombstone needed).
+	// 3. Subsequent reload adds a DIFFERENT Service svc-c: MUST get fresh slot 2
+	// (NEVER reuse svc-a's retired slot 0 so suspended svc-a readers cannot misroute to svc-c!).
 	snapBC := []byte(`{
   "gateways": [{
     "metadata": { "name": "edge", "namespace": "default" },
@@ -1877,18 +1884,30 @@ func TestSlowPathDenseTombstoneAndSlotReuse(t *testing.T) {
   ]
 }`)
 	if _, err := rec.ReconcileOnce(context.Background(), snapBC); err != nil {
-		t.Fatalf("add svc-c reusing slot 0 failed: %v", err)
+		t.Fatalf("add svc-c failed: %v", err)
 	}
 	comp.mu.Lock()
 	srcBC := comp.sources[len(comp.sources)-1]
 	comp.mu.Unlock()
-	if strings.Contains(srcBC, "rut_tombstone_") {
-		t.Fatalf("expected reused slot 0 with no tombstone, got:\n%s", srcBC)
+	if !strings.Contains(srcBC, `upstream rut_tombstone_0 at "127.0.0.1:1"`) ||
+		!strings.Contains(srcBC, "// upstream_id=1 service=default/svc-b:80") ||
+		!strings.Contains(srcBC, "// upstream_id=2 service=default/svc-c:80") {
+		t.Fatalf("expected tombstone at 0, svc-b at 1, svc-c at fresh slot 2, got:\n%s", srcBC)
 	}
-	svcCIdx := strings.Index(srcBC, "// upstream_id=0 service=default/svc-c:80")
-	svcBIdx2 := strings.Index(srcBC, "// upstream_id=1 service=default/svc-b:80")
-	if svcCIdx < 0 || svcBIdx2 < 0 || svcCIdx >= svcBIdx2 {
-		t.Fatalf("expected svc-c at slot 0 and svc-b at slot 1, got:\n%s", srcBC)
+
+	// 4. Re-adding the SAME Service svc-a reuses its own slot 0 cleanly (no tombstone needed).
+	if _, err := rec.ReconcileOnce(context.Background(), snapAB); err != nil {
+		t.Fatalf("re-add svc-a failed: %v", err)
+	}
+	comp.mu.Lock()
+	srcABAgain := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if strings.Contains(srcABAgain, "rut_tombstone_") {
+		t.Fatalf("expected svc-a to reclaim its own slot 0 without tombstone, got:\n%s", srcABAgain)
+	}
+	if !strings.Contains(srcABAgain, "// upstream_id=0 service=default/svc-a:80") ||
+		!strings.Contains(srcABAgain, "// upstream_id=1 service=default/svc-b:80") {
+		t.Fatalf("expected svc-a=0 and svc-b=1 on re-add, got:\n%s", srcABAgain)
 	}
 }
 
@@ -2200,8 +2219,8 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 		t.Fatalf("expected slot 2 to hold C (10.32.0.3), got group=%+v", epSnap.Groups[2])
 	}
 
-	// 4. Once PrepareProgram succeeds and C definitively commits, reservedUpstreamIDs
-	// clears and post-commit RUTE cleanup leaves only group 2 (C).
+	// 4. Once PrepareProgram succeeds and C definitively commits, post-commit RUTE
+	// retains 0-endpoint groups for retired slots [0, 1] and active group [2] for C.
 	srv.setForcePrepareNack(false, uds.StatusOk)
 	resOK, err := rec.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.32.0.3"))
 	if err != nil {
@@ -2211,7 +2230,109 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 		t.Fatalf("expected C to commit cleanly, got %+v", resOK)
 	}
 	_, _, finalEp := srv.snapshotStats()
-	if finalEp == nil || len(finalEp.Groups) != 1 || finalEp.Groups[0].UpstreamID != 2 {
-		t.Fatalf("expected post-commit RUTE snapshot with only group [2], got %+v", finalEp)
+	if finalEp == nil || len(finalEp.Groups) != 3 ||
+		finalEp.Groups[0].UpstreamID != 0 || finalEp.Groups[0].Count != 0 ||
+		finalEp.Groups[1].UpstreamID != 1 || finalEp.Groups[1].Count != 0 ||
+		finalEp.Groups[2].UpstreamID != 2 || finalEp.Groups[2].Count != 1 {
+		t.Fatalf("expected post-commit RUTE snapshot with groups [0(empty), 1(empty), 2(ready)], got %+v", finalEp)
+	}
+}
+
+func TestSlowPathWriteAheadJournalPreservesBindingsAcrossCommitCrash(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp1 := &fakeProgramCompiler{}
+
+	makeSingleSvcSnap := func(svc, path, ip string) []byte {
+		return []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "` + svc + `", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "` + path + `" } }], "backendRefs": [{ "name": "` + svc + `", "port": 80 }] }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "` + svc + `-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "` + svc + `" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["` + ip + `"], "conditions": { "ready": true } }]
+  }]
+}`)
+	}
+
+	rec1 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp1,
+	})
+
+	// 1. Bootstrap A=0 cleanly to disk.
+	if _, err := rec1.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-a", "/a", "10.33.0.1")); err != nil {
+		t.Fatalf("bootstrap A failed: %v", err)
+	}
+	staleRutA, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read initial routes.rut: %v", err)
+	}
+
+	// 2. Replace outRut with a directory so CommitProgram(1) for B=1 SUCCEEDS on
+	// the server, the write-ahead journal (routes.rut.upstream-ids) was ALREADY
+	// persisted with {A:0, B:1}, and writing outRut fails (simulating crash after commit).
+	if err := os.Remove(outRut); err != nil {
+		t.Fatalf("remove outRut: %v", err)
+	}
+	if err := os.Mkdir(outRut, 0o755); err != nil {
+		t.Fatalf("mkdir outRut: %v", err)
+	}
+	if _, err := rec1.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-b", "/b", "10.33.0.2")); err == nil {
+		t.Fatal("expected outRut write error after CommitProgram succeeded")
+	}
+	// Restore stale outRut (A=0) on disk while keeping the write-ahead journal (A=0, B=1).
+	if err := os.Remove(outRut); err != nil {
+		t.Fatalf("remove dir outRut: %v", err)
+	}
+	if err := os.WriteFile(outRut, staleRutA, 0o644); err != nil {
+		t.Fatalf("restore stale outRut: %v", err)
+	}
+
+	// 3. Restart controller from stale outRut + write-ahead journal:
+	// MUST load {A:0, B:1} and assign C=2 (NOT 1!), preserving B=1!
+	comp2 := &fakeProgramCompiler{}
+	rec2 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp2,
+	})
+	// After a crash before disk persistence, the restarted controller recovers
+	// both endpoint and program generation floors via NonMonotonicGeneration
+	// NACK retries, and MUST preserve {A:0, B:1} from the journal so C gets slot 2.
+	var resC Result
+	for attempt := 0; attempt < 3; attempt++ {
+		resC, err = rec2.ReconcileOnce(context.Background(), makeSingleSvcSnap("svc-c", "/c", "10.33.0.3"))
+		if err == nil {
+			break
+		}
+	}
+	if err != nil {
+		t.Fatalf("post-restart slow-path C failed after retries: %v", err)
+	}
+	if !resC.ProgramReloaded {
+		t.Fatalf("expected C to reload program, got %+v", resC)
+	}
+	comp2.mu.Lock()
+	srcC := comp2.sources[len(comp2.sources)-1]
+	comp2.mu.Unlock()
+	if !strings.Contains(srcC, "// upstream_id=2 service=default/svc-c:80") {
+		t.Fatalf("expected restarted controller to load journal {A:0,B:1} and assign C=2, got:\n%s", srcC)
 	}
 }
