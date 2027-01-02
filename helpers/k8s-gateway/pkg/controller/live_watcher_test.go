@@ -1818,7 +1818,8 @@ func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
 		t.Fatalf("expected 0 compiler calls after EndpointSlice update, got %d", comp.callCount())
 	}
 
-	// 3. HTTPRoute path change triggers slow-path: Compile -> PrepareProgram(1) -> CommitProgram(1) -> ApplyEndpointSnapshot(3).
+	// 3. HTTPRoute path change triggers slow-path: Compile -> PrepareProgram(1) -> CommitProgram(1).
+	// Endpoints are unchanged from gen 2, so pre-commit deduplication preserves epGen == 2.
 	if !k8sSrv.waitForWatcher("/apis/gateway.networking.k8s.io/v1/httproutes", 3*time.Second) {
 		t.Fatal("httproutes watcher did not start")
 	}
@@ -1827,17 +1828,17 @@ func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
 		"MODIFIED",
 		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":2,"resourceVersion":"7"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/v2"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
 	)
-	waitUntil(t, 5*time.Second, "slow-path program commit gen 1 and endpoint push gen 3", func() bool {
+	waitUntil(t, 5*time.Second, "slow-path program commit gen 1", func() bool {
 		progGen, _, _, _ := udsSrv.programStats()
 		epGen, _, _ := udsSrv.snapshotStats()
-		return progGen == 1 && epGen == 3
+		return progGen == 1 && epGen == 2
 	})
 
 	if comp.callCount() != 1 {
 		t.Fatalf("expected 1 compiler call after HTTPRoute change, got %d", comp.callCount())
 	}
 	st := rec.Status()
-	if st.LastProgramGeneration != 1 || st.LastAppliedGeneration != 3 || st.ReconcileErrorsTotal != 0 {
+	if st.LastProgramGeneration != 1 || st.LastAppliedGeneration != 2 || st.ReconcileErrorsTotal != 0 {
 		t.Fatalf("unexpected reconciler status after live slow-path reload: %+v", st)
 	}
 

@@ -36,17 +36,20 @@ type mockHotloadServer struct {
 	dropAckOnce   bool
 
 	// Slow-path program hotload state mirroring LiveProgramHotload in src/main.cc.
-	activeProgGen    uint64
-	hasPrepared      bool
-	preparedGen      uint64
-	preparedArtifact []byte
-	activeArtifact   []byte
-	progOps          []programOpRecord
-	committedProgGen []uint64
-	forcePrepareNack bool
-	prepareNackCode  uint16
-	forceCommitNack  bool
-	commitNackCode   uint16
+	activeProgGen      uint64
+	hasPrepared        bool
+	preparedGen        uint64
+	preparedArtifact   []byte
+	activeArtifact     []byte
+	progOps            []programOpRecord
+	allOps             []programOpRecord
+	committedProgGen   []uint64
+	forcePrepareNack   bool
+	prepareNackCode    uint16
+	forceCommitNack    bool
+	commitNackCode     uint16
+	dropPrepareAckOnce bool
+	failRollbackOnce   bool
 }
 
 func newMockHotloadServer(t *testing.T) *mockHotloadServer {
@@ -131,6 +134,7 @@ func (s *mockHotloadServer) handleConn(conn net.Conn) {
 	}
 	s.activeGen = reqHdr.Generation
 	s.pushedGens = append(s.pushedGens, reqHdr.Generation)
+	s.allOps = append(s.allOps, programOpRecord{op: reqHdr.Op, gen: reqHdr.Generation})
 	s.lastEndpoints = epSnap
 	if s.dropAckOnce {
 		s.dropAckOnce = false
@@ -144,6 +148,7 @@ func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.Contr
 	defer s.mu.Unlock()
 
 	s.progOps = append(s.progOps, programOpRecord{op: reqHdr.Op, gen: reqHdr.Generation})
+	s.allOps = append(s.allOps, programOpRecord{op: reqHdr.Op, gen: reqHdr.Generation})
 
 	switch reqHdr.Op {
 	case snapshot.ControlOpPrepareProgram:
@@ -166,6 +171,10 @@ func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.Contr
 		s.hasPrepared = true
 		s.preparedGen = reqHdr.Generation
 		s.preparedArtifact = append([]byte(nil), payload...)
+		if s.dropPrepareAckOnce {
+			s.dropPrepareAckOnce = false
+			return
+		}
 		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
 
 	case snapshot.ControlOpCommit:
@@ -200,6 +209,10 @@ func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.Contr
 			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusInvalidSnapshot, reqHdr.Generation)
 			return
 		}
+		if s.failRollbackOnce {
+			s.failRollbackOnce = false
+			return
+		}
 		if !s.hasPrepared {
 			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusNoPreparedCandidate, reqHdr.Generation)
 			return
@@ -221,6 +234,12 @@ func (s *mockHotloadServer) programStats() (uint64, []uint64, []programOpRecord,
 	commits := append([]uint64(nil), s.committedProgGen...)
 	ops := append([]programOpRecord(nil), s.progOps...)
 	return s.activeProgGen, commits, ops, s.hasPrepared
+}
+
+func (s *mockHotloadServer) recordedAllOps() []programOpRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]programOpRecord(nil), s.allOps...)
 }
 
 func (s *mockHotloadServer) setForcePrepareNack(v bool, code uint16) {
@@ -1221,13 +1240,14 @@ func TestSlowPathProgramHotloadAndFastPathBypass(t *testing.T) {
 		t.Fatalf("fast-path endpoint change must not send program UDS ops, got %+v", ops)
 	}
 
-	// 3. Slow-path topology change (/api -> /v2): must Compile -> PrepareProgram(1) -> CommitProgram(1) -> ApplyEndpointSnapshot(3).
+	// 3. Slow-path topology change (/api -> /v2): must Compile -> ApplyEndpointSnapshot -> PrepareProgram(1) -> CommitProgram(1).
+	// Here the endpoints are identical to gen 2, so pre-commit deduplication reuses gen 2 and commits program gen 1!
 	snap3 := sampleSnapshotWithPathJSON("/v2", "10.20.0.2")
 	res3, err := rec.ReconcileOnce(context.Background(), snap3)
 	if err != nil {
 		t.Fatalf("slow-path topology change failed: %v", err)
 	}
-	if !res3.Changed || !res3.ProgramReloaded || res3.ProgramGeneration != 1 || res3.Generation != 3 || !res3.UdsPushed {
+	if !res3.Changed || !res3.ProgramReloaded || res3.ProgramGeneration != 1 || res3.Generation != 2 {
 		t.Fatalf("unexpected slow-path result: %+v", res3)
 	}
 	if comp.callCount() != 1 {
@@ -1242,8 +1262,8 @@ func TestSlowPathProgramHotloadAndFastPathBypass(t *testing.T) {
 		t.Fatalf("unexpected program op sequence: %+v", ops)
 	}
 	_, epGens, _ := srv.snapshotStats()
-	if len(epGens) != 3 || epGens[2] != 3 {
-		t.Fatalf("expected endpoint pushes [1 2 3], got %v", epGens)
+	if len(epGens) != 2 || epGens[1] != 2 {
+		t.Fatalf("expected endpoint pushes [1 2], got %v", epGens)
 	}
 	rutDisk, err := os.ReadFile(outRut)
 	if err != nil || !strings.Contains(string(rutDisk), "/v2") {
@@ -1385,5 +1405,338 @@ func TestSlowPathProgramNonMonotonicGenerationRecovery(t *testing.T) {
 	}
 	if !res.ProgramReloaded || res.ProgramGeneration <= 50 {
 		t.Fatalf("expected recovered ProgramGeneration > 50, got %+v", res)
+	}
+}
+
+func TestSlowPathZeroEndpointServiceCompilesForwardingHandlerAndRecovers(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Bootstrap at /api with ready endpoint.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/api", "10.23.0.1", true)); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// 2. Topology change to /v2 while backend has 0 ready endpoints:
+	// must emit an upstream declaration + forward handler (NOT static `return 503`)
+	// AND push a 0-endpoint RUTE group so runtime returns 503 until pods become ready.
+	resZero, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/v2", "10.23.0.1", false))
+	if err != nil {
+		t.Fatalf("zero-endpoint slow-path reconcile failed: %v", err)
+	}
+	if !resZero.ProgramReloaded || resZero.ProgramGeneration != 1 {
+		t.Fatalf("expected slow-path reload gen 1, got %+v", resZero)
+	}
+	comp.mu.Lock()
+	compiledSrc := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(compiledSrc, "upstream svc_1 at \"127.0.0.1:80\"") {
+		t.Fatalf("expected placeholder upstream declaration for zero-endpoint Service, got:\n%s", compiledSrc)
+	}
+	if !strings.Contains(compiledSrc, "forward(svc_1") || strings.Contains(compiledSrc, "return 503") {
+		t.Fatalf("expected forwarding handler (not static return 503) for zero-endpoint Service, got:\n%s", compiledSrc)
+	}
+	_, _, epSnapZero := srv.snapshotStats()
+	if epSnapZero == nil || len(epSnapZero.Groups) != 1 || epSnapZero.Groups[0].Count != 0 {
+		t.Fatalf("expected RUTE snapshot with 0-endpoint group, got %+v", epSnapZero)
+	}
+
+	// 3. When a ready endpoint arrives, fast-path RUTE push updates the group with 0 compiler calls.
+	resReady, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithReadyJSON("/v2", "10.23.0.9", true))
+	if err != nil {
+		t.Fatalf("fast-path recovery failed: %v", err)
+	}
+	if resReady.ProgramReloaded || !resReady.UdsPushed {
+		t.Fatalf("expected fast-path RUTE push without program reload, got %+v", resReady)
+	}
+	if comp.callCount() != 1 {
+		t.Fatalf("expected 1 total compiler call, got %d", comp.callCount())
+	}
+	_, _, epSnapReady := srv.snapshotStats()
+	if epSnapReady == nil || len(epSnapReady.Groups) != 1 || epSnapReady.Groups[0].Count != 1 {
+		t.Fatalf("expected RUTE snapshot with 1 ready endpoint, got %+v", epSnapReady)
+	}
+}
+
+func TestSlowPathStableUpstreamIDsAndEndpointsBeforeCommit(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Initial bootstrap with only bbb-svc -> gets upstream_id=1.
+	snap1 := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "bbb", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{
+        "matches": [{ "path": { "type": "PathPrefix", "value": "/bbb" } }],
+        "backendRefs": [{ "name": "bbb-svc", "port": 80 }]
+      }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "bbb-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "bbb-svc" } },
+    "addressType": "IPv4",
+    "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.24.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snap1); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// 2. Add lexicographically earlier aaa-svc alongside bbb-svc.
+	// bbb-svc MUST keep upstream_id=1; aaa-svc MUST get upstream_id=2;
+	// RUTE snapshot MUST be pushed BEFORE PrepareProgram and CommitProgram.
+	snap2 := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "aaa", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{
+          "matches": [{ "path": { "type": "PathPrefix", "value": "/aaa" } }],
+          "backendRefs": [{ "name": "aaa-svc", "port": 80 }]
+        }]
+      }
+    },
+    {
+      "metadata": { "name": "bbb", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{
+          "matches": [{ "path": { "type": "PathPrefix", "value": "/bbb" } }],
+          "backendRefs": [{ "name": "bbb-svc", "port": 80 }]
+        }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "aaa-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "aaa-svc" } },
+      "addressType": "IPv4",
+      "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.24.0.2"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "bbb-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "bbb-svc" } },
+      "addressType": "IPv4",
+      "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.24.0.1"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	res2, err := rec.ReconcileOnce(context.Background(), snap2)
+	if err != nil {
+		t.Fatalf("add aaa-svc slow-path failed: %v", err)
+	}
+	if !res2.ProgramReloaded || res2.ProgramGeneration != 1 {
+		t.Fatalf("unexpected res2: %+v", res2)
+	}
+	comp.mu.Lock()
+	src2 := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(src2, "// upstream_id=1 service=default/bbb-svc:80") ||
+		!strings.Contains(src2, "// upstream_id=2 service=default/aaa-svc:80") {
+		t.Fatalf("expected bbb-svc=1 and aaa-svc=2 in compiled .rut, got:\n%s", src2)
+	}
+
+	// Verify exact UDS wire order: [ApplyEndpoint(1), ApplyEndpoint(2), Prepare(1), Commit(1)].
+	ops := srv.recordedAllOps()
+	wantOps := []programOpRecord{
+		{op: snapshot.ControlOpApplyEndpointSnapshot, gen: 1},
+		{op: snapshot.ControlOpApplyEndpointSnapshot, gen: 2},
+		{op: snapshot.ControlOpPrepareProgram, gen: 1},
+		{op: snapshot.ControlOpCommit, gen: 1},
+	}
+	if len(ops) != len(wantOps) {
+		t.Fatalf("recordedAllOps len=%d (%+v), want %+v", len(ops), ops, wantOps)
+	}
+	for i := range wantOps {
+		if ops[i] != wantOps[i] {
+			t.Fatalf("ops[%d]=%+v, want %+v (full=%+v)", i, ops[i], wantOps[i], ops)
+		}
+	}
+
+	// 3. Remove bbb-svc (ID 1) and add ccc-svc in the same reconcile:
+	// aaa-svc keeps ID 2, ccc-svc gets fresh ID 3 (no collision with ID 1 during pre-commit!),
+	// pre-commit RUTE pushes gen 3, Commit(2) runs, and post-commit RUTE cleanup pushes gen 4 with only {2, 3}.
+	snap3 := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "aaa", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{
+          "matches": [{ "path": { "type": "PathPrefix", "value": "/aaa" } }],
+          "backendRefs": [{ "name": "aaa-svc", "port": 80 }]
+        }]
+      }
+    },
+    {
+      "metadata": { "name": "ccc", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{
+          "matches": [{ "path": { "type": "PathPrefix", "value": "/ccc" } }],
+          "backendRefs": [{ "name": "ccc-svc", "port": 80 }]
+        }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "aaa-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "aaa-svc" } },
+      "addressType": "IPv4",
+      "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.24.0.2"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "ccc-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "ccc-svc" } },
+      "addressType": "IPv4",
+      "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.24.0.3"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	res3, err := rec.ReconcileOnce(context.Background(), snap3)
+	if err != nil {
+		t.Fatalf("replace bbb-svc with ccc-svc failed: %v", err)
+	}
+	if !res3.ProgramReloaded || res3.ProgramGeneration != 2 || res3.Generation != 4 {
+		t.Fatalf("unexpected res3: %+v", res3)
+	}
+	comp.mu.Lock()
+	src3 := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(src3, "// upstream_id=2 service=default/aaa-svc:80") ||
+		!strings.Contains(src3, "// upstream_id=3 service=default/ccc-svc:80") {
+		t.Fatalf("expected aaa-svc=2 and ccc-svc=3 in compiled .rut, got:\n%s", src3)
+	}
+	_, _, finalEp := srv.snapshotStats()
+	if finalEp == nil || len(finalEp.Groups) != 2 || finalEp.Groups[0].UpstreamID != 2 || finalEp.Groups[1].UpstreamID != 3 {
+		t.Fatalf("expected post-commit RUTE snapshot with groups [2, 3], got %+v", finalEp)
+	}
+}
+
+func TestSlowPathRejectsListenerChangeFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+
+	rec := NewReconciler(Config{
+		OutRutPath:    outRut,
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// Bootstrap on listener port 8080.
+	snap8080 := sampleSnapshotWithPathJSON("/api", "10.25.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snap8080); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+	rutBefore, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read routes.rut: %v", err)
+	}
+
+	// Change listener port 8080 -> 9090: must fail closed with ErrListenerReloadUnsupported!
+	snap9090 := []byte(strings.Replace(string(snap8080), `"port": 8080, "protocol": "HTTP"`, `"port": 9090, "protocol": "HTTP"`, 1))
+	_, err = rec.ReconcileOnce(context.Background(), snap9090)
+	if !errors.Is(err, ErrListenerReloadUnsupported) {
+		t.Fatalf("expected ErrListenerReloadUnsupported, got %v", err)
+	}
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls on listener change, got %d", comp.callCount())
+	}
+	if _, _, ops, _ := srv.programStats(); len(ops) != 0 {
+		t.Fatalf("expected 0 program UDS ops on listener change, got %+v", ops)
+	}
+	if curRut, _ := os.ReadFile(outRut); string(curRut) != string(rutBefore) {
+		t.Fatal("routes.rut was overwritten despite ErrListenerReloadUnsupported")
+	}
+}
+
+func TestSlowPathRetriesFailedRollbackBeforeNextPrepare(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// Bootstrap at /api.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.26.0.1")); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// Simulate PrepareProgram succeeding on server, Ack lost over socket, AND
+	// immediate best-effort RollbackProgram also failing with a socket error.
+	// Server remains stuck in Prepared state!
+	srv.mu.Lock()
+	srv.dropPrepareAckOnce = true
+	srv.failRollbackOnce = true
+	srv.mu.Unlock()
+
+	snapV2 := sampleSnapshotWithPathJSON("/v2", "10.26.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snapV2); err == nil {
+		t.Fatal("expected error when PrepareProgram Ack is dropped")
+	}
+	if _, _, _, hasPrepared := srv.programStats(); !hasPrepared {
+		t.Fatal("expected server to still have stuck Prepared candidate after failed immediate rollback")
+	}
+
+	// Next ReconcileOnce MUST retry RollbackProgram(1) FIRST to clear the stuck
+	// Prepared candidate, and then PrepareProgram(2) -> CommitProgram(2) succeeds!
+	res, err := rec.ReconcileOnce(context.Background(), snapV2)
+	if err != nil {
+		t.Fatalf("recovery reconcile failed: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration != 2 {
+		t.Fatalf("expected recovered program reload at gen 2, got %+v", res)
+	}
+	activeProg, commits, ops, hasPrepared := srv.programStats()
+	if activeProg != 2 || hasPrepared || len(commits) != 1 || commits[0] != 2 {
+		t.Fatalf("unexpected server state after rollback retry recovery: active=%d hasPrepared=%v commits=%v", activeProg, hasPrepared, commits)
+	}
+	wantOps := []programOpRecord{
+		{op: snapshot.ControlOpPrepareProgram, gen: 1},
+		{op: snapshot.ControlOpRollback, gen: 1}, // immediate failed rollback
+		{op: snapshot.ControlOpRollback, gen: 1}, // retried rollback on next reconcile
+		{op: snapshot.ControlOpPrepareProgram, gen: 2},
+		{op: snapshot.ControlOpCommit, gen: 2},
+	}
+	if len(ops) != len(wantOps) {
+		t.Fatalf("progOps=%+v, want %+v", ops, wantOps)
+	}
+	for i := range wantOps {
+		if ops[i] != wantOps[i] {
+			t.Fatalf("progOps[%d]=%+v, want %+v (full=%+v)", i, ops[i], wantOps[i], ops)
+		}
 	}
 }

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +27,7 @@ const (
 	DefaultDebounce      = 200 * time.Millisecond
 	maxRetryBackoff      = 5 * time.Second
 	topologyHeaderPrefix = "// rut-topology-sha256: "
+	listenerHeaderPrefix = "// rut-listener-sha256: "
 )
 
 // ErrRouteReloadUnsupported is returned in live UDS endpoint-only mode when a
@@ -32,6 +35,12 @@ const (
 // routes, filters, or upstream bindings), which requires a data-plane reload
 // rather than an endpoint-only UDS snapshot push.
 var ErrRouteReloadUnsupported = errors.New("reconcile: route program (.rut) changed in UDS endpoint-only mode; data-plane reload required")
+
+// ErrListenerReloadUnsupported is returned in live UDS mode (both endpoint-only
+// and slow-path .so hotload) when listener ports, protocols, or TLS bindings
+// change, because LiveProgramHotload only swaps RouteConfig and cannot rebind
+// listening sockets without a rolling restart.
+var ErrListenerReloadUnsupported = errors.New("reconcile: listener configuration changed; live program hotload cannot rebind sockets (rolling restart required)")
 
 // Config configures the debounced snapshot reconciler and UDS pusher.
 type Config struct {
@@ -107,8 +116,11 @@ type Reconciler struct {
 	lastPushedProgramGen     uint64
 	programGenerationFloor   uint64
 	programStateUncertain    bool
+	pendingRollbackGen       uint64
+	hasPendingRollback       bool
 	lastPushedTopologyHash   [sha256.Size]byte
 	hasPushedTopology        bool
+	activeUpstreamIDs        map[model.BackendKey]uint32
 	artifactsDirty           bool
 	lastPushedEndpointsHash  [sha256.Size]byte
 	hasPushedEndpoints       bool
@@ -116,6 +128,8 @@ type Reconciler struct {
 	hasSnapshotHash          bool
 	appliedTopologyHash      [sha256.Size]byte
 	hasAppliedTopology       bool
+	appliedListenerHash      [sha256.Size]byte
+	hasAppliedListener       bool
 	reconcilesTotal          uint64
 	reconcileErrorsTotal     uint64
 	udsPushesTotal           uint64
@@ -171,9 +185,14 @@ func NewReconciler(cfg Config) *Reconciler {
 	}
 	if cfg.OutRutPath != "" {
 		if data, err := os.ReadFile(cfg.OutRutPath); err == nil && len(data) > 0 {
-			if h, ok := parseTopologyHashHeader(string(data)); ok {
+			content := string(data)
+			if h, ok := parseTopologyHashHeader(content); ok {
 				r.appliedTopologyHash = h
 				r.hasAppliedTopology = true
+			}
+			if lh, ok := parseListenerHashHeader(content); ok {
+				r.appliedListenerHash = lh
+				r.hasAppliedListener = true
 			}
 		}
 	}
@@ -216,7 +235,7 @@ func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	inSync := !r.artifactsDirty && (r.udsClient == nil ||
-		(!r.runtimeStateUncertain && !r.programStateUncertain &&
+		(!r.runtimeStateUncertain && !r.programStateUncertain && !r.hasPendingRollback &&
 			r.lastPushedGeneration == r.lastAppliedGeneration &&
 			r.lastPushedProgramGen == r.lastAppliedProgramGen))
 	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash && inSync
@@ -258,8 +277,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	r.mu.RLock()
 	uncertain := r.runtimeStateUncertain
 	programUncertain := r.programStateUncertain
+	hasPendingRollback := r.hasPendingRollback
+	curPendingRollbackGen := r.pendingRollbackGen
 	inSync := !r.artifactsDirty && (r.udsClient == nil ||
-		(!uncertain && !programUncertain &&
+		(!uncertain && !programUncertain && !hasPendingRollback &&
 			r.lastPushedGeneration == r.lastAppliedGeneration &&
 			r.lastPushedProgramGen == r.lastAppliedProgramGen))
 	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest && inSync
@@ -271,10 +292,13 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	curProgGenFloor := r.programGenerationFloor
 	hasPushedTopology := r.hasPushedTopology
 	lastPushedTopologyHash := r.lastPushedTopologyHash
+	curActiveUpstreamIDs := copyUpstreamIDs(r.activeUpstreamIDs)
 	hasPushedEps := r.hasPushedEndpoints
 	lastPushedEpsHash := r.lastPushedEndpointsHash
 	hasAppliedTopology := r.hasAppliedTopology
 	appliedTopologyHash := r.appliedTopologyHash
+	hasAppliedListener := r.hasAppliedListener
+	appliedListenerHash := r.appliedListenerHash
 	prevGwStatuses := r.lastGatewayStatuses
 	prevHrStatuses := r.lastHTTPRouteStatuses
 	r.mu.RUnlock()
@@ -308,138 +332,52 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(fmt.Errorf("reconcile: %w", err))
 	}
 
-	translated, err := translator.Translate(clusterSnap)
+	translateOpts := translator.TranslateOptions{
+		DynamicEndpoints:     r.udsClient != nil,
+		PreferredUpstreamIDs: curActiveUpstreamIDs,
+	}
+	translated, err := translator.TranslateWithOptions(clusterSnap, translateOpts)
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: translate: %w", err))
 	}
 	partialRes.GatewayStatuses = translated.GatewayStatuses
 	partialRes.HTTPRouteStatuses = translated.HTTPRouteStatuses
 
-	topologyHash, err := routeTopologyHash(clusterSnap, translated)
+	curListenerHash := computeListenerHash(clusterSnap, translated)
+	if r.udsClient != nil && hasAppliedListener && curListenerHash != appliedListenerHash {
+		return recordErr(ErrListenerReloadUnsupported)
+	}
+
+	topologyHash, err := routeTopologyHash(clusterSnap, translated, translateOpts)
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: compute route topology hash: %w", err))
+	}
+
+	// Retry any previously failed abort/rollback before attempting further
+	// program operations so LiveProgramHotload does not remain stuck in
+	// Prepared state (TransactionInFlight).
+	if r.udsClient != nil && r.compiler != nil && hasPendingRollback {
+		rbErr := r.udsClient.RollbackProgram(ctx, curPendingRollbackGen)
+		if isRollbackCleared(rbErr) {
+			r.mu.Lock()
+			r.hasPendingRollback = false
+			r.pendingRollbackGen = 0
+			r.mu.Unlock()
+			hasPendingRollback = false
+		} else {
+			r.mu.Lock()
+			r.programReloadErrorsTotal++
+			r.mu.Unlock()
+			return recordErr(fmt.Errorf("reconcile: retry rollback program gen %d: %w", curPendingRollbackGen, rbErr))
+		}
 	}
 
 	topologyChanged := (hasAppliedTopology && topologyHash != appliedTopologyHash) ||
 		(hasPushedTopology && topologyHash != lastPushedTopologyHash) ||
 		(programUncertain && hasAppliedTopology)
 
-	programReloaded := false
-	effectiveProgGen := curAppliedProgGen
-	if r.udsClient != nil && topologyChanged {
-		if r.compiler == nil {
-			return recordErr(ErrRouteReloadUnsupported)
-		}
-		if !programUncertain && hasPushedTopology && lastPushedTopologyHash == topologyHash && curPushedProgGen > 0 {
-			// Live runtime already committed this exact route topology at
-			// curPushedProgGen (e.g. a subsequent endpoint push or disk write
-			// failed on a previous attempt). Reuse it without recompiling.
-			effectiveProgGen = curPushedProgGen
-		} else {
-			baseProgGen := curAppliedProgGen
-			if curPushedProgGen > baseProgGen {
-				baseProgGen = curPushedProgGen
-			}
-			if curProgGenFloor > baseProgGen {
-				baseProgGen = curProgGenFloor
-			}
-			nextProgGen := baseProgGen + 1
-
-			r.mu.Lock()
-			r.programReloadsTotal++
-			r.mu.Unlock()
-
-			streamBytes, err := r.compiler.Compile(ctx, []byte(translated.RutSource))
-			if err != nil {
-				r.mu.Lock()
-				r.programReloadErrorsTotal++
-				r.mu.Unlock()
-				return recordErr(fmt.Errorf("reconcile: compile program gen %d: %w", nextProgGen, err))
-			}
-
-			if err := r.udsClient.PrepareProgram(ctx, nextProgGen, streamBytes); err != nil {
-				r.mu.Lock()
-				r.programReloadErrorsTotal++
-				var nackErr *uds.NackError
-				if errors.As(err, &nackErr) {
-					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
-						floor := nextProgGen
-						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
-							floor = nowMicro
-						}
-						if floor > r.programGenerationFloor {
-							r.programGenerationFloor = floor
-						}
-					}
-				} else {
-					r.programStateUncertain = true
-					if nextProgGen > r.programGenerationFloor {
-						r.programGenerationFloor = nextProgGen
-					}
-				}
-				r.mu.Unlock()
-				if !errors.As(err, &nackErr) {
-					// Best-effort abort in case PrepareProgram succeeded on the
-					// runtime before the Ack was lost over the socket.
-					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
-					if rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen); rbErr != nil {
-						r.logf("reconcile: best-effort rollback after prepare I/O error gen %d: %v", nextProgGen, rbErr)
-					}
-					rbCancel()
-				}
-				return recordErr(fmt.Errorf("reconcile: prepare program gen %d: %w", nextProgGen, err))
-			}
-
-			if err := r.udsClient.CommitProgram(ctx, nextProgGen); err != nil {
-				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
-				if rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen); rbErr != nil {
-					r.logf("reconcile: best-effort rollback program gen %d: %v", nextProgGen, rbErr)
-				}
-				rbCancel()
-
-				r.mu.Lock()
-				r.programReloadErrorsTotal++
-				var nackErr *uds.NackError
-				if errors.As(err, &nackErr) {
-					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
-						floor := nextProgGen
-						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
-							floor = nowMicro
-						}
-						if floor > r.programGenerationFloor {
-							r.programGenerationFloor = floor
-						}
-					} else if nackErr.StatusCode == uds.StatusTransactionInFlight {
-						r.programStateUncertain = true
-						if nextProgGen > r.programGenerationFloor {
-							r.programGenerationFloor = nextProgGen
-						}
-					}
-				} else {
-					r.programStateUncertain = true
-					if nextProgGen > r.programGenerationFloor {
-						r.programGenerationFloor = nextProgGen
-					}
-				}
-				r.mu.Unlock()
-				return recordErr(fmt.Errorf("reconcile: commit program gen %d: %w", nextProgGen, err))
-			}
-
-			// Preserve committed program generation immediately so subsequent
-			// endpoint-push or disk-write failures never lose track of the
-			// live program running in Rut.
-			r.mu.Lock()
-			r.programStateUncertain = false
-			r.lastPushedProgramGen = nextProgGen
-			if nextProgGen > r.programGenerationFloor {
-				r.programGenerationFloor = nextProgGen
-			}
-			r.lastPushedTopologyHash = topologyHash
-			r.hasPushedTopology = true
-			r.mu.Unlock()
-			programReloaded = true
-			effectiveProgGen = nextProgGen
-		}
+	if r.udsClient != nil && topologyChanged && r.compiler == nil {
+		return recordErr(ErrRouteReloadUnsupported)
 	}
 
 	baseGen := curAppliedGen
@@ -451,87 +389,305 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	}
 	nextGen := baseGen + 1
 
-	epSnap, err := snapshot.BuildEndpointSnapshotWithServices(
-		nextGen,
-		clusterSnap.EndpointSlices,
-		clusterSnap.Services,
-		translated.UpstreamIDs,
-		nil,
-	)
-	if err != nil {
-		return recordErr(fmt.Errorf("reconcile: build endpoint snapshot: %w", err))
-	}
+	pushEndpointsOverUDS := func(gen uint64, payload []byte, contentHash [sha256.Size]byte) error {
+		r.mu.Lock()
+		r.udsPushesTotal++
+		r.mu.Unlock()
 
-	ruteBytes, err := snapshot.EncodeEndpointSnapshot(epSnap)
-	if err != nil {
-		return recordErr(fmt.Errorf("reconcile: encode endpoint snapshot: %w", err))
-	}
-	endpointsContentHash := endpointSnapshotContentHash(ruteBytes)
-
-	effectiveGen := nextGen
-	udsPushed := false
-	if r.udsClient != nil {
-		if !uncertain && !programReloaded && hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
-			// Live runtime already acknowledged these exact endpoints at curPushedGen
-			// (e.g. a previous attempt's disk write failed). Skip re-pushing and
-			// re-encode at curPushedGen so any on-disk endpoints.bin matches.
-			effectiveGen = curPushedGen
-			epSnap.Generation = effectiveGen
-			ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
-			if err != nil {
-				return recordErr(fmt.Errorf("reconcile: re-encode endpoint snapshot: %w", err))
-			}
-		} else {
+		if err := r.udsClient.PushEndpointSnapshot(ctx, gen, payload); err != nil {
 			r.mu.Lock()
-			r.udsPushesTotal++
-			r.mu.Unlock()
-
-			if err := r.udsClient.PushEndpointSnapshot(ctx, nextGen, ruteBytes); err != nil {
-				r.mu.Lock()
-				r.udsPushErrorsTotal++
-				var nackErr *uds.NackError
-				if errors.As(err, &nackErr) {
-					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
-						floor := nextGen
-						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
-							floor = nowMicro
-						}
-						if floor > r.generationFloor {
-							r.generationFloor = floor
-						}
+			r.udsPushErrorsTotal++
+			var nackErr *uds.NackError
+			if errors.As(err, &nackErr) {
+				if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+					floor := gen
+					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+						floor = nowMicro
 					}
-				} else {
-					// Uncertain transport/I/O error (e.g. EOF, reset, timeout):
-					// the server may have already published nextGen before the
-					// Ack was lost. Invalidate deduplication and advance the
-					// generation floor above nextGen.
-					r.runtimeStateUncertain = true
-					if nextGen > r.generationFloor {
-						r.generationFloor = nextGen
+					if floor > r.generationFloor {
+						r.generationFloor = floor
 					}
 				}
-				r.mu.Unlock()
-				return recordErr(fmt.Errorf("reconcile: push endpoint snapshot gen %d: %w", nextGen, err))
+			} else {
+				// Uncertain transport/I/O error (e.g. EOF, reset, timeout):
+				// the server may have already published gen before the Ack
+				// was lost. Invalidate deduplication and advance the
+				// generation floor above gen.
+				r.runtimeStateUncertain = true
+				if gen > r.generationFloor {
+					r.generationFloor = gen
+				}
+			}
+			r.mu.Unlock()
+			return fmt.Errorf("reconcile: push endpoint snapshot gen %d: %w", gen, err)
+		}
+
+		// Preserve acknowledged generation immediately so subsequent failures
+		// never lose track of what the runtime accepted.
+		r.mu.Lock()
+		r.runtimeStateUncertain = false
+		r.lastPushedGeneration = gen
+		if gen > r.generationFloor {
+			r.generationFloor = gen
+		}
+		r.lastPushedEndpointsHash = contentHash
+		r.hasPushedEndpoints = true
+		r.mu.Unlock()
+		return nil
+	}
+
+	var (
+		epSnap            *snapshot.EndpointSnapshot
+		ruteBytes         []byte
+		effectiveGen      = nextGen
+		udsPushed         bool
+		programReloaded   bool
+		effectiveProgGen  = curAppliedProgGen
+		needProgramReload = r.udsClient != nil && topologyChanged && r.compiler != nil &&
+			!(!programUncertain && hasPushedTopology && lastPushedTopologyHash == topologyHash && curPushedProgGen > 0)
+	)
+
+	if r.udsClient != nil && topologyChanged && r.compiler != nil && !needProgramReload {
+		// Live runtime already committed this exact route topology at
+		// curPushedProgGen (e.g. a subsequent endpoint push or disk write
+		// failed on a previous attempt). Reuse it without recompiling.
+		effectiveProgGen = curPushedProgGen
+	}
+
+	if needProgramReload {
+		baseProgGen := curAppliedProgGen
+		if curPushedProgGen > baseProgGen {
+			baseProgGen = curPushedProgGen
+		}
+		if curProgGenFloor > baseProgGen {
+			baseProgGen = curProgGenFloor
+		}
+		nextProgGen := baseProgGen + 1
+
+		r.mu.Lock()
+		r.programReloadsTotal++
+		r.mu.Unlock()
+
+		// 1. Compile first so compile errors fail closed without touching the
+		// live runtime's endpoint table or program coordinator.
+		streamBytes, err := r.compiler.Compile(ctx, []byte(translated.RutSource))
+		if err != nil {
+			r.mu.Lock()
+			r.programReloadErrorsTotal++
+			r.mu.Unlock()
+			return recordErr(fmt.Errorf("reconcile: compile program gen %d: %w", nextProgGen, err))
+		}
+
+		// 2. Push the pre-commit RUTE snapshot BEFORE PrepareProgram/CommitProgram.
+		// Surviving Services keep their exact upstream_ids, removed Services are
+		// retained in this pre-commit snapshot for the still-active old program,
+		// and newly added Services are pre-populated at fresh disjoint IDs.
+		preCommitIDs := mergeUpstreamIDs(translated.UpstreamIDs, curActiveUpstreamIDs)
+		hasRemovedUpstreams := len(preCommitIDs) > len(translated.UpstreamIDs)
+		preSnap, err := snapshot.BuildEndpointSnapshotWithServices(
+			nextGen,
+			clusterSnap.EndpointSlices,
+			clusterSnap.Services,
+			preCommitIDs,
+			nil,
+		)
+		if err != nil {
+			return recordErr(fmt.Errorf("reconcile: build pre-commit endpoint snapshot: %w", err))
+		}
+		preBytes, err := snapshot.EncodeEndpointSnapshot(preSnap)
+		if err != nil {
+			return recordErr(fmt.Errorf("reconcile: encode pre-commit endpoint snapshot: %w", err))
+		}
+		preContentHash := endpointSnapshotContentHash(preBytes)
+		if !uncertain && hasPushedEps && lastPushedEpsHash == preContentHash && curPushedGen > 0 {
+			effectiveGen = curPushedGen
+			preSnap.Generation = effectiveGen
+			preBytes, err = snapshot.EncodeEndpointSnapshot(preSnap)
+			if err != nil {
+				return recordErr(fmt.Errorf("reconcile: re-encode pre-commit endpoint snapshot: %w", err))
+			}
+			epSnap = preSnap
+			ruteBytes = preBytes
+		} else {
+			if err := pushEndpointsOverUDS(nextGen, preBytes, preContentHash); err != nil {
+				return recordErr(err)
+			}
+			epSnap = preSnap
+			ruteBytes = preBytes
+			effectiveGen = nextGen
+			udsPushed = true
+		}
+
+		// 3. PrepareProgram -> CommitProgram over UDS.
+		if err := r.udsClient.PrepareProgram(ctx, nextProgGen, streamBytes); err != nil {
+			var nackErr *uds.NackError
+			isNack := errors.As(err, &nackErr)
+			rollbackFailed := false
+			if !isNack {
+				// Best-effort abort in case PrepareProgram succeeded on the
+				// runtime before the Ack was lost over the socket.
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
+				rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen)
+				rbCancel()
+				if !isRollbackCleared(rbErr) {
+					rollbackFailed = true
+					r.logf("reconcile: best-effort rollback after prepare I/O error gen %d: %v", nextProgGen, rbErr)
+				}
 			}
 
-			// Preserve acknowledged generation immediately so subsequent disk
-			// write failures never lose track of what the runtime accepted.
 			r.mu.Lock()
-			r.runtimeStateUncertain = false
-			r.lastPushedGeneration = nextGen
-			if nextGen > r.generationFloor {
-				r.generationFloor = nextGen
+			r.programReloadErrorsTotal++
+			if isNack {
+				if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+					floor := nextProgGen
+					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+						floor = nowMicro
+					}
+					if floor > r.programGenerationFloor {
+						r.programGenerationFloor = floor
+					}
+				}
+			} else {
+				r.programStateUncertain = true
+				if nextProgGen > r.programGenerationFloor {
+					r.programGenerationFloor = nextProgGen
+				}
+				if rollbackFailed {
+					r.pendingRollbackGen = nextProgGen
+					r.hasPendingRollback = true
+				}
 			}
-			r.lastPushedEndpointsHash = endpointsContentHash
-			r.hasPushedEndpoints = true
 			r.mu.Unlock()
-			udsPushed = true
+			return recordErr(fmt.Errorf("reconcile: prepare program gen %d: %w", nextProgGen, err))
+		}
+
+		if err := r.udsClient.CommitProgram(ctx, nextProgGen); err != nil {
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
+			rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen)
+			rbCancel()
+			rollbackFailed := !isRollbackCleared(rbErr)
+			if rollbackFailed {
+				r.logf("reconcile: best-effort rollback program gen %d: %v", nextProgGen, rbErr)
+			}
+
+			r.mu.Lock()
+			r.programReloadErrorsTotal++
+			if rollbackFailed {
+				r.pendingRollbackGen = nextProgGen
+				r.hasPendingRollback = true
+			}
+			var nackErr *uds.NackError
+			if errors.As(err, &nackErr) {
+				if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+					floor := nextProgGen
+					if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+						floor = nowMicro
+					}
+					if floor > r.programGenerationFloor {
+						r.programGenerationFloor = floor
+					}
+				} else if nackErr.StatusCode == uds.StatusTransactionInFlight {
+					r.programStateUncertain = true
+					if nextProgGen > r.programGenerationFloor {
+						r.programGenerationFloor = nextProgGen
+					}
+				}
+			} else {
+				r.programStateUncertain = true
+				if nextProgGen > r.programGenerationFloor {
+					r.programGenerationFloor = nextProgGen
+				}
+			}
+			r.mu.Unlock()
+			return recordErr(fmt.Errorf("reconcile: commit program gen %d: %w", nextProgGen, err))
+		}
+
+		// Preserve committed program state immediately so subsequent failures
+		// never lose track of the live program running in Rut.
+		r.mu.Lock()
+		r.programStateUncertain = false
+		r.hasPendingRollback = false
+		r.pendingRollbackGen = 0
+		r.lastPushedProgramGen = nextProgGen
+		if nextProgGen > r.programGenerationFloor {
+			r.programGenerationFloor = nextProgGen
+		}
+		r.lastPushedTopologyHash = topologyHash
+		r.hasPushedTopology = true
+		r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
+		r.mu.Unlock()
+		programReloaded = true
+		effectiveProgGen = nextProgGen
+
+		// 4. If any old Services were removed, push a clean post-commit RUTE
+		// snapshot containing only the newly active Services.
+		if hasRemovedUpstreams {
+			postGen := effectiveGen + 1
+			postSnap, err := snapshot.BuildEndpointSnapshotWithServices(
+				postGen,
+				clusterSnap.EndpointSlices,
+				clusterSnap.Services,
+				translated.UpstreamIDs,
+				nil,
+			)
+			if err != nil {
+				return recordErr(fmt.Errorf("reconcile: build post-commit endpoint snapshot: %w", err))
+			}
+			postBytes, err := snapshot.EncodeEndpointSnapshot(postSnap)
+			if err != nil {
+				return recordErr(fmt.Errorf("reconcile: encode post-commit endpoint snapshot: %w", err))
+			}
+			if err := pushEndpointsOverUDS(postGen, postBytes, endpointSnapshotContentHash(postBytes)); err != nil {
+				return recordErr(err)
+			}
+			epSnap = postSnap
+			ruteBytes = postBytes
+			effectiveGen = postGen
+		}
+	} else {
+		epSnap, err = snapshot.BuildEndpointSnapshotWithServices(
+			nextGen,
+			clusterSnap.EndpointSlices,
+			clusterSnap.Services,
+			translated.UpstreamIDs,
+			nil,
+		)
+		if err != nil {
+			return recordErr(fmt.Errorf("reconcile: build endpoint snapshot: %w", err))
+		}
+
+		ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
+		if err != nil {
+			return recordErr(fmt.Errorf("reconcile: encode endpoint snapshot: %w", err))
+		}
+		endpointsContentHash := endpointSnapshotContentHash(ruteBytes)
+
+		if r.udsClient != nil {
+			if !uncertain && hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
+				// Live runtime already acknowledged these exact endpoints at curPushedGen
+				// (e.g. a previous attempt's disk write failed). Skip re-pushing and
+				// re-encode at curPushedGen so any on-disk endpoints.bin matches.
+				effectiveGen = curPushedGen
+				epSnap.Generation = effectiveGen
+				ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
+				if err != nil {
+					return recordErr(fmt.Errorf("reconcile: re-encode endpoint snapshot: %w", err))
+				}
+			} else {
+				if err := pushEndpointsOverUDS(nextGen, ruteBytes, endpointsContentHash); err != nil {
+					return recordErr(err)
+				}
+				udsPushed = true
+			}
 		}
 	}
 
 	wroteRut := false
 	if r.cfg.OutRutPath != "" {
-		rutWithHeader := fmt.Sprintf("%s%s\n%s", topologyHeaderPrefix, hex.EncodeToString(topologyHash[:]), translated.RutSource)
+		rutWithHeader := fmt.Sprintf("%s%s\n%s%s\n%s",
+			topologyHeaderPrefix, hex.EncodeToString(topologyHash[:]),
+			listenerHeaderPrefix, hex.EncodeToString(curListenerHash[:]),
+			translated.RutSource)
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(rutWithHeader)); err != nil {
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
 		}
@@ -560,10 +716,13 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			r.programGenerationFloor = effectiveProgGen
 		}
 	}
+	r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
 	r.appliedTopologyHash = topologyHash
 	r.hasAppliedTopology = true
+	r.appliedListenerHash = curListenerHash
+	r.hasAppliedListener = true
 	r.ready = true
 	r.lastError = ""
 	r.lastGatewayStatuses = translated.GatewayStatuses
@@ -792,13 +951,28 @@ func endpointSnapshotContentHash(ruteBytes []byte) [sha256.Size]byte {
 // parseTopologyHashHeader extracts the persisted route-topology SHA-256 hash
 // from the leading `// rut-topology-sha256: <64-hex>` comment line of a .rut file.
 func parseTopologyHashHeader(rutContent string) ([sha256.Size]byte, bool) {
-	var zero [sha256.Size]byte
 	firstLine, _, _ := strings.Cut(rutContent, "\n")
-	firstLine = strings.TrimSuffix(firstLine, "\r")
-	if !strings.HasPrefix(firstLine, topologyHeaderPrefix) {
+	return parseHexHashLine(firstLine, topologyHeaderPrefix)
+}
+
+// parseListenerHashHeader extracts the persisted listener SHA-256 hash from
+// the second line (`// rut-listener-sha256: <64-hex>`) of a .rut file.
+func parseListenerHashHeader(rutContent string) ([sha256.Size]byte, bool) {
+	_, rest, ok := strings.Cut(rutContent, "\n")
+	if !ok {
+		return [sha256.Size]byte{}, false
+	}
+	secondLine, _, _ := strings.Cut(rest, "\n")
+	return parseHexHashLine(secondLine, listenerHeaderPrefix)
+}
+
+func parseHexHashLine(line, prefix string) ([sha256.Size]byte, bool) {
+	var zero [sha256.Size]byte
+	line = strings.TrimSuffix(line, "\r")
+	if !strings.HasPrefix(line, prefix) {
 		return zero, false
 	}
-	hexStr := strings.TrimSpace(strings.TrimPrefix(firstLine, topologyHeaderPrefix))
+	hexStr := strings.TrimSpace(strings.TrimPrefix(line, prefix))
 	if len(hexStr) != sha256.Size*2 {
 		return zero, false
 	}
@@ -811,13 +985,119 @@ func parseTopologyHashHeader(rutContent string) ([sha256.Size]byte, bool) {
 	return out, true
 }
 
+func isRollbackCleared(err error) bool {
+	if err == nil {
+		return true
+	}
+	var nackErr *uds.NackError
+	return errors.As(err, &nackErr) && nackErr.StatusCode == uds.StatusNoPreparedCandidate
+}
+
+func copyUpstreamIDs(src map[model.BackendKey]uint32) map[model.BackendKey]uint32 {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[model.BackendKey]uint32, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+// mergeUpstreamIDs returns the union of nextIDs and prevIDs so a pre-commit
+// RUTE snapshot retains endpoints for Services still referenced by the old
+// program while pre-populating endpoints for newly added Services.
+func mergeUpstreamIDs(nextIDs, prevIDs map[model.BackendKey]uint32) map[model.BackendKey]uint32 {
+	merged := make(map[model.BackendKey]uint32, len(nextIDs)+len(prevIDs))
+	for k, id := range prevIDs {
+		merged[k] = id
+	}
+	for k, id := range nextIDs {
+		merged[k] = id
+	}
+	return merged
+}
+
+// computeListenerHash computes a canonical SHA-256 over listener bindings that
+// require socket rebind / rolling restart (effective listen port, Gateway
+// listener ports, protocols, and TLS certificate bindings). Route-only fields
+// such as listener hostnames or allowedRoutes are excluded.
+func computeListenerHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) [sha256.Size]byte {
+	h := sha256.New()
+	var portBuf [2]byte
+	binary.BigEndian.PutUint16(portBuf[:], res.ListenPort)
+	h.Write(portBuf[:])
+
+	type gwEntry struct {
+		ns        string
+		name      string
+		listeners []model.Listener
+	}
+	gws := make([]gwEntry, 0, len(snap.Gateways))
+	for _, gw := range snap.Gateways {
+		ns := gw.Metadata.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		ls := append([]model.Listener(nil), gw.Spec.Listeners...)
+		sort.Slice(ls, func(i, j int) bool {
+			if ls[i].Name != ls[j].Name {
+				return ls[i].Name < ls[j].Name
+			}
+			if ls[i].Port != ls[j].Port {
+				return ls[i].Port < ls[j].Port
+			}
+			return ls[i].Protocol < ls[j].Protocol
+		})
+		gws = append(gws, gwEntry{ns: ns, name: gw.Metadata.Name, listeners: ls})
+	}
+	sort.Slice(gws, func(i, j int) bool {
+		if gws[i].ns != gws[j].ns {
+			return gws[i].ns < gws[j].ns
+		}
+		return gws[i].name < gws[j].name
+	})
+
+	for _, gw := range gws {
+		_, _ = fmt.Fprintf(h, "gw:%s/%s\n", gw.ns, gw.name)
+		for _, l := range gw.listeners {
+			proto := l.Protocol
+			if proto == "" {
+				proto = "HTTP"
+			}
+			_, _ = fmt.Fprintf(h, "l:%s:%d:%s\n", l.Name, l.Port, proto)
+			if l.TLS != nil {
+				_, _ = fmt.Fprintf(h, "tls:%s\n", l.TLS.Mode)
+				refs := append([]model.SecretObjectReference(nil), l.TLS.CertificateRefs...)
+				sort.Slice(refs, func(i, j int) bool {
+					if refs[i].Namespace != refs[j].Namespace {
+						return refs[i].Namespace < refs[j].Namespace
+					}
+					return refs[i].Name < refs[j].Name
+				})
+				for _, ref := range refs {
+					_, _ = fmt.Fprintf(h, "cert:%s/%s/%s/%s\n", ref.Group, ref.Kind, ref.Namespace, ref.Name)
+				}
+			}
+		}
+	}
+
+	var out [sha256.Size]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 // routeTopologyHash computes a canonical SHA-256 of the compiled .rut program
 // using synthetic ready IPv4 EndpointSlices for every referenced Service
 // backend. This makes the hash completely invariant to non-routing metadata
 // (unused annotations/labels, resource ordering) AND invariant to EndpointSlice
 // IP/readiness/0<->N scaling changes, while detecting any change to listeners,
 // routes, filters, or service-port bindings.
-func routeTopologyHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) ([sha256.Size]byte, error) {
+func routeTopologyHash(
+	snap *model.ClusterSnapshot,
+	res *translator.TranslationResult,
+	opts translator.TranslateOptions,
+) ([sha256.Size]byte, error) {
 	type svcKey struct {
 		ns  string
 		svc string
@@ -895,7 +1175,7 @@ func routeTopologyHash(snap *model.ClusterSnapshot, res *translator.TranslationR
 
 	syntheticSnap := *snap
 	syntheticSnap.EndpointSlices = syntheticSlices
-	syntheticRes, err := translator.Translate(&syntheticSnap)
+	syntheticRes, err := translator.TranslateWithOptions(&syntheticSnap, opts)
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}

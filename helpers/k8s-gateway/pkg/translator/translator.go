@@ -138,9 +138,34 @@ type svcKey struct {
 	svc string
 }
 
+// TranslateOptions controls optional dynamic-hotload translation behaviors.
+type TranslateOptions struct {
+	// DynamicEndpoints ensures every referenced Service backend emits an
+	// upstream declaration and forwarding handler even when it currently has
+	// zero ready IPv4 endpoints (or IPv6-only endpoints), using a valid static
+	// placeholder address (`127.0.0.1:<port>`). Runtime forwarding uses the
+	// RUTE v1 EndpointTable group (where a 0-endpoint group returns 503
+	// without falling back to the placeholder).
+	DynamicEndpoints bool
+
+	// PreferredUpstreamIDs preserves existing BackendKey -> upstream_id
+	// assignments across reloads so surviving Services keep their numeric
+	// upstream_id when other Services are added or removed. All IDs present in
+	// PreferredUpstreamIDs are also reserved for this transition so newly added
+	// Services never collide with IDs still referenced by the active program
+	// during pre-commit RUTE publication.
+	PreferredUpstreamIDs map[model.BackendKey]uint32
+}
+
 // Translate deterministically converts a ClusterSnapshot into unified routes,
 // upstream_id assignments, Kubernetes status summaries, and valid .rut source.
 func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
+	return TranslateWithOptions(snap, TranslateOptions{})
+}
+
+// TranslateWithOptions deterministically converts a ClusterSnapshot using the
+// specified dynamic-hotload options.
+func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*TranslationResult, error) {
 	if snap == nil {
 		return nil, errors.New("translate: nil cluster snapshot")
 	}
@@ -653,7 +678,12 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 		}
 	}
 
-	// 3. Assign deterministic 1-based upstream_ids sorted by (Namespace, Service, Port).
+	// 3. Assign deterministic 1-based upstream_ids.
+	// When opts.PreferredUpstreamIDs is provided, surviving Services keep their
+	// existing numeric upstream_id, and all IDs present in PreferredUpstreamIDs
+	// (including Services removed in this transition) are reserved so newly
+	// added Services never collide with an ID still referenced by the active
+	// program during pre-commit RUTE publication.
 	sortedKeys := make([]model.BackendKey, 0, len(backendSet))
 	for k := range backendSet {
 		sortedKeys = append(sortedKeys, k)
@@ -669,12 +699,59 @@ func Translate(snap *model.ClusterSnapshot) (*TranslationResult, error) {
 	})
 
 	upstreamIDs := make(map[model.BackendKey]uint32, len(sortedKeys))
+	reservedIDs := make(map[uint32]struct{}, len(opts.PreferredUpstreamIDs)+len(sortedKeys))
+	for _, id := range opts.PreferredUpstreamIDs {
+		if id > 0 {
+			reservedIDs[id] = struct{}{}
+		}
+	}
+	claimedIDs := make(map[uint32]struct{}, len(sortedKeys))
+	for _, key := range sortedKeys {
+		if id, ok := opts.PreferredUpstreamIDs[key]; ok && id > 0 {
+			if _, dup := claimedIDs[id]; !dup {
+				upstreamIDs[key] = id
+				claimedIDs[id] = struct{}{}
+			}
+		}
+	}
+	nextID := uint32(1)
+	for _, key := range sortedKeys {
+		if _, ok := upstreamIDs[key]; ok {
+			continue
+		}
+		for {
+			_, inReserved := reservedIDs[nextID]
+			_, inClaimed := claimedIDs[nextID]
+			if !inReserved && !inClaimed {
+				break
+			}
+			nextID++
+		}
+		upstreamIDs[key] = nextID
+		claimedIDs[nextID] = struct{}{}
+		reservedIDs[nextID] = struct{}{}
+		nextID++
+	}
+
+	sort.Slice(sortedKeys, func(i, j int) bool {
+		return upstreamIDs[sortedKeys[i]] < upstreamIDs[sortedKeys[j]]
+	})
+
 	orderedBackends := make([]BackendBinding, 0, len(sortedKeys))
-	for idx, key := range sortedKeys {
-		uid := uint32(idx + 1)
-		upstreamIDs[key] = uid
+	for _, key := range sortedKeys {
+		uid := upstreamIDs[key]
 		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
-		if len(v4) > MaxStaticUpstreamBackends {
+		if opts.DynamicEndpoints {
+			if len(v4) == 0 {
+				port := key.Port
+				if port == 0 {
+					port = 1
+				}
+				v4 = []string{fmt.Sprintf("127.0.0.1:%d", port)}
+			} else if len(v4) > MaxStaticUpstreamBackends {
+				v4 = v4[:MaxStaticUpstreamBackends]
+			}
+		} else if len(v4) > MaxStaticUpstreamBackends {
 			return nil, fmt.Errorf(
 				"backend %s has %d ready IPv4 endpoints, exceeding Rut static upstream limit of %d",
 				key.String(),
