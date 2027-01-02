@@ -1770,6 +1770,7 @@ func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
 	)
 
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: udsSrv.sockPath,
 		UdsTimeout:    2 * time.Second,
 		Compiler:      comp,
@@ -1868,6 +1869,7 @@ func TestLiveControllerScalesServiceAboveEightEndpointsWithoutStrippingRoute(t *
 	)
 
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: udsSrv.sockPath,
 		UdsTimeout:    2 * time.Second,
 		Compiler:      comp,

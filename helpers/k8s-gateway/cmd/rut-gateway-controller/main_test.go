@@ -225,6 +225,10 @@ func TestSlowPathCompileFlagValidation(t *testing.T) {
 			name: "CompileTimeoutNegative",
 			args: []string{"--snapshot", "s.json", "--compile-timeout", "-5s"},
 		},
+		{
+			name: "RutCompileWithUdsRequiresOutRut",
+			args: []string{"--snapshot", "s.json", "--uds-socket", "/tmp/rut.sock", "--rut-compile-bin", "/usr/local/bin/rut-compile"},
+		},
 	}
 
 	for _, tc := range cases {

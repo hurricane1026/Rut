@@ -1400,6 +1400,7 @@ func TestSlowPathProgramNonMonotonicGenerationRecovery(t *testing.T) {
 
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -1429,6 +1430,7 @@ func TestSlowPathZeroEndpointServiceCompilesForwardingHandlerAndRecovers(t *test
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -1487,6 +1489,7 @@ func TestSlowPathStableUpstreamIDsAndEndpointsBeforeCommit(t *testing.T) {
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -1711,6 +1714,7 @@ func TestSlowPathRetriesFailedRollbackBeforeNextPrepare(t *testing.T) {
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -1771,6 +1775,7 @@ func TestSlowPathMonotonicSlotsNeverReuseAcrossServices(t *testing.T) {
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -2044,6 +2049,7 @@ func TestSlowPathSecondGatewaySamePortSucceedsWhilePortChangeFailsClosed(t *test
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -2163,6 +2169,7 @@ func TestSlowPathReservesCandidateUpstreamIDsAfterIndeterminateCommit(t *testing
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -2522,6 +2529,7 @@ func TestSlowPathIgnoresRejectedUnsupportedListenerWithoutRestartError(t *testin
 	srv := newMockHotloadServer(t)
 	comp := &fakeProgramCompiler{}
 	rec := NewReconciler(Config{
+		OutRutPath:    filepath.Join(t.TempDir(), "routes.rut"),
 		UdsSocketPath: srv.sockPath,
 		UdsTimeout:    time.Second,
 		Compiler:      comp,
@@ -2921,5 +2929,24 @@ func TestBootstrapMultiPortServiceEmptyPortUpgradesOnLiveUds(t *testing.T) {
 	if !strings.Contains(upgradedSrc, "// upstream_id=0 service=default/multi-svc:80") ||
 		!strings.Contains(upgradedSrc, "// upstream_id=1 service=default/multi-svc:81") {
 		t.Fatalf("expected multi-svc:80=0 and multi-svc:81=1 in upgraded .rut, got:\n%s", upgradedSrc)
+	}
+}
+
+func TestNewReconcilerFailsClosedWithoutOutRutPathInSlowPathMode(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+	if rec.Status().LastError == "" {
+		t.Fatal("expected init error recorded when OutRutPath is empty in live slow-path mode")
+	}
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.43.0.1")); err == nil {
+		t.Fatal("expected ReconcileOnce to fail closed without OutRutPath in live slow-path mode")
+	}
+	if comp.callCount() != 0 || len(srv.recordedAllOps()) != 0 {
+		t.Fatalf("expected 0 compiler calls and 0 UDS ops, got comp=%d ops=%+v", comp.callCount(), srv.recordedAllOps())
 	}
 }

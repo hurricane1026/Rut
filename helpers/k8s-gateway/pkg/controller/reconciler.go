@@ -184,6 +184,12 @@ func NewReconciler(cfg Config) *Reconciler {
 		compiler:  progCompiler,
 	}
 
+	if r.udsClient != nil && r.compiler != nil && cfg.OutRutPath == "" {
+		r.initErr = errors.New("reconcile: live program hotload requires OutRutPath for durable recovery state")
+		r.lastError = r.initErr.Error()
+		return r
+	}
+
 	if cfg.OutEndpointsPath != "" {
 		if data, err := os.ReadFile(cfg.OutEndpointsPath); err == nil {
 			if epSnap, decErr := snapshot.DecodeEndpointSnapshot(data); decErr == nil && epSnap.Generation > 0 {

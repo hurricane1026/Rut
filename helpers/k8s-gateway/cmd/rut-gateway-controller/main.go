@@ -87,6 +87,10 @@ func runWithContext(ctx context.Context, args []string, stdout, stderr io.Writer
 		fmt.Fprintln(stderr, "error: --compile-timeout must be > 0")
 		return 2
 	}
+	if *udsSocketPath != "" && *rutCompileBin != "" && *outRutPath == "" {
+		fmt.Fprintln(stderr, "error: --rut-compile-bin with --uds-socket requires --out-rut for durable hotload recovery state")
+		return 2
+	}
 
 	var progCompiler compiler.Compiler
 	if *rutCompileBin != "" {
