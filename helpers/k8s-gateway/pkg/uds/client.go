@@ -32,10 +32,16 @@ const (
 	StatusBusyRetiredFull        uint16 = 7
 	StatusIoTimeout              uint16 = 8
 	StatusOversizedPayload       uint16 = 9
+	StatusPublishRejected        uint16 = 10
+	StatusTransactionInFlight    uint16 = 11
+	StatusNoPreparedCandidate    uint16 = 12
+	StatusRolledBack             uint16 = 13
+	StatusDegraded               uint16 = 14
 )
 
 var (
 	ErrEmptySocketPath      = errors.New("uds client: empty socket path")
+	ErrEmptyPayload         = errors.New("uds client: empty payload")
 	ErrOversizedPayload     = errors.New("uds client: payload exceeds maximum size")
 	ErrGenerationMismatch   = errors.New("uds client: response generation mismatch")
 	ErrUnexpectedResponseOp = errors.New("uds client: unexpected response control op")
@@ -75,6 +81,16 @@ func StatusCodeName(code uint16) string {
 		return "IoTimeout"
 	case StatusOversizedPayload:
 		return "OversizedPayload"
+	case StatusPublishRejected:
+		return "PublishRejected"
+	case StatusTransactionInFlight:
+		return "TransactionInFlight"
+	case StatusNoPreparedCandidate:
+		return "NoPreparedCandidate"
+	case StatusRolledBack:
+		return "RolledBack"
+	case StatusDegraded:
+		return "Degraded"
 	default:
 		return fmt.Sprintf("Unknown(%d)", code)
 	}
@@ -193,6 +209,30 @@ func (c *Client) SendFrame(
 // using ControlOpApplyEndpointSnapshot.
 func (c *Client) PushEndpointSnapshot(ctx context.Context, generation uint64, rutesnap []byte) error {
 	_, err := c.SendFrame(ctx, snapshot.ControlOpApplyEndpointSnapshot, generation, rutesnap)
+	return err
+}
+
+// PrepareProgram stages a compiled native program stream (StreamHeader + .so)
+// at generation over UDS using ControlOpPrepareProgram.
+func (c *Client) PrepareProgram(ctx context.Context, generation uint64, payload []byte) error {
+	if len(payload) == 0 {
+		return ErrEmptyPayload
+	}
+	_, err := c.SendFrame(ctx, snapshot.ControlOpPrepareProgram, generation, payload)
+	return err
+}
+
+// CommitProgram commits the previously prepared program candidate at generation
+// over UDS using ControlOpCommit.
+func (c *Client) CommitProgram(ctx context.Context, generation uint64) error {
+	_, err := c.SendFrame(ctx, snapshot.ControlOpCommit, generation, nil)
+	return err
+}
+
+// RollbackProgram aborts a previously prepared program candidate at generation
+// over UDS using ControlOpRollback.
+func (c *Client) RollbackProgram(ctx context.Context, generation uint64) error {
+	_, err := c.SendFrame(ctx, snapshot.ControlOpRollback, generation, nil)
 	return err
 }
 

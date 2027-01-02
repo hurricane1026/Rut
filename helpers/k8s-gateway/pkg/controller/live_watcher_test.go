@@ -1747,3 +1747,100 @@ func assertCondition(t *testing.T, conds []k8sclient.StatusCondition, condType, 
 	}
 	t.Fatalf("condition %s not found in %+v", condType, conds)
 }
+
+func TestLiveControllerSlowPathHTTPRouteReloadOverUDS(t *testing.T) {
+	k8sSrv := newMockK8sAPIServer(t)
+	udsSrv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gatewayclasses",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"GatewayClass","metadata":{"name":"rut","resourceVersion":"1"},"spec":{"controllerName":"rut.dev/gateway-controller"}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/gateways",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"Gateway","metadata":{"name":"edge","namespace":"default","generation":1,"resourceVersion":"2"},"spec":{"gatewayClassName":"rut","listeners":[{"name":"http","port":8080,"protocol":"HTTP"}]}}`,
+	)
+	k8sSrv.setList("/apis/gateway.networking.k8s.io/v1/httproutes",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":1,"resourceVersion":"3"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/api"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	k8sSrv.setList("/api/v1/services",
+		`{"apiVersion":"v1","kind":"Service","metadata":{"name":"api-svc","namespace":"default","resourceVersion":"4"},"spec":{"ports":[{"port":80,"targetPort":8080,"protocol":"TCP"}]}}`,
+	)
+	k8sSrv.setList("/apis/discovery.k8s.io/v1/endpointslices",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "5", "IPv4", 8080, "10.30.0.1"),
+	)
+
+	rec := NewReconciler(Config{
+		UdsSocketPath: udsSrv.sockPath,
+		UdsTimeout:    2 * time.Second,
+		Compiler:      comp,
+	})
+	liveCtrl, err := NewLiveController(LiveControllerConfig{
+		Client:                  k8sSrv.newClient(t),
+		Reconciler:              rec,
+		GatewayClassName:        "rut",
+		PatchStatus:             false,
+		Debounce:                15 * time.Millisecond,
+		RetryInitial:            30 * time.Millisecond,
+		ReflectorBackoffInitial: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewLiveController: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- liveCtrl.Run(ctx) }()
+
+	// 1. Initial sync pushes endpoints gen 1 without invoking slow-path compiler.
+	waitUntil(t, 5*time.Second, "initial endpoint push gen 1", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 1
+	})
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls after initial sync, got %d", comp.callCount())
+	}
+
+	// 2. EndpointSlice update takes fast-path (no compiler or Prepare/Commit).
+	if !k8sSrv.waitForWatcher("/apis/discovery.k8s.io/v1/endpointslices", 3*time.Second) {
+		t.Fatal("endpointslices watcher did not start")
+	}
+	k8sSrv.sendWatchEvent(
+		"/apis/discovery.k8s.io/v1/endpointslices",
+		"MODIFIED",
+		makeEndpointSliceJSON("default", "api-svc-1", "api-svc", "6", "IPv4", 8080, "10.30.0.2"),
+	)
+	waitUntil(t, 5*time.Second, "fast-path endpoint push gen 2", func() bool {
+		gen, _, _ := udsSrv.snapshotStats()
+		return gen == 2
+	})
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls after EndpointSlice update, got %d", comp.callCount())
+	}
+
+	// 3. HTTPRoute path change triggers slow-path: Compile -> PrepareProgram(1) -> CommitProgram(1) -> ApplyEndpointSnapshot(3).
+	if !k8sSrv.waitForWatcher("/apis/gateway.networking.k8s.io/v1/httproutes", 3*time.Second) {
+		t.Fatal("httproutes watcher did not start")
+	}
+	k8sSrv.sendWatchEvent(
+		"/apis/gateway.networking.k8s.io/v1/httproutes",
+		"MODIFIED",
+		`{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"api","namespace":"default","generation":2,"resourceVersion":"7"},"spec":{"parentRefs":[{"name":"edge"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/v2"}}],"backendRefs":[{"name":"api-svc","port":80}]}]}}`,
+	)
+	waitUntil(t, 5*time.Second, "slow-path program commit gen 1 and endpoint push gen 3", func() bool {
+		progGen, _, _, _ := udsSrv.programStats()
+		epGen, _, _ := udsSrv.snapshotStats()
+		return progGen == 1 && epGen == 3
+	})
+
+	if comp.callCount() != 1 {
+		t.Fatalf("expected 1 compiler call after HTTPRoute change, got %d", comp.callCount())
+	}
+	st := rec.Status()
+	if st.LastProgramGeneration != 1 || st.LastAppliedGeneration != 3 || st.ReconcileErrorsTotal != 0 {
+		t.Fatalf("unexpected reconciler status after live slow-path reload: %+v", st)
+	}
+
+	cancel()
+	<-runErrCh
+}

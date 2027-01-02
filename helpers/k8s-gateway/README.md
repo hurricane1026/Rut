@@ -30,13 +30,21 @@ fast-path.
     SHA-256 over zeroed-digest header + payload).
   - `RUTH` v1 HotloadControlFrame big-endian encoder/decoder (`PrepareProgram`,
     `Commit`, `ApplyEndpointSnapshot`, `ApplySniSnapshot`, `Ack`, `Nack`,
-    payload SHA-256).
+    `Rollback`, payload SHA-256).
   - `WriteAtomicSnapshot` (`temp file + fsync + rename`).
+- `pkg/compiler`: Pure-Go `rut-compile` subprocess wrapper (`ExecCompiler`) with
+  private temp-file cleanup, validated `0..3` optimization level, bounded
+  timeout, bounded stdout/stderr capture (`MaxPayloadBytes`), and `StreamHeader`
+  framing validation.
 - `pkg/uds`: Pure-Go Unix Domain Socket client for `HotloadUdsServer` (`RUTH` v1
-  frame transmit, SHA-256 verified response decoding, `Nack` status reporting,
+  frame transmit, `PushEndpointSnapshot`, `PrepareProgram`, `CommitProgram`,
+  `RollbackProgram`, SHA-256 verified response decoding, `Nack` status reporting,
   generation verification, and context/deadline enforcement).
-- `pkg/controller`: Fail-closed, SHA-256 deduplicated, debounced file-watching
-  reconciler with `/healthz`, `/readyz`, and Prometheus `/metrics` HTTP probes.
+- `pkg/controller`: Fail-closed, SHA-256 deduplicated, debounced reconciler and
+  live Kubernetes watcher supporting both fast-path endpoint-only UDS pushes and
+  slow-path `.so` program hotload (`Compile` → `PrepareProgram` → `Commit` →
+  `ApplyEndpointSnapshot`, with best-effort `Rollback` on commit failure), plus
+  `/healthz`, `/readyz`, and Prometheus `/metrics` HTTP probes.
 - `cmd/rut-gateway-translate`: Offline one-shot translator CLI.
 - `cmd/rut-gateway-controller`: Live sidecar controller CLI (`--once` or watch
   mode with graceful `SIGINT`/`SIGTERM` shutdown).
@@ -55,12 +63,15 @@ go build ./cmd/rut-gateway-controller
   --out-endpoints endpoints.bin \
   --generation 1
 
-# Live UDS push controller
+# Live UDS push controller (with optional slow-path .so program hotload)
 ./rut-gateway-controller \
   --snapshot /etc/rut/snapshot.json \
   --out-rut /run/rut/routes.rut \
   --out-endpoints /run/rut/endpoints.bin \
   --uds-socket /run/rut/hotload.sock \
+  --rut-compile-bin /usr/local/bin/rut-compile \
+  --opt-level 2 \
+  --compile-timeout 30s \
   --health-addr :8081
 ```
 

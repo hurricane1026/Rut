@@ -203,3 +203,70 @@ func TestRunWatchModeFlagValidationAndLiveSync(t *testing.T) {
 		t.Fatal("--mode=watch did not exit cleanly after context cancellation")
 	}
 }
+
+func TestSlowPathCompileFlagValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "OptLevelNegative",
+			args: []string{"--snapshot", "s.json", "--opt-level", "-1"},
+		},
+		{
+			name: "OptLevelTooHigh",
+			args: []string{"--snapshot", "s.json", "--opt-level", "4"},
+		},
+		{
+			name: "CompileTimeoutZero",
+			args: []string{"--snapshot", "s.json", "--compile-timeout", "0s"},
+		},
+		{
+			name: "CompileTimeoutNegative",
+			args: []string{"--snapshot", "s.json", "--compile-timeout", "-5s"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("%s: exit code = %d, want 2 (stderr=%s)", tc.name, code, stderr.String())
+			}
+		})
+	}
+
+	// Valid slow-path flags parse cleanly in --once mode.
+	dir := t.TempDir()
+	snapPath := filepath.Join(dir, "snapshot.json")
+	snapJSON := `{
+  "gateways": [{
+    "metadata": { "name": "gw", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "r", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "gw" }],
+      "rules": [{
+        "matches": [{ "path": { "type": "PathPrefix", "value": "/" } }],
+        "backendRefs": [{ "name": "svc", "port": 80 }]
+      }]
+    }
+  }]
+}`
+	if err := os.WriteFile(snapPath, []byte(snapJSON), 0o644); err != nil {
+		t.Fatalf("write snapshot: %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"--snapshot", snapPath,
+		"--rut-compile-bin", "/usr/local/bin/rut-compile",
+		"--opt-level", "3",
+		"--compile-timeout", "15s",
+		"--once",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("valid slow-path flags exit code = %d, want 0 (stderr=%s)", code, stderr.String())
+	}
+}

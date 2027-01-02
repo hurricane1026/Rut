@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +19,11 @@ import (
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
 )
 
+type programOpRecord struct {
+	op  snapshot.ControlOp
+	gen uint64
+}
+
 type mockHotloadServer struct {
 	sockPath string
 
@@ -28,6 +34,19 @@ type mockHotloadServer struct {
 	forceNack     bool
 	nackStatus    uint16
 	dropAckOnce   bool
+
+	// Slow-path program hotload state mirroring LiveProgramHotload in src/main.cc.
+	activeProgGen    uint64
+	hasPrepared      bool
+	preparedGen      uint64
+	preparedArtifact []byte
+	activeArtifact   []byte
+	progOps          []programOpRecord
+	committedProgGen []uint64
+	forcePrepareNack bool
+	prepareNackCode  uint16
+	forceCommitNack  bool
+	commitNackCode   uint16
 }
 
 func newMockHotloadServer(t *testing.T) *mockHotloadServer {
@@ -80,6 +99,12 @@ func (s *mockHotloadServer) handleConn(conn net.Conn) {
 		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusMalformedFrame, 0)
 		return
 	}
+	if reqHdr.Op == snapshot.ControlOpPrepareProgram ||
+		reqHdr.Op == snapshot.ControlOpCommit ||
+		reqHdr.Op == snapshot.ControlOpRollback {
+		s.handleProgramOp(conn, reqHdr, payload)
+		return
+	}
 	if reqHdr.Op != snapshot.ControlOpApplyEndpointSnapshot {
 		s.sendResp(conn, snapshot.ControlOpNack, uds.StatusUnsupportedOp, reqHdr.Generation)
 		return
@@ -112,6 +137,104 @@ func (s *mockHotloadServer) handleConn(conn net.Conn) {
 		return
 	}
 	s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
+}
+
+func (s *mockHotloadServer) handleProgramOp(conn net.Conn, reqHdr snapshot.ControlHeader, payload []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.progOps = append(s.progOps, programOpRecord{op: reqHdr.Op, gen: reqHdr.Generation})
+
+	switch reqHdr.Op {
+	case snapshot.ControlOpPrepareProgram:
+		if reqHdr.Generation == 0 || reqHdr.Generation <= s.activeProgGen {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusNonMonotonicGeneration, reqHdr.Generation)
+			return
+		}
+		if len(payload) == 0 {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusInvalidSnapshot, reqHdr.Generation)
+			return
+		}
+		if s.hasPrepared {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusTransactionInFlight, reqHdr.Generation)
+			return
+		}
+		if s.forcePrepareNack {
+			s.sendResp(conn, snapshot.ControlOpNack, s.prepareNackCode, reqHdr.Generation)
+			return
+		}
+		s.hasPrepared = true
+		s.preparedGen = reqHdr.Generation
+		s.preparedArtifact = append([]byte(nil), payload...)
+		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
+
+	case snapshot.ControlOpCommit:
+		if len(payload) != 0 {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusInvalidSnapshot, reqHdr.Generation)
+			return
+		}
+		if !s.hasPrepared {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusNoPreparedCandidate, reqHdr.Generation)
+			return
+		}
+		if reqHdr.Generation != 0 && reqHdr.Generation != s.preparedGen {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusGenerationMismatch, reqHdr.Generation)
+			return
+		}
+		if s.forceCommitNack {
+			// Leave hasPrepared=true when simulating begin_commit failure so
+			// best-effort RollbackProgram cleans up the staged candidate.
+			s.sendResp(conn, snapshot.ControlOpNack, s.commitNackCode, reqHdr.Generation)
+			return
+		}
+		s.activeProgGen = s.preparedGen
+		s.activeArtifact = append([]byte(nil), s.preparedArtifact...)
+		s.committedProgGen = append(s.committedProgGen, s.preparedGen)
+		s.hasPrepared = false
+		s.preparedGen = 0
+		s.preparedArtifact = nil
+		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
+
+	case snapshot.ControlOpRollback:
+		if len(payload) != 0 {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusInvalidSnapshot, reqHdr.Generation)
+			return
+		}
+		if !s.hasPrepared {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusNoPreparedCandidate, reqHdr.Generation)
+			return
+		}
+		if reqHdr.Generation != 0 && reqHdr.Generation != s.preparedGen {
+			s.sendResp(conn, snapshot.ControlOpNack, uds.StatusGenerationMismatch, reqHdr.Generation)
+			return
+		}
+		s.hasPrepared = false
+		s.preparedGen = 0
+		s.preparedArtifact = nil
+		s.sendResp(conn, snapshot.ControlOpAck, uds.StatusOk, reqHdr.Generation)
+	}
+}
+
+func (s *mockHotloadServer) programStats() (uint64, []uint64, []programOpRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	commits := append([]uint64(nil), s.committedProgGen...)
+	ops := append([]programOpRecord(nil), s.progOps...)
+	return s.activeProgGen, commits, ops, s.hasPrepared
+}
+
+func (s *mockHotloadServer) setForcePrepareNack(v bool, code uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forcePrepareNack = v
+	s.prepareNackCode = code
+}
+
+func (s *mockHotloadServer) setForceCommitNack(v bool, code uint16) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.forceCommitNack = v
+	s.commitNackCode = code
 }
 
 func (s *mockHotloadServer) sendResp(conn net.Conn, op snapshot.ControlOp, status uint16, gen uint64) {
@@ -1021,5 +1144,246 @@ func TestPersistedTopologyHashEnforcedAcrossControllerRestart(t *testing.T) {
 	}
 	if !resOK.Changed || resOK.Generation != 2 || !resOK.UdsPushed {
 		t.Fatalf("unexpected post-restart endpoint update result: %+v", resOK)
+	}
+}
+
+type fakeProgramCompiler struct {
+	mu      sync.Mutex
+	calls   int
+	sources []string
+	failErr error
+}
+
+func (f *fakeProgramCompiler) Compile(_ context.Context, rutSource []byte) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.sources = append(f.sources, string(rutSource))
+	if f.failErr != nil {
+		return nil, f.failErr
+	}
+	return append([]byte("FAKE-STREAM:"), rutSource...), nil
+}
+
+func (f *fakeProgramCompiler) setErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failErr = err
+}
+
+func (f *fakeProgramCompiler) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestSlowPathProgramHotloadAndFastPathBypass(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp,
+	})
+
+	// 1. Initial bootstrap reconcile: pushes initial endpoints gen=1, does NOT invoke compiler.
+	snap1 := sampleSnapshotWithPathJSON("/api", "10.20.0.1")
+	res1, err := rec.ReconcileOnce(context.Background(), snap1)
+	if err != nil {
+		t.Fatalf("initial reconcile failed: %v", err)
+	}
+	if !res1.Changed || res1.Generation != 1 || !res1.UdsPushed || res1.ProgramReloaded || res1.ProgramGeneration != 0 {
+		t.Fatalf("unexpected initial result: %+v", res1)
+	}
+	if comp.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls on initial bootstrap, got %d", comp.callCount())
+	}
+
+	// 2. Fast-path endpoint-only change: must NOT invoke compiler or PrepareProgram/CommitProgram.
+	snap2 := sampleSnapshotWithPathJSON("/api", "10.20.0.2")
+	res2, err := rec.ReconcileOnce(context.Background(), snap2)
+	if err != nil {
+		t.Fatalf("fast-path endpoint update failed: %v", err)
+	}
+	if !res2.Changed || res2.Generation != 2 || !res2.UdsPushed || res2.ProgramReloaded || res2.ProgramGeneration != 0 {
+		t.Fatalf("unexpected fast-path result: %+v", res2)
+	}
+	if comp.callCount() != 0 {
+		t.Fatalf("fast-path endpoint change must not call compiler, got %d calls", comp.callCount())
+	}
+	if _, _, ops, _ := srv.programStats(); len(ops) != 0 {
+		t.Fatalf("fast-path endpoint change must not send program UDS ops, got %+v", ops)
+	}
+
+	// 3. Slow-path topology change (/api -> /v2): must Compile -> PrepareProgram(1) -> CommitProgram(1) -> ApplyEndpointSnapshot(3).
+	snap3 := sampleSnapshotWithPathJSON("/v2", "10.20.0.2")
+	res3, err := rec.ReconcileOnce(context.Background(), snap3)
+	if err != nil {
+		t.Fatalf("slow-path topology change failed: %v", err)
+	}
+	if !res3.Changed || !res3.ProgramReloaded || res3.ProgramGeneration != 1 || res3.Generation != 3 || !res3.UdsPushed {
+		t.Fatalf("unexpected slow-path result: %+v", res3)
+	}
+	if comp.callCount() != 1 {
+		t.Fatalf("expected 1 compiler call, got %d", comp.callCount())
+	}
+	activeProgGen, commits, ops, hasPrepared := srv.programStats()
+	if activeProgGen != 1 || len(commits) != 1 || commits[0] != 1 || hasPrepared {
+		t.Fatalf("unexpected program server state: active=%d commits=%v hasPrepared=%v", activeProgGen, commits, hasPrepared)
+	}
+	if len(ops) != 2 || ops[0] != (programOpRecord{op: snapshot.ControlOpPrepareProgram, gen: 1}) ||
+		ops[1] != (programOpRecord{op: snapshot.ControlOpCommit, gen: 1}) {
+		t.Fatalf("unexpected program op sequence: %+v", ops)
+	}
+	_, epGens, _ := srv.snapshotStats()
+	if len(epGens) != 3 || epGens[2] != 3 {
+		t.Fatalf("expected endpoint pushes [1 2 3], got %v", epGens)
+	}
+	rutDisk, err := os.ReadFile(outRut)
+	if err != nil || !strings.Contains(string(rutDisk), "/v2") {
+		t.Fatalf("expected updated /v2 routes.rut on disk, err=%v content=%s", err, string(rutDisk))
+	}
+
+	// 4. Verify Status and /metrics telemetry.
+	st := rec.Status()
+	if st.LastProgramGeneration != 1 || st.ProgramReloadsTotal != 1 || st.ProgramReloadErrorsTotal != 0 {
+		t.Fatalf("unexpected status telemetry: %+v", st)
+	}
+	code, metricsBody := httpGet(t, rec.HealthHandler(), "/metrics")
+	if code != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", code)
+	}
+	for _, want := range []string{
+		"rut_gateway_program_reloads_total 1",
+		"rut_gateway_program_reload_errors_total 0",
+		"rut_gateway_last_program_generation 1",
+	} {
+		if !strings.Contains(metricsBody, want) {
+			t.Errorf("/metrics missing %q\n%s", want, metricsBody)
+		}
+	}
+}
+
+func TestSlowPathFailClosedOnCompilerPrepareAndCommitErrors(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp,
+	})
+
+	// Initial bootstrap at /api.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.21.0.1")); err != nil {
+		t.Fatalf("initial reconcile failed: %v", err)
+	}
+	goodRut, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read good routes.rut: %v", err)
+	}
+
+	// 1. Compiler failure -> fails closed, no UDS ops, disk preserved.
+	comp.setErr(errors.New("synthetic compile failure"))
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.21.0.2")); err == nil {
+		t.Fatal("expected compiler failure error, got nil")
+	}
+	if _, _, ops, _ := srv.programStats(); len(ops) != 0 {
+		t.Fatalf("expected 0 program UDS ops after compiler failure, got %+v", ops)
+	}
+	if curRut, _ := os.ReadFile(outRut); string(curRut) != string(goodRut) {
+		t.Fatal("routes.rut mutated after compiler failure")
+	}
+	comp.setErr(nil)
+
+	// 2. PrepareProgram NACK (InvalidSnapshot) -> fails closed, no Commit, disk preserved.
+	srv.setForcePrepareNack(true, uds.StatusInvalidSnapshot)
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.21.0.2")); err == nil {
+		t.Fatal("expected PrepareProgram NACK error, got nil")
+	}
+	if activeProg, _, ops, hasPrepared := srv.programStats(); activeProg != 0 || hasPrepared || len(ops) != 1 || ops[0].op != snapshot.ControlOpPrepareProgram {
+		t.Fatalf("unexpected server state after Prepare NACK: active=%d hasPrepared=%v ops=%+v", activeProg, hasPrepared, ops)
+	}
+	if curRut, _ := os.ReadFile(outRut); string(curRut) != string(goodRut) {
+		t.Fatal("routes.rut mutated after PrepareProgram NACK")
+	}
+	srv.setForcePrepareNack(false, uds.StatusOk)
+
+	// 3. CommitProgram NACK (PublishRejected) -> fails closed AND sends best-effort RollbackProgram!
+	srv.setForceCommitNack(true, uds.StatusPublishRejected)
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.21.0.2")); err == nil {
+		t.Fatal("expected CommitProgram NACK error, got nil")
+	}
+	activeProg, _, ops, hasPrepared := srv.programStats()
+	if activeProg != 0 || hasPrepared {
+		t.Fatalf("expected rollback to clear staged candidate after Commit NACK: active=%d hasPrepared=%v", activeProg, hasPrepared)
+	}
+	if len(ops) != 4 ||
+		ops[1] != (programOpRecord{op: snapshot.ControlOpPrepareProgram, gen: 1}) ||
+		ops[2] != (programOpRecord{op: snapshot.ControlOpCommit, gen: 1}) ||
+		ops[3] != (programOpRecord{op: snapshot.ControlOpRollback, gen: 1}) {
+		t.Fatalf("expected Prepare -> Commit -> Rollback sequence, got %+v", ops)
+	}
+	if curRut, _ := os.ReadFile(outRut); string(curRut) != string(goodRut) {
+		t.Fatal("routes.rut mutated after CommitProgram NACK")
+	}
+	srv.setForceCommitNack(false, uds.StatusOk)
+
+	// 4. Subsequent valid snapshot succeeds cleanly now that rollback cleared the candidate.
+	resOK, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.21.0.2"))
+	if err != nil {
+		t.Fatalf("subsequent valid slow-path reconcile failed: %v", err)
+	}
+	if !resOK.Changed || !resOK.ProgramReloaded || resOK.ProgramGeneration != 1 || resOK.Generation != 2 {
+		t.Fatalf("unexpected recovery result: %+v", resOK)
+	}
+	st := rec.Status()
+	if st.ProgramReloadsTotal != 4 || st.ProgramReloadErrorsTotal != 3 || st.LastProgramGeneration != 1 {
+		t.Fatalf("unexpected program reload counters: %+v", st)
+	}
+}
+
+func TestSlowPathProgramNonMonotonicGenerationRecovery(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	// Simulate a runtime that already has program generation 50 active (e.g. after controller restart).
+	srv.mu.Lock()
+	srv.activeProgGen = 50
+	srv.mu.Unlock()
+
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// Bootstrap at /api.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/api", "10.22.0.1")); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// First topology change tries progGen=1 -> Nack NonMonotonicGeneration -> bumps programGenerationFloor.
+	if _, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.22.0.2")); err == nil {
+		t.Fatal("expected NonMonotonicGeneration NACK on first slow-path push")
+	}
+
+	// Second attempt recovers automatically with progGen > 50.
+	res, err := rec.ReconcileOnce(context.Background(), sampleSnapshotWithPathJSON("/v2", "10.22.0.2"))
+	if err != nil {
+		t.Fatalf("recovery slow-path reconcile failed: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration <= 50 {
+		t.Fatalf("expected recovered ProgramGeneration > 50, got %+v", res)
 	}
 }

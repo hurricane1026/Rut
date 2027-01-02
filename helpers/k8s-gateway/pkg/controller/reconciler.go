@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/compiler"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/model"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/snapshot"
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/translator"
@@ -41,6 +42,15 @@ type Config struct {
 	UdsTimeout       time.Duration
 	Debounce         time.Duration
 	PollInterval     time.Duration
+	// Optional slow-path .so program hotload configuration. When Compiler is
+	// provided (or RutCompileBin is non-empty), route topology changes compile
+	// the .rut source and push PrepareProgram -> Commit over UDS before pushing
+	// the matching RUTE endpoint snapshot. When nil/empty, route topology
+	// changes fail closed with ErrRouteReloadUnsupported.
+	Compiler       compiler.Compiler
+	RutCompileBin  string
+	OptLevel       int
+	CompileTimeout time.Duration
 	// Logf receives optional operational log lines; nil disables logging.
 	Logf func(format string, args ...any)
 }
@@ -54,21 +64,26 @@ type Result struct {
 	BackendCount      int
 	EndpointCount     int
 	UdsPushed         bool
+	ProgramReloaded   bool
+	ProgramGeneration uint64
 	GatewayStatuses   []translator.GatewayStatus
 	HTTPRouteStatuses []translator.HTTPRouteStatus
 }
 
 // Status is a thread-safe snapshot of reconciler readiness and counters.
 type Status struct {
-	Ready                 bool
-	LastAppliedGeneration uint64
-	LastPushedGeneration  uint64
-	LastSnapshotHash      string
-	ReconcilesTotal       uint64
-	ReconcileErrorsTotal  uint64
-	UdsPushesTotal        uint64
-	UdsPushErrorsTotal    uint64
-	LastError             string
+	Ready                    bool
+	LastAppliedGeneration    uint64
+	LastPushedGeneration     uint64
+	LastProgramGeneration    uint64
+	LastSnapshotHash         string
+	ReconcilesTotal          uint64
+	ReconcileErrorsTotal     uint64
+	UdsPushesTotal           uint64
+	UdsPushErrorsTotal       uint64
+	ProgramReloadsTotal      uint64
+	ProgramReloadErrorsTotal uint64
+	LastError                string
 }
 
 // Reconciler translates ClusterSnapshot payloads into deterministic .rut and
@@ -76,31 +91,40 @@ type Status struct {
 type Reconciler struct {
 	cfg       Config
 	udsClient *uds.Client
+	compiler  compiler.Compiler
 
 	// reconcileMu serializes ReconcileOnce calls so generations and atomic
 	// writes never race, while mu protects Status reads for HTTP probes.
 	reconcileMu sync.Mutex
 
-	mu                      sync.RWMutex
-	ready                   bool
-	lastAppliedGeneration   uint64
-	lastPushedGeneration    uint64
-	generationFloor         uint64
-	runtimeStateUncertain   bool
-	artifactsDirty          bool
-	lastPushedEndpointsHash [sha256.Size]byte
-	hasPushedEndpoints      bool
-	lastSnapshotHash        [sha256.Size]byte
-	hasSnapshotHash         bool
-	appliedTopologyHash     [sha256.Size]byte
-	hasAppliedTopology      bool
-	reconcilesTotal         uint64
-	reconcileErrorsTotal    uint64
-	udsPushesTotal          uint64
-	udsPushErrorsTotal      uint64
-	lastError               string
-	lastGatewayStatuses     []translator.GatewayStatus
-	lastHTTPRouteStatuses   []translator.HTTPRouteStatus
+	mu                       sync.RWMutex
+	ready                    bool
+	lastAppliedGeneration    uint64
+	lastPushedGeneration     uint64
+	generationFloor          uint64
+	runtimeStateUncertain    bool
+	lastAppliedProgramGen    uint64
+	lastPushedProgramGen     uint64
+	programGenerationFloor   uint64
+	programStateUncertain    bool
+	lastPushedTopologyHash   [sha256.Size]byte
+	hasPushedTopology        bool
+	artifactsDirty           bool
+	lastPushedEndpointsHash  [sha256.Size]byte
+	hasPushedEndpoints       bool
+	lastSnapshotHash         [sha256.Size]byte
+	hasSnapshotHash          bool
+	appliedTopologyHash      [sha256.Size]byte
+	hasAppliedTopology       bool
+	reconcilesTotal          uint64
+	reconcileErrorsTotal     uint64
+	udsPushesTotal           uint64
+	udsPushErrorsTotal       uint64
+	programReloadsTotal      uint64
+	programReloadErrorsTotal uint64
+	lastError                string
+	lastGatewayStatuses      []translator.GatewayStatus
+	lastHTTPRouteStatuses    []translator.HTTPRouteStatus
 }
 
 // NewReconciler creates a Reconciler with defaults applied for omitted durations.
@@ -121,9 +145,19 @@ func NewReconciler(cfg Config) *Reconciler {
 			Timeout:    cfg.UdsTimeout,
 		}
 	}
+	progCompiler := cfg.Compiler
+	if progCompiler == nil && cfg.RutCompileBin != "" {
+		progCompiler = &compiler.ExecCompiler{
+			BinaryPath:     cfg.RutCompileBin,
+			OptLevel:       cfg.OptLevel,
+			Timeout:        cfg.CompileTimeout,
+			MaxOutputBytes: uds.MaxPayloadBytes,
+		}
+	}
 	r := &Reconciler{
 		cfg:       cfg,
 		udsClient: client,
+		compiler:  progCompiler,
 	}
 
 	if cfg.OutEndpointsPath != "" {
@@ -163,23 +197,36 @@ func (r *Reconciler) Status() Status {
 		hashHex = hex.EncodeToString(r.lastSnapshotHash[:])
 	}
 	return Status{
-		Ready:                 r.ready,
-		LastAppliedGeneration: r.lastAppliedGeneration,
-		LastPushedGeneration:  r.lastPushedGeneration,
-		LastSnapshotHash:      hashHex,
-		ReconcilesTotal:       r.reconcilesTotal,
-		ReconcileErrorsTotal:  r.reconcileErrorsTotal,
-		UdsPushesTotal:        r.udsPushesTotal,
-		UdsPushErrorsTotal:    r.udsPushErrorsTotal,
-		LastError:             r.lastError,
+		Ready:                    r.ready,
+		LastAppliedGeneration:    r.lastAppliedGeneration,
+		LastPushedGeneration:     r.lastPushedGeneration,
+		LastProgramGeneration:    r.lastAppliedProgramGen,
+		LastSnapshotHash:         hashHex,
+		ReconcilesTotal:          r.reconcilesTotal,
+		ReconcileErrorsTotal:     r.reconcileErrorsTotal,
+		UdsPushesTotal:           r.udsPushesTotal,
+		UdsPushErrorsTotal:       r.udsPushErrorsTotal,
+		ProgramReloadsTotal:      r.programReloadsTotal,
+		ProgramReloadErrorsTotal: r.programReloadErrorsTotal,
+		LastError:                r.lastError,
 	}
 }
 
 func (r *Reconciler) appliedHash() ([sha256.Size]byte, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	inSync := !r.artifactsDirty && (r.udsClient == nil || (!r.runtimeStateUncertain && r.lastPushedGeneration == r.lastAppliedGeneration))
+	inSync := !r.artifactsDirty && (r.udsClient == nil ||
+		(!r.runtimeStateUncertain && !r.programStateUncertain &&
+			r.lastPushedGeneration == r.lastAppliedGeneration &&
+			r.lastPushedProgramGen == r.lastAppliedProgramGen))
 	return r.lastSnapshotHash, r.ready && r.hasSnapshotHash && inSync
+}
+
+func (r *Reconciler) rollbackTimeout() time.Duration {
+	if r.cfg.UdsTimeout > 0 {
+		return r.cfg.UdsTimeout
+	}
+	return uds.DefaultTimeout
 }
 
 // ReconcileOnce processes rawSnapshot end-to-end.
@@ -210,11 +257,20 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	r.mu.RLock()
 	uncertain := r.runtimeStateUncertain
-	inSync := !r.artifactsDirty && (r.udsClient == nil || (!uncertain && r.lastPushedGeneration == r.lastAppliedGeneration))
+	programUncertain := r.programStateUncertain
+	inSync := !r.artifactsDirty && (r.udsClient == nil ||
+		(!uncertain && !programUncertain &&
+			r.lastPushedGeneration == r.lastAppliedGeneration &&
+			r.lastPushedProgramGen == r.lastAppliedProgramGen))
 	unchanged := r.ready && r.hasSnapshotHash && r.lastSnapshotHash == digest && inSync
 	curAppliedGen := r.lastAppliedGeneration
 	curPushedGen := r.lastPushedGeneration
 	curGenFloor := r.generationFloor
+	curAppliedProgGen := r.lastAppliedProgramGen
+	curPushedProgGen := r.lastPushedProgramGen
+	curProgGenFloor := r.programGenerationFloor
+	hasPushedTopology := r.hasPushedTopology
+	lastPushedTopologyHash := r.lastPushedTopologyHash
 	hasPushedEps := r.hasPushedEndpoints
 	lastPushedEpsHash := r.lastPushedEndpointsHash
 	hasAppliedTopology := r.hasAppliedTopology
@@ -227,6 +283,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return Result{
 			Changed:           false,
 			Generation:        curAppliedGen,
+			ProgramGeneration: curAppliedProgGen,
 			SnapshotHash:      hashHex,
 			GatewayStatuses:   prevGwStatuses,
 			HTTPRouteStatuses: prevHrStatuses,
@@ -262,8 +319,127 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	if err != nil {
 		return recordErr(fmt.Errorf("reconcile: compute route topology hash: %w", err))
 	}
-	if r.udsClient != nil && hasAppliedTopology && topologyHash != appliedTopologyHash {
-		return recordErr(ErrRouteReloadUnsupported)
+
+	topologyChanged := (hasAppliedTopology && topologyHash != appliedTopologyHash) ||
+		(hasPushedTopology && topologyHash != lastPushedTopologyHash) ||
+		(programUncertain && hasAppliedTopology)
+
+	programReloaded := false
+	effectiveProgGen := curAppliedProgGen
+	if r.udsClient != nil && topologyChanged {
+		if r.compiler == nil {
+			return recordErr(ErrRouteReloadUnsupported)
+		}
+		if !programUncertain && hasPushedTopology && lastPushedTopologyHash == topologyHash && curPushedProgGen > 0 {
+			// Live runtime already committed this exact route topology at
+			// curPushedProgGen (e.g. a subsequent endpoint push or disk write
+			// failed on a previous attempt). Reuse it without recompiling.
+			effectiveProgGen = curPushedProgGen
+		} else {
+			baseProgGen := curAppliedProgGen
+			if curPushedProgGen > baseProgGen {
+				baseProgGen = curPushedProgGen
+			}
+			if curProgGenFloor > baseProgGen {
+				baseProgGen = curProgGenFloor
+			}
+			nextProgGen := baseProgGen + 1
+
+			r.mu.Lock()
+			r.programReloadsTotal++
+			r.mu.Unlock()
+
+			streamBytes, err := r.compiler.Compile(ctx, []byte(translated.RutSource))
+			if err != nil {
+				r.mu.Lock()
+				r.programReloadErrorsTotal++
+				r.mu.Unlock()
+				return recordErr(fmt.Errorf("reconcile: compile program gen %d: %w", nextProgGen, err))
+			}
+
+			if err := r.udsClient.PrepareProgram(ctx, nextProgGen, streamBytes); err != nil {
+				r.mu.Lock()
+				r.programReloadErrorsTotal++
+				var nackErr *uds.NackError
+				if errors.As(err, &nackErr) {
+					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+						floor := nextProgGen
+						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+							floor = nowMicro
+						}
+						if floor > r.programGenerationFloor {
+							r.programGenerationFloor = floor
+						}
+					}
+				} else {
+					r.programStateUncertain = true
+					if nextProgGen > r.programGenerationFloor {
+						r.programGenerationFloor = nextProgGen
+					}
+				}
+				r.mu.Unlock()
+				if !errors.As(err, &nackErr) {
+					// Best-effort abort in case PrepareProgram succeeded on the
+					// runtime before the Ack was lost over the socket.
+					rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
+					if rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen); rbErr != nil {
+						r.logf("reconcile: best-effort rollback after prepare I/O error gen %d: %v", nextProgGen, rbErr)
+					}
+					rbCancel()
+				}
+				return recordErr(fmt.Errorf("reconcile: prepare program gen %d: %w", nextProgGen, err))
+			}
+
+			if err := r.udsClient.CommitProgram(ctx, nextProgGen); err != nil {
+				rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), r.rollbackTimeout())
+				if rbErr := r.udsClient.RollbackProgram(rbCtx, nextProgGen); rbErr != nil {
+					r.logf("reconcile: best-effort rollback program gen %d: %v", nextProgGen, rbErr)
+				}
+				rbCancel()
+
+				r.mu.Lock()
+				r.programReloadErrorsTotal++
+				var nackErr *uds.NackError
+				if errors.As(err, &nackErr) {
+					if nackErr.StatusCode == uds.StatusNonMonotonicGeneration {
+						floor := nextProgGen
+						if nowMicro := uint64(time.Now().UnixMicro()); nowMicro > floor {
+							floor = nowMicro
+						}
+						if floor > r.programGenerationFloor {
+							r.programGenerationFloor = floor
+						}
+					} else if nackErr.StatusCode == uds.StatusTransactionInFlight {
+						r.programStateUncertain = true
+						if nextProgGen > r.programGenerationFloor {
+							r.programGenerationFloor = nextProgGen
+						}
+					}
+				} else {
+					r.programStateUncertain = true
+					if nextProgGen > r.programGenerationFloor {
+						r.programGenerationFloor = nextProgGen
+					}
+				}
+				r.mu.Unlock()
+				return recordErr(fmt.Errorf("reconcile: commit program gen %d: %w", nextProgGen, err))
+			}
+
+			// Preserve committed program generation immediately so subsequent
+			// endpoint-push or disk-write failures never lose track of the
+			// live program running in Rut.
+			r.mu.Lock()
+			r.programStateUncertain = false
+			r.lastPushedProgramGen = nextProgGen
+			if nextProgGen > r.programGenerationFloor {
+				r.programGenerationFloor = nextProgGen
+			}
+			r.lastPushedTopologyHash = topologyHash
+			r.hasPushedTopology = true
+			r.mu.Unlock()
+			programReloaded = true
+			effectiveProgGen = nextProgGen
+		}
 	}
 
 	baseGen := curAppliedGen
@@ -295,7 +471,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	effectiveGen := nextGen
 	udsPushed := false
 	if r.udsClient != nil {
-		if !uncertain && hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
+		if !uncertain && !programReloaded && hasPushedEps && lastPushedEpsHash == endpointsContentHash && curPushedGen > 0 {
 			// Live runtime already acknowledged these exact endpoints at curPushedGen
 			// (e.g. a previous attempt's disk write failed). Skip re-pushing and
 			// re-encode at curPushedGen so any on-disk endpoints.bin matches.
@@ -378,6 +554,12 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	if effectiveGen > r.generationFloor {
 		r.generationFloor = effectiveGen
 	}
+	if effectiveProgGen > 0 {
+		r.lastAppliedProgramGen = effectiveProgGen
+		if effectiveProgGen > r.programGenerationFloor {
+			r.programGenerationFloor = effectiveProgGen
+		}
+	}
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
 	r.appliedTopologyHash = topologyHash
@@ -396,6 +578,8 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		BackendCount:      len(translated.OrderedBackends),
 		EndpointCount:     len(epSnap.Endpoints),
 		UdsPushed:         udsPushed,
+		ProgramReloaded:   programReloaded,
+		ProgramGeneration: effectiveProgGen,
 		GatewayStatuses:   translated.GatewayStatuses,
 		HTTPRouteStatuses: translated.HTTPRouteStatuses,
 	}, nil
@@ -730,8 +914,8 @@ func (r *Reconciler) logReconcile(res Result, err error) {
 		return
 	}
 	if res.Changed {
-		r.logf("reconciled generation=%d routes=%d backends=%d endpoints=%d uds_pushed=%v",
-			res.Generation, res.RouteCount, res.BackendCount, res.EndpointCount, res.UdsPushed)
+		r.logf("reconciled generation=%d program_reloaded=%v program_gen=%d routes=%d backends=%d endpoints=%d uds_pushed=%v",
+			res.Generation, res.ProgramReloaded, res.ProgramGeneration, res.RouteCount, res.BackendCount, res.EndpointCount, res.UdsPushed)
 	}
 }
 
@@ -780,6 +964,15 @@ func (r *Reconciler) HealthHandler() http.Handler {
 				"# HELP rut_gateway_last_applied_generation Last successfully applied snapshot generation.\n"+
 				"# TYPE rut_gateway_last_applied_generation gauge\n"+
 				"rut_gateway_last_applied_generation %d\n"+
+				"# HELP rut_gateway_program_reloads_total Total number of slow-path .so program hotload attempts.\n"+
+				"# TYPE rut_gateway_program_reloads_total counter\n"+
+				"rut_gateway_program_reloads_total %d\n"+
+				"# HELP rut_gateway_program_reload_errors_total Total number of failed slow-path .so program hotloads.\n"+
+				"# TYPE rut_gateway_program_reload_errors_total counter\n"+
+				"rut_gateway_program_reload_errors_total %d\n"+
+				"# HELP rut_gateway_last_program_generation Last successfully applied slow-path program generation.\n"+
+				"# TYPE rut_gateway_last_program_generation gauge\n"+
+				"rut_gateway_last_program_generation %d\n"+
 				"# HELP rut_gateway_ready Whether at least one snapshot reconciliation has succeeded (1 or 0).\n"+
 				"# TYPE rut_gateway_ready gauge\n"+
 				"rut_gateway_ready %d\n",
@@ -788,6 +981,9 @@ func (r *Reconciler) HealthHandler() http.Handler {
 			st.UdsPushesTotal,
 			st.UdsPushErrorsTotal,
 			st.LastAppliedGeneration,
+			st.ProgramReloadsTotal,
+			st.ProgramReloadErrorsTotal,
+			st.LastProgramGeneration,
 			readyVal,
 		)
 	})
