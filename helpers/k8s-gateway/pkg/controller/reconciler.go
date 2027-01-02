@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,12 @@ import (
 )
 
 const (
-	DefaultPollInterval  = 500 * time.Millisecond
-	DefaultDebounce      = 200 * time.Millisecond
-	maxRetryBackoff      = 5 * time.Second
-	topologyHeaderPrefix = "// rut-topology-sha256: "
-	listenerHeaderPrefix = "// rut-listener-sha256: "
+	DefaultPollInterval     = 500 * time.Millisecond
+	DefaultDebounce         = 200 * time.Millisecond
+	maxRetryBackoff         = 5 * time.Second
+	topologyHeaderPrefix    = "// rut-topology-sha256: "
+	listenerHeaderPrefix    = "// rut-listener-sha256: "
+	upstreamIDsHeaderPrefix = "// rut-upstream-ids: "
 )
 
 // ErrRouteReloadUnsupported is returned in live UDS endpoint-only mode when a
@@ -194,6 +196,9 @@ func NewReconciler(cfg Config) *Reconciler {
 				r.appliedListenerHash = lh
 				r.hasAppliedListener = true
 			}
+			if ids, ok := parseUpstreamIDsHeader(content); ok {
+				r.activeUpstreamIDs = ids
+			}
 		}
 	}
 	return r
@@ -333,7 +338,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 	}
 
 	translateOpts := translator.TranslateOptions{
-		DynamicEndpoints:     r.udsClient != nil,
+		DynamicEndpoints:     true,
 		PreferredUpstreamIDs: curActiveUpstreamIDs,
 	}
 	translated, err := translator.TranslateWithOptions(clusterSnap, translateOpts)
@@ -684,9 +689,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 
 	wroteRut := false
 	if r.cfg.OutRutPath != "" {
-		rutWithHeader := fmt.Sprintf("%s%s\n%s%s\n%s",
+		rutWithHeader := fmt.Sprintf("%s%s\n%s%s\n%s%s\n%s",
 			topologyHeaderPrefix, hex.EncodeToString(topologyHash[:]),
 			listenerHeaderPrefix, hex.EncodeToString(curListenerHash[:]),
+			upstreamIDsHeaderPrefix, formatUpstreamIDsHeader(translated.UpstreamIDs),
 			translated.RutSource)
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutRutPath, []byte(rutWithHeader)); err != nil {
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
@@ -956,14 +962,118 @@ func parseTopologyHashHeader(rutContent string) ([sha256.Size]byte, bool) {
 }
 
 // parseListenerHashHeader extracts the persisted listener SHA-256 hash from
-// the second line (`// rut-listener-sha256: <64-hex>`) of a .rut file.
+// the leading comment headers (`// rut-listener-sha256: <64-hex>`) of a .rut file.
 func parseListenerHashHeader(rutContent string) ([sha256.Size]byte, bool) {
-	_, rest, ok := strings.Cut(rutContent, "\n")
-	if !ok {
-		return [sha256.Size]byte{}, false
+	for _, line := range leadingCommentLines(rutContent) {
+		if h, ok := parseHexHashLine(line, listenerHeaderPrefix); ok {
+			return h, true
+		}
 	}
-	secondLine, _, _ := strings.Cut(rest, "\n")
-	return parseHexHashLine(secondLine, listenerHeaderPrefix)
+	return [sha256.Size]byte{}, false
+}
+
+// formatUpstreamIDsHeader serializes active BackendKey -> upstream_id bindings
+// deterministically in ascending upstream_id order for persistence in .rut headers.
+func formatUpstreamIDsHeader(ids map[model.BackendKey]uint32) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	type entry struct {
+		key model.BackendKey
+		id  uint32
+	}
+	entries := make([]entry, 0, len(ids))
+	for k, id := range ids {
+		entries = append(entries, entry{key: k, id: id})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].id != entries[j].id {
+			return entries[i].id < entries[j].id
+		}
+		return entries[i].key.String() < entries[j].key.String()
+	})
+	parts := make([]string, len(entries))
+	for i, e := range entries {
+		ns := e.key.Namespace
+		if ns == "" {
+			ns = "default"
+		}
+		parts[i] = fmt.Sprintf("%s/%s:%d=%d", ns, e.key.Service, e.key.Port, e.id)
+	}
+	return strings.Join(parts, ",")
+}
+
+// parseUpstreamIDsHeader restores persisted BackendKey -> upstream_id bindings
+// from the leading `// rut-upstream-ids: ...` comment header of a .rut file.
+func parseUpstreamIDsHeader(rutContent string) (map[model.BackendKey]uint32, bool) {
+	for _, line := range leadingCommentLines(rutContent) {
+		if !strings.HasPrefix(line, upstreamIDsHeaderPrefix) {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, upstreamIDsHeaderPrefix))
+		if raw == "" {
+			return nil, true
+		}
+		out := make(map[model.BackendKey]uint32)
+		seenIDs := make(map[uint32]struct{})
+		for _, tok := range strings.Split(raw, ",") {
+			tok = strings.TrimSpace(tok)
+			if tok == "" {
+				return nil, false
+			}
+			keyPart, idPart, ok := strings.Cut(tok, "=")
+			if !ok {
+				return nil, false
+			}
+			nsPart, svcPort, ok := strings.Cut(keyPart, "/")
+			if !ok || nsPart == "" {
+				return nil, false
+			}
+			colonIdx := strings.LastIndex(svcPort, ":")
+			if colonIdx <= 0 || colonIdx >= len(svcPort)-1 {
+				return nil, false
+			}
+			svcName := svcPort[:colonIdx]
+			portVal, err := strconv.ParseUint(svcPort[colonIdx+1:], 10, 16)
+			if err != nil {
+				return nil, false
+			}
+			idVal, err := strconv.ParseUint(idPart, 10, 32)
+			if err != nil {
+				return nil, false
+			}
+			id32 := uint32(idVal)
+			if _, dup := seenIDs[id32]; dup {
+				return nil, false
+			}
+			bk := model.BackendKey{Namespace: nsPart, Service: svcName, Port: uint16(portVal)}
+			if _, dup := out[bk]; dup {
+				return nil, false
+			}
+			seenIDs[id32] = struct{}{}
+			out[bk] = id32
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+func leadingCommentLines(rutContent string) []string {
+	var lines []string
+	rest := rutContent
+	for len(rest) > 0 {
+		line, next, hasNL := strings.Cut(rest, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if !strings.HasPrefix(line, "//") {
+			break
+		}
+		lines = append(lines, line)
+		if !hasNL {
+			break
+		}
+		rest = next
+	}
+	return lines
 }
 
 func parseHexHashLine(line, prefix string) ([sha256.Size]byte, bool) {
@@ -1018,68 +1128,61 @@ func mergeUpstreamIDs(nextIDs, prevIDs map[model.BackendKey]uint32) map[model.Ba
 	return merged
 }
 
-// computeListenerHash computes a canonical SHA-256 over listener bindings that
-// require socket rebind / rolling restart (effective listen port, Gateway
-// listener ports, protocols, and TLS certificate bindings). Route-only fields
-// such as listener hostnames or allowedRoutes are excluded.
+// computeListenerHash computes a canonical SHA-256 over deduplicated effective
+// socket/TLS listener bindings that require a socket rebind / rolling restart
+// (effective listen port, listener ports, protocols, and deduplicated TLS
+// certificate bindings). Gateway identities, listener names, hostnames, and
+// allowedRoutes are excluded so adding another Gateway sharing the same
+// effective listener port does not trigger ErrListenerReloadUnsupported.
 func computeListenerHash(snap *model.ClusterSnapshot, res *translator.TranslationResult) [sha256.Size]byte {
 	h := sha256.New()
 	var portBuf [2]byte
 	binary.BigEndian.PutUint16(portBuf[:], res.ListenPort)
 	h.Write(portBuf[:])
 
-	type gwEntry struct {
-		ns        string
-		name      string
-		listeners []model.Listener
-	}
-	gws := make([]gwEntry, 0, len(snap.Gateways))
+	bindingSet := make(map[string]struct{})
 	for _, gw := range snap.Gateways {
-		ns := gw.Metadata.Namespace
-		if ns == "" {
-			ns = "default"
+		gwNS := gw.Metadata.Namespace
+		if gwNS == "" {
+			gwNS = "default"
 		}
-		ls := append([]model.Listener(nil), gw.Spec.Listeners...)
-		sort.Slice(ls, func(i, j int) bool {
-			if ls[i].Name != ls[j].Name {
-				return ls[i].Name < ls[j].Name
-			}
-			if ls[i].Port != ls[j].Port {
-				return ls[i].Port < ls[j].Port
-			}
-			return ls[i].Protocol < ls[j].Protocol
-		})
-		gws = append(gws, gwEntry{ns: ns, name: gw.Metadata.Name, listeners: ls})
-	}
-	sort.Slice(gws, func(i, j int) bool {
-		if gws[i].ns != gws[j].ns {
-			return gws[i].ns < gws[j].ns
-		}
-		return gws[i].name < gws[j].name
-	})
-
-	for _, gw := range gws {
-		_, _ = fmt.Fprintf(h, "gw:%s/%s\n", gw.ns, gw.name)
-		for _, l := range gw.listeners {
+		for _, l := range gw.Spec.Listeners {
 			proto := l.Protocol
 			if proto == "" {
 				proto = "HTTP"
 			}
-			_, _ = fmt.Fprintf(h, "l:%s:%d:%s\n", l.Name, l.Port, proto)
+			var sb strings.Builder
+			_, _ = fmt.Fprintf(&sb, "l:%d:%s", l.Port, proto)
 			if l.TLS != nil {
-				_, _ = fmt.Fprintf(h, "tls:%s\n", l.TLS.Mode)
-				refs := append([]model.SecretObjectReference(nil), l.TLS.CertificateRefs...)
-				sort.Slice(refs, func(i, j int) bool {
-					if refs[i].Namespace != refs[j].Namespace {
-						return refs[i].Namespace < refs[j].Namespace
+				_, _ = fmt.Fprintf(&sb, ":tls:%s", l.TLS.Mode)
+				certSet := make(map[string]struct{}, len(l.TLS.CertificateRefs))
+				for _, ref := range l.TLS.CertificateRefs {
+					refNS := ref.Namespace
+					if refNS == "" {
+						refNS = gwNS
 					}
-					return refs[i].Name < refs[j].Name
-				})
-				for _, ref := range refs {
-					_, _ = fmt.Fprintf(h, "cert:%s/%s/%s/%s\n", ref.Group, ref.Kind, ref.Namespace, ref.Name)
+					certSet[fmt.Sprintf("%s/%s/%s/%s", ref.Group, ref.Kind, refNS, ref.Name)] = struct{}{}
+				}
+				certs := make([]string, 0, len(certSet))
+				for c := range certSet {
+					certs = append(certs, c)
+				}
+				sort.Strings(certs)
+				for _, c := range certs {
+					_, _ = fmt.Fprintf(&sb, ":cert:%s", c)
 				}
 			}
+			bindingSet[sb.String()] = struct{}{}
 		}
+	}
+
+	bindings := make([]string, 0, len(bindingSet))
+	for b := range bindingSet {
+		bindings = append(bindings, b)
+	}
+	sort.Strings(bindings)
+	for _, b := range bindings {
+		_, _ = fmt.Fprintf(h, "%s\n", b)
 	}
 
 	var out [sha256.Size]byte

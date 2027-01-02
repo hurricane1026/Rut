@@ -1435,10 +1435,10 @@ func TestSlowPathZeroEndpointServiceCompilesForwardingHandlerAndRecovers(t *test
 	comp.mu.Lock()
 	compiledSrc := comp.sources[len(comp.sources)-1]
 	comp.mu.Unlock()
-	if !strings.Contains(compiledSrc, "upstream svc_1 at \"127.0.0.1:80\"") {
+	if !strings.Contains(compiledSrc, "upstream svc_0 at \"127.0.0.1:80\"") {
 		t.Fatalf("expected placeholder upstream declaration for zero-endpoint Service, got:\n%s", compiledSrc)
 	}
-	if !strings.Contains(compiledSrc, "forward(svc_1") || strings.Contains(compiledSrc, "return 503") {
+	if !strings.Contains(compiledSrc, "forward(svc_0") || strings.Contains(compiledSrc, "return 503") {
 		t.Fatalf("expected forwarding handler (not static return 503) for zero-endpoint Service, got:\n%s", compiledSrc)
 	}
 	_, _, epSnapZero := srv.snapshotStats()
@@ -1554,9 +1554,9 @@ func TestSlowPathStableUpstreamIDsAndEndpointsBeforeCommit(t *testing.T) {
 	comp.mu.Lock()
 	src2 := comp.sources[len(comp.sources)-1]
 	comp.mu.Unlock()
-	if !strings.Contains(src2, "// upstream_id=1 service=default/bbb-svc:80") ||
-		!strings.Contains(src2, "// upstream_id=2 service=default/aaa-svc:80") {
-		t.Fatalf("expected bbb-svc=1 and aaa-svc=2 in compiled .rut, got:\n%s", src2)
+	if !strings.Contains(src2, "// upstream_id=0 service=default/bbb-svc:80") ||
+		!strings.Contains(src2, "// upstream_id=1 service=default/aaa-svc:80") {
+		t.Fatalf("expected bbb-svc=0 and aaa-svc=1 in compiled .rut, got:\n%s", src2)
 	}
 
 	// Verify exact UDS wire order: [ApplyEndpoint(1), ApplyEndpoint(2), Prepare(1), Commit(1)].
@@ -1631,13 +1631,14 @@ func TestSlowPathStableUpstreamIDsAndEndpointsBeforeCommit(t *testing.T) {
 	comp.mu.Lock()
 	src3 := comp.sources[len(comp.sources)-1]
 	comp.mu.Unlock()
-	if !strings.Contains(src3, "// upstream_id=2 service=default/aaa-svc:80") ||
-		!strings.Contains(src3, "// upstream_id=3 service=default/ccc-svc:80") {
-		t.Fatalf("expected aaa-svc=2 and ccc-svc=3 in compiled .rut, got:\n%s", src3)
+	if !strings.Contains(src3, "upstream rut_tombstone_0 at \"127.0.0.1:1\"") ||
+		!strings.Contains(src3, "// upstream_id=1 service=default/aaa-svc:80") ||
+		!strings.Contains(src3, "// upstream_id=2 service=default/ccc-svc:80") {
+		t.Fatalf("expected tombstone at 0, aaa-svc=1, and ccc-svc=2 in compiled .rut, got:\n%s", src3)
 	}
 	_, _, finalEp := srv.snapshotStats()
-	if finalEp == nil || len(finalEp.Groups) != 2 || finalEp.Groups[0].UpstreamID != 2 || finalEp.Groups[1].UpstreamID != 3 {
-		t.Fatalf("expected post-commit RUTE snapshot with groups [2, 3], got %+v", finalEp)
+	if finalEp == nil || len(finalEp.Groups) != 2 || finalEp.Groups[0].UpstreamID != 1 || finalEp.Groups[1].UpstreamID != 2 {
+		t.Fatalf("expected post-commit RUTE snapshot with groups [1, 2], got %+v", finalEp)
 	}
 }
 
@@ -1738,5 +1739,333 @@ func TestSlowPathRetriesFailedRollbackBeforeNextPrepare(t *testing.T) {
 		if ops[i] != wantOps[i] {
 			t.Fatalf("progOps[%d]=%+v, want %+v (full=%+v)", i, ops[i], wantOps[i], ops)
 		}
+	}
+}
+
+func TestSlowPathDenseTombstoneAndSlotReuse(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Bootstrap with svc-a (slot 0) and svc-b (slot 1).
+	snapAB := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "a", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/a" } }], "backendRefs": [{ "name": "svc-a", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "b", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/b" } }], "backendRefs": [{ "name": "svc-b", "port": 80 }] }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "a-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-a" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.27.0.1"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "b-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-b" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.27.0.2"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snapAB); err != nil {
+		t.Fatalf("bootstrap AB failed: %v", err)
+	}
+
+	// 2. Remove svc-a (slot 0) while svc-b (slot 1) survives:
+	// generated .rut MUST emit a tombstone at declaration index 0 and svc-b at declaration index 1
+	// so Rut's compiler-assigned 0-based index for svc-b stays 1 (matching RUTE group ID 1).
+	snapB := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "b", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/b" } }], "backendRefs": [{ "name": "svc-b", "port": 80 }] }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "b-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-b" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.27.0.2"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snapB); err != nil {
+		t.Fatalf("remove svc-a failed: %v", err)
+	}
+	comp.mu.Lock()
+	srcB := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	tombstoneIdx := strings.Index(srcB, `upstream rut_tombstone_0 at "127.0.0.1:1"`)
+	svcBIdx := strings.Index(srcB, `upstream svc_1 at "10.27.0.2:80"`)
+	if tombstoneIdx < 0 || svcBIdx < 0 || tombstoneIdx >= svcBIdx {
+		t.Fatalf("expected rut_tombstone_0 at slot 0 before svc_1 at slot 1, got:\n%s", srcB)
+	}
+	_, _, epAfterB := srv.snapshotStats()
+	if epAfterB == nil || len(epAfterB.Groups) != 1 || epAfterB.Groups[0].UpstreamID != 1 {
+		t.Fatalf("expected RUTE group [1] for svc-b, got %+v", epAfterB)
+	}
+
+	// 3. Subsequent reload adds svc-c: slot 0 is no longer active in the running program,
+	// so svc-c safely reuses slot 0 while svc-b remains at slot 1 (no tombstone needed).
+	snapBC := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "b", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/b" } }], "backendRefs": [{ "name": "svc-b", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "c", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/c" } }], "backendRefs": [{ "name": "svc-c", "port": 80 }] }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "b-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-b" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.27.0.2"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "c-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "svc-c" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.27.0.3"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	if _, err := rec.ReconcileOnce(context.Background(), snapBC); err != nil {
+		t.Fatalf("add svc-c reusing slot 0 failed: %v", err)
+	}
+	comp.mu.Lock()
+	srcBC := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if strings.Contains(srcBC, "rut_tombstone_") {
+		t.Fatalf("expected reused slot 0 with no tombstone, got:\n%s", srcBC)
+	}
+	svcCIdx := strings.Index(srcBC, "// upstream_id=0 service=default/svc-c:80")
+	svcBIdx2 := strings.Index(srcBC, "// upstream_id=1 service=default/svc-b:80")
+	if svcCIdx < 0 || svcBIdx2 < 0 || svcCIdx >= svcBIdx2 {
+		t.Fatalf("expected svc-c at slot 0 and svc-b at slot 1, got:\n%s", srcBC)
+	}
+}
+
+func TestControllerRestartRestoresActiveUpstreamIDs(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+	srv := newMockHotloadServer(t)
+	comp1 := &fakeProgramCompiler{}
+
+	rec1 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp1,
+	})
+
+	// 1. Bootstrap with bbb-svc (slot 0), then add aaa-svc (slot 1) -> non-canonical IDs {bbb=0, aaa=1}.
+	snapB := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "bbb", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/bbb" } }], "backendRefs": [{ "name": "bbb-svc", "port": 80 }] }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "bbb-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "bbb-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.28.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+	if _, err := rec1.ReconcileOnce(context.Background(), snapB); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	makeSnapBA := func(ipB, ipA string) []byte {
+		return []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "aaa", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/aaa" } }], "backendRefs": [{ "name": "aaa-svc", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "bbb", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/bbb" } }], "backendRefs": [{ "name": "bbb-svc", "port": 80 }] }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "aaa-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "aaa-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["` + ipA + `"], "conditions": { "ready": true } }]
+    },
+    {
+      "metadata": { "name": "bbb-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "bbb-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["` + ipB + `"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+	}
+	if _, err := rec1.ReconcileOnce(context.Background(), makeSnapBA("10.28.0.1", "10.28.0.2")); err != nil {
+		t.Fatalf("slow-path BA failed: %v", err)
+	}
+	persistedRut, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read persisted routes.rut: %v", err)
+	}
+	if !strings.Contains(string(persistedRut), "// rut-upstream-ids: default/bbb-svc:80=0,default/aaa-svc:80=1") {
+		t.Fatalf("expected persisted upstream IDs header, got:\n%s", string(persistedRut))
+	}
+
+	// 2. Restart controller from persisted files (even in endpoint-only mode without Compiler!)
+	// and reconcile an endpoint-only update: must restore {bbb=0, aaa=1} and succeed on fast-path!
+	comp2 := &fakeProgramCompiler{}
+	rec2 := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp2,
+	})
+	res, err := rec2.ReconcileOnce(context.Background(), makeSnapBA("10.28.0.11", "10.28.0.22"))
+	if err != nil {
+		t.Fatalf("post-restart endpoint update failed: %v", err)
+	}
+	if res.ProgramReloaded || !res.UdsPushed {
+		t.Fatalf("expected fast-path endpoint update after restart, got %+v", res)
+	}
+	if comp2.callCount() != 0 {
+		t.Fatalf("expected 0 compiler calls after restart on unchanged topology, got %d", comp2.callCount())
+	}
+	_, _, epSnap := srv.snapshotStats()
+	if epSnap == nil || len(epSnap.Groups) != 2 || len(epSnap.Endpoints) != 2 {
+		t.Fatalf("unexpected RUTE snapshot after restart: %+v", epSnap)
+	}
+	// Group 0 must still be bbb-svc (10.28.0.11), group 1 must still be aaa-svc (10.28.0.22).
+	if epSnap.Groups[0].UpstreamID != 0 || [4]byte(epSnap.Endpoints[epSnap.Groups[0].Offset].Addr[:4]) != [4]byte{10, 28, 0, 11} {
+		t.Fatalf("expected group 0 to remain bbb-svc (10.28.0.11), got group=%+v ep=%+v", epSnap.Groups[0], epSnap.Endpoints[epSnap.Groups[0].Offset])
+	}
+	if epSnap.Groups[1].UpstreamID != 1 || [4]byte(epSnap.Endpoints[epSnap.Groups[1].Offset].Addr[:4]) != [4]byte{10, 28, 0, 22} {
+		t.Fatalf("expected group 1 to remain aaa-svc (10.28.0.22), got group=%+v ep=%+v", epSnap.Groups[1], epSnap.Endpoints[epSnap.Groups[1].Offset])
+	}
+}
+
+func TestSlowPathSecondGatewaySamePortSucceedsWhilePortChangeFailsClosed(t *testing.T) {
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	rec := NewReconciler(Config{
+		UdsSocketPath: srv.sockPath,
+		UdsTimeout:    time.Second,
+		Compiler:      comp,
+	})
+
+	// 1. Bootstrap with Gateway "edge" on port 8080.
+	snap1 := sampleSnapshotWithPathJSON("/api", "10.29.0.1")
+	if _, err := rec.ReconcileOnce(context.Background(), snap1); err != nil {
+		t.Fatalf("bootstrap failed: %v", err)
+	}
+
+	// 2. Add a second managed Gateway "edge-2" sharing the SAME HTTP port 8080 + new route:
+	// effective listen socket is unchanged -> MUST succeed via slow-path hotload!
+	snapTwoGWsSamePort := []byte(`{
+  "gateways": [
+    {
+      "metadata": { "name": "edge", "namespace": "default" },
+      "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+    },
+    {
+      "metadata": { "name": "edge-2", "namespace": "default" },
+      "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http-alt", "port": 8080, "protocol": "HTTP" }] }
+    }
+  ],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "api", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "api-svc", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "v2", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge-2" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/v2" } }], "backendRefs": [{ "name": "api-svc", "port": 80 }] }]
+      }
+    }
+  ],
+  "services": [{
+    "metadata": { "name": "api-svc", "namespace": "default" },
+    "spec": { "ports": [{ "port": 80, "targetPort": 8080, "protocol": "TCP" }] }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "api-svc-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "api-svc" } },
+    "addressType": "IPv4", "ports": [{ "port": 8080, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.29.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+	res2, err := rec.ReconcileOnce(context.Background(), snapTwoGWsSamePort)
+	if err != nil {
+		t.Fatalf("second Gateway on same HTTP port should succeed via slow-path hotload, got: %v", err)
+	}
+	if !res2.ProgramReloaded || res2.ProgramGeneration != 1 {
+		t.Fatalf("expected slow-path program reload gen 1, got %+v", res2)
+	}
+
+	// 3. Changing actual listen port to 9090 MUST still fail closed with ErrListenerReloadUnsupported!
+	snapPort9090 := []byte(strings.ReplaceAll(string(snapTwoGWsSamePort), `"port": 8080, "protocol": "HTTP"`, `"port": 9090, "protocol": "HTTP"`))
+	if _, err := rec.ReconcileOnce(context.Background(), snapPort9090); !errors.Is(err, ErrListenerReloadUnsupported) {
+		t.Fatalf("expected ErrListenerReloadUnsupported on port change, got %v", err)
 	}
 }
