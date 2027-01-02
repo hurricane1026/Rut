@@ -1444,8 +1444,11 @@ func TestSlowPathZeroEndpointServiceCompilesForwardingHandlerAndRecovers(t *test
 	comp.mu.Lock()
 	compiledSrc := comp.sources[len(comp.sources)-1]
 	comp.mu.Unlock()
-	if !strings.Contains(compiledSrc, "upstream svc_0 at \"127.0.0.1:80\"") {
-		t.Fatalf("expected placeholder upstream declaration for zero-endpoint Service, got:\n%s", compiledSrc)
+	if !strings.Contains(compiledSrc, "upstream svc_0 at \"127.0.0.1:1\"") {
+		t.Fatalf("expected fail-closed placeholder 127.0.0.1:1 for zero-endpoint Service, got:\n%s", compiledSrc)
+	}
+	if strings.Contains(compiledSrc, "127.0.0.1:80") || strings.Contains(compiledSrc, "127.0.0.1:8080") {
+		t.Fatalf("zero-endpoint placeholder must not use Service or listen port, got:\n%s", compiledSrc)
 	}
 	if !strings.Contains(compiledSrc, "forward(svc_0") || strings.Contains(compiledSrc, "return 503") {
 		t.Fatalf("expected forwarding handler (not static return 503) for zero-endpoint Service, got:\n%s", compiledSrc)
@@ -2561,5 +2564,41 @@ func TestSlowPathIgnoresRejectedUnsupportedListenerWithoutRestartError(t *testin
 	}
 	if comp.callCount() != 0 {
 		t.Fatalf("expected 0 compiler calls when only a rejected listener was added, got %d", comp.callCount())
+	}
+}
+
+func TestFileOnlyModeDoesNotExhaustUpstreamSlotsAcrossReplacements(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	rec := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+
+	for i := 0; i < 40; i++ {
+		svcName := "svc-" + string(rune('a'+(i/26))) + string(rune('a'+(i%26)))
+		snap := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [{
+    "metadata": { "name": "r", "namespace": "default" },
+    "spec": {
+      "parentRefs": [{ "name": "edge" }],
+      "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/api" } }], "backendRefs": [{ "name": "` + svcName + `", "port": 80 }] }]
+    }
+  }],
+  "endpointSlices": [{
+    "metadata": { "name": "` + svcName + `-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "` + svcName + `" } },
+    "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+    "endpoints": [{ "addresses": ["10.37.0.1"], "conditions": { "ready": true } }]
+  }]
+}`)
+		if _, err := rec.ReconcileOnce(context.Background(), snap); err != nil {
+			t.Fatalf("file-only replacement %d (%s) failed: %v", i, svcName, err)
+		}
 	}
 }

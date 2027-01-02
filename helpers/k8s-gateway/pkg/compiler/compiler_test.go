@@ -216,4 +216,22 @@ func TestExecCompilerFailureModes(t *testing.T) {
 			t.Fatalf("compile timeout took too long: %v", elapsed)
 		}
 	})
+
+	t.Run("TimeoutKillsProcessGroupHoldingPipes", func(t *testing.T) {
+		scriptPath := filepath.Join(t.TempDir(), "spawn-descendant.sh")
+		script := "#!/bin/sh\nsleep 5 &\nwait\n"
+		if err := os.WriteFile(scriptPath, []byte(script), 0o700); err != nil {
+			t.Fatalf("write descendant script: %v", err)
+		}
+		c, _ := NewExecCompiler(scriptPath, 2, 50*time.Millisecond)
+		start := time.Now()
+		_, err := c.Compile(context.Background(), []byte("route / -> 200"))
+		elapsed := time.Since(start)
+		if err == nil {
+			t.Fatal("expected timeout error, got nil")
+		}
+		if elapsed > 1*time.Second {
+			t.Fatalf("compile timeout blocked on descendant holding pipes: %v", elapsed)
+		}
+	})
 }

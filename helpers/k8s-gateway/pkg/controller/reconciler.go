@@ -397,7 +397,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(fmt.Errorf("reconcile: %w", err))
 	}
 
-	knownUpstreamIDs := mergeUpstreamIDs(curReservedUpstreamIDs, curActiveUpstreamIDs)
+	var knownUpstreamIDs map[model.BackendKey]uint32
+	if r.udsClient != nil {
+		knownUpstreamIDs = mergeUpstreamIDs(curReservedUpstreamIDs, curActiveUpstreamIDs)
+	}
 	translateOpts := translator.TranslateOptions{
 		ZeroBasedUpstreamIDs: true,
 		DynamicEndpoints:     r.udsClient != nil,
@@ -455,7 +458,10 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		return recordErr(ErrRouteReloadUnsupported)
 	}
 
-	nextReservedUpstreamIDs := mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
+	nextReservedUpstreamIDs := translated.UpstreamIDs
+	if r.udsClient != nil {
+		nextReservedUpstreamIDs = mergeUpstreamIDs(translated.UpstreamIDs, knownUpstreamIDs)
+	}
 
 	baseGen := curAppliedGen
 	if curPushedGen > baseGen {
@@ -814,7 +820,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			effectiveGen = postGen
 		}
 	} else {
-		if r.cfg.OutRutPath != "" && len(nextReservedUpstreamIDs) > len(knownUpstreamIDs) {
+		if r.udsClient != nil && r.cfg.OutRutPath != "" && len(nextReservedUpstreamIDs) > len(knownUpstreamIDs) {
 			if err := writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
 				ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
 				PendingRollbackGen:     0,
@@ -835,7 +841,9 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		if err != nil {
 			return recordErr(fmt.Errorf("reconcile: build endpoint snapshot: %w", err))
 		}
-		appendRetiredZeroEndpointGroups(epSnap, translated.UpstreamIDs, nextReservedUpstreamIDs)
+		if r.udsClient != nil {
+			appendRetiredZeroEndpointGroups(epSnap, translated.UpstreamIDs, nextReservedUpstreamIDs)
+		}
 
 		ruteBytes, err = snapshot.EncodeEndpointSnapshot(epSnap)
 		if err != nil {
@@ -874,13 +882,15 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 			return recordErr(fmt.Errorf("reconcile: write rut source: %w", err))
 		}
 		wroteRut = true
-		_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
-			ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
-			PendingRollbackGen:     0,
-			ProgramStateUncertain:  false,
-			LastPushedTopologyHash: hex.EncodeToString(topologyHash[:]),
-			LastPushedProgramGen:   effectiveProgGen,
-		})
+		if r.udsClient != nil {
+			_ = writeHotloadJournal(r.cfg.OutRutPath, hotloadJournal{
+				ReservedUpstreamIDs:    encodeUpstreamIDMap(nextReservedUpstreamIDs),
+				PendingRollbackGen:     0,
+				ProgramStateUncertain:  false,
+				LastPushedTopologyHash: hex.EncodeToString(topologyHash[:]),
+				LastPushedProgramGen:   effectiveProgGen,
+			})
+		}
 	}
 	if r.cfg.OutEndpointsPath != "" {
 		if err := snapshot.WriteAtomicSnapshot(r.cfg.OutEndpointsPath, ruteBytes); err != nil {
@@ -906,7 +916,11 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context, rawSnapshot []byte) (Res
 		}
 	}
 	r.activeUpstreamIDs = copyUpstreamIDs(translated.UpstreamIDs)
-	r.reservedUpstreamIDs = copyUpstreamIDs(nextReservedUpstreamIDs)
+	if r.udsClient != nil {
+		r.reservedUpstreamIDs = copyUpstreamIDs(nextReservedUpstreamIDs)
+	} else {
+		r.reservedUpstreamIDs = nil
+	}
 	r.lastSnapshotHash = digest
 	r.hasSnapshotHash = true
 	r.appliedTopologyHash = topologyHash

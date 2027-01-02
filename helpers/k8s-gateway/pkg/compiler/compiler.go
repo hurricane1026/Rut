@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hurricane1026/Rut/helpers/k8s-gateway/pkg/uds"
@@ -133,6 +134,14 @@ func (c *ExecCompiler) Compile(ctx context.Context, rutSource []byte) ([]byte, e
 	defer cancel()
 
 	cmd := exec.CommandContext(compileCtx, c.BinaryPath, tmpPath, strconv.Itoa(c.OptLevel))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 250 * time.Millisecond
 	stdoutBuf := &limitWriter{max: maxOut}
 	stderrBuf := &truncateWriter{max: maxStderrBytes}
 	cmd.Stdout = stdoutBuf

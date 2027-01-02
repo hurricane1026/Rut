@@ -758,16 +758,16 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 	})
 
 	orderedBackends := make([]BackendBinding, 0, len(sortedKeys))
+	placeholderPort := uint16(1)
+	if listenPort == 1 {
+		placeholderPort = 2
+	}
 	for _, key := range sortedKeys {
 		uid := upstreamIDs[key]
 		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
 		if opts.DynamicEndpoints {
 			if len(v4) == 0 {
-				port := key.Port
-				if port == 0 {
-					port = 1
-				}
-				v4 = []string{fmt.Sprintf("127.0.0.1:%d", port)}
+				v4 = []string{fmt.Sprintf("127.0.0.1:%d", placeholderPort)}
 			} else if len(v4) > MaxStaticUpstreamBackends {
 				v4 = v4[:MaxStaticUpstreamBackends]
 			}
@@ -1535,12 +1535,16 @@ func emitRutSource(
 				MaxUpstreams,
 			)
 		}
+		tombstonePort := uint16(1)
+		if listenPort == 1 {
+			tombstonePort = 2
+		}
 		for slot := uint32(0); slot <= maxSlot; slot++ {
 			if be, ok := backendByID[slot]; ok {
 				emitBackend(be)
 			} else {
 				fmt.Fprintf(&b, "// upstream_id=%d (retired slot tombstone)\n", slot)
-				fmt.Fprintf(&b, "upstream rut_tombstone_%d at \"127.0.0.1:1\"\n", slot)
+				fmt.Fprintf(&b, "upstream rut_tombstone_%d at \"127.0.0.1:%d\"\n", slot, tombstonePort)
 			}
 		}
 	} else {
