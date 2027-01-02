@@ -2739,3 +2739,100 @@ func TestFileOnlyModeAllowsManyEmptyServicesAlongsideHealthyService(t *testing.T
 		t.Fatalf("unexpected result: %+v", res)
 	}
 }
+
+func TestBootstrapWithEmptyServiceAlignsSlotsOnLiveUdsUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	outRut := filepath.Join(dir, "routes.rut")
+	outEndpoints := filepath.Join(dir, "endpoints.bin")
+
+	// Snapshot has empty Service "aaa-svc" sorting lexicographically before
+	// healthy Service "bbb-svc".
+	snap := []byte(`{
+  "gateways": [{
+    "metadata": { "name": "edge", "namespace": "default" },
+    "spec": { "gatewayClassName": "rut", "listeners": [{ "name": "http", "port": 8080, "protocol": "HTTP" }] }
+  }],
+  "httpRoutes": [
+    {
+      "metadata": { "name": "aaa", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/aaa" } }], "backendRefs": [{ "name": "aaa-svc", "port": 80 }] }]
+      }
+    },
+    {
+      "metadata": { "name": "bbb", "namespace": "default" },
+      "spec": {
+        "parentRefs": [{ "name": "edge" }],
+        "rules": [{ "matches": [{ "path": { "type": "PathPrefix", "value": "/bbb" } }], "backendRefs": [{ "name": "bbb-svc", "port": 80 }] }]
+      }
+    }
+  ],
+  "endpointSlices": [
+    {
+      "metadata": { "name": "aaa-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "aaa-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": []
+    },
+    {
+      "metadata": { "name": "bbb-1", "namespace": "default", "labels": { "kubernetes.io/service-name": "bbb-svc" } },
+      "addressType": "IPv4", "ports": [{ "port": 80, "protocol": "TCP" }],
+      "endpoints": [{ "addresses": ["10.41.0.2"], "conditions": { "ready": true } }]
+    }
+  ]
+}`)
+
+	// 1. File-only bootstrap omits empty aaa-svc, emits bbb-svc at compiler slot 0,
+	// and persists `// rut-upstream-ids: default/bbb-svc:80=0` (no aaa-svc).
+	bootstrap := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+	})
+	if _, err := bootstrap.ReconcileOnce(context.Background(), snap); err != nil {
+		t.Fatalf("file-only bootstrap failed: %v", err)
+	}
+	bootRut, err := os.ReadFile(outRut)
+	if err != nil {
+		t.Fatalf("read bootstrapped routes.rut: %v", err)
+	}
+	if !strings.Contains(string(bootRut), "// rut-upstream-ids: default/bbb-svc:80=0\n") {
+		t.Fatalf("expected bootstrapped header with only bbb-svc=0, got:\n%s", string(bootRut))
+	}
+	if !strings.Contains(string(bootRut), `upstream svc_0 at "10.41.0.2:80"`) {
+		t.Fatalf("expected bbb-svc emitted at slot 0 in bootstrapped .rut, got:\n%s", string(bootRut))
+	}
+
+	// 2. Live UDS controller with compiler starts from bootstrapped files:
+	// MUST detect topology difference (aaa-svc upgrading from static 503 to
+	// dynamic forwarding), preserve bbb-svc at slot 0, assign aaa-svc to slot 1,
+	// and compile + commit the upgraded program cleanly!
+	srv := newMockHotloadServer(t)
+	comp := &fakeProgramCompiler{}
+	live := NewReconciler(Config{
+		OutRutPath:       outRut,
+		OutEndpointsPath: outEndpoints,
+		UdsSocketPath:    srv.sockPath,
+		UdsTimeout:       time.Second,
+		Compiler:         comp,
+	})
+	res, err := live.ReconcileOnce(context.Background(), snap)
+	if err != nil {
+		t.Fatalf("live UDS upgrade after bootstrap failed: %v", err)
+	}
+	if !res.ProgramReloaded || res.ProgramGeneration != 1 {
+		t.Fatalf("expected slow-path upgrade reload gen 1, got %+v", res)
+	}
+	comp.mu.Lock()
+	upgradedSrc := comp.sources[len(comp.sources)-1]
+	comp.mu.Unlock()
+	if !strings.Contains(upgradedSrc, "// upstream_id=0 service=default/bbb-svc:80") ||
+		!strings.Contains(upgradedSrc, "// upstream_id=1 service=default/aaa-svc:80") {
+		t.Fatalf("expected bbb-svc preserved at slot 0 and aaa-svc assigned slot 1, got:\n%s", upgradedSrc)
+	}
+	_, _, epSnap := srv.snapshotStats()
+	if epSnap == nil || len(epSnap.Groups) != 2 ||
+		epSnap.Groups[0].UpstreamID != 0 || epSnap.Groups[0].Count != 1 ||
+		epSnap.Groups[1].UpstreamID != 1 || epSnap.Groups[1].Count != 0 {
+		t.Fatalf("expected RUTE groups [0(bbb=1 ep), 1(aaa=0 ep)], got %+v", epSnap)
+	}
+}

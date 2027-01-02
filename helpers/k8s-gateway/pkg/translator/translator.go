@@ -718,15 +718,35 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 	if useZeroBased {
 		minID = 0
 	}
-	upstreamIDs := make(map[model.BackendKey]uint32, len(sortedKeys))
-	reservedIDs := make(map[uint32]struct{}, len(opts.PreferredUpstreamIDs)+len(sortedKeys))
+
+	type endpointInfo struct {
+		v4    []string
+		total int
+	}
+	epByKey := make(map[model.BackendKey]endpointInfo, len(sortedKeys))
+	assignKeys := make([]model.BackendKey, 0, len(sortedKeys))
+	for _, key := range sortedKeys {
+		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
+		epByKey[key] = endpointInfo{v4: v4, total: total}
+		// In file-only zero-based mode (!DynamicEndpoints), empty Services do
+		// not emit an `upstream` declaration (their routes emit static `return
+		// 503`), so omit them from UpstreamIDs to keep 0-based slot indices
+		// aligned 1:1 with Rut's compiler declaration order.
+		if opts.ZeroBasedUpstreamIDs && !opts.DynamicEndpoints && len(v4) == 0 {
+			continue
+		}
+		assignKeys = append(assignKeys, key)
+	}
+
+	upstreamIDs := make(map[model.BackendKey]uint32, len(assignKeys))
+	reservedIDs := make(map[uint32]struct{}, len(opts.PreferredUpstreamIDs)+len(assignKeys))
 	for _, id := range opts.PreferredUpstreamIDs {
 		if id >= minID {
 			reservedIDs[id] = struct{}{}
 		}
 	}
-	claimedIDs := make(map[uint32]struct{}, len(sortedKeys))
-	for _, key := range sortedKeys {
+	claimedIDs := make(map[uint32]struct{}, len(assignKeys))
+	for _, key := range assignKeys {
 		if id, ok := opts.PreferredUpstreamIDs[key]; ok && id >= minID {
 			if _, dup := claimedIDs[id]; !dup {
 				upstreamIDs[key] = id
@@ -735,7 +755,7 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 		}
 	}
 	nextID := minID
-	for _, key := range sortedKeys {
+	for _, key := range assignKeys {
 		if _, ok := upstreamIDs[key]; ok {
 			continue
 		}
@@ -753,18 +773,19 @@ func TranslateWithOptions(snap *model.ClusterSnapshot, opts TranslateOptions) (*
 		nextID++
 	}
 
-	sort.Slice(sortedKeys, func(i, j int) bool {
-		return upstreamIDs[sortedKeys[i]] < upstreamIDs[sortedKeys[j]]
+	sort.Slice(assignKeys, func(i, j int) bool {
+		return upstreamIDs[assignKeys[i]] < upstreamIDs[assignKeys[j]]
 	})
 
-	orderedBackends := make([]BackendBinding, 0, len(sortedKeys))
+	orderedBackends := make([]BackendBinding, 0, len(assignKeys))
 	placeholderPort := uint16(1)
 	if listenPort == 1 {
 		placeholderPort = 2
 	}
-	for _, key := range sortedKeys {
+	for _, key := range assignKeys {
 		uid := upstreamIDs[key]
-		v4, total := collectReadyEndpoints(slicesBySvc, servicesByKey, key)
+		epInfo := epByKey[key]
+		v4, total := epInfo.v4, epInfo.total
 		if opts.DynamicEndpoints {
 			if len(v4) == 0 {
 				v4 = []string{fmt.Sprintf("127.0.0.1:%d", placeholderPort)}
@@ -2139,7 +2160,7 @@ func formatNonRedirectTerminator(
 		return "return 500", nil
 	}
 	be, ok := backendByID[primary.UpstreamID]
-	if !ok || len(be.IPv4Endpoints) == 0 {
+	if !ok || be.Key != primary.Key || len(be.IPv4Endpoints) == 0 {
 		return "return 503", nil
 	}
 	if rewriteFilter != nil && rewriteFilter.Path != nil && rewriteFilter.Path.Type == "ReplacePrefixMatch" {
@@ -2221,8 +2242,8 @@ func emitRouteAction(
 		return stmtCount + 1, nil
 	}
 	be, ok := backendByID[primary.UpstreamID]
-	if !ok || len(be.IPv4Endpoints) == 0 {
-		fmt.Fprintf(b, "%s// upstream_id=%d has no ready IPv4 endpoints\n", indent, primary.UpstreamID)
+	if !ok || be.Key != primary.Key || len(be.IPv4Endpoints) == 0 {
+		fmt.Fprintf(b, "%s// backend %s has no ready IPv4 endpoints\n", indent, primary.Key.String())
 		fmt.Fprintf(b, "%sreturn 503\n", indent)
 		return stmtCount + 1, nil
 	}
