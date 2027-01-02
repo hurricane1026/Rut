@@ -55,9 +55,16 @@ type mockHotloadServer struct {
 
 func newMockHotloadServer(t *testing.T) *mockHotloadServer {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "hotload.sock")
+	// Use a short temp dir independent of t.Name() so subtests never exceed
+	// Linux/macOS sockaddr_un.sun_path length limits (108/104 bytes).
+	dir, err := os.MkdirTemp("", "rut-uds-*")
+	if err != nil {
+		t.Fatalf("mkdtemp for uds socket: %v", err)
+	}
+	sockPath := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("listen unix %s: %v", sockPath, err)
 	}
 	srv := &mockHotloadServer{
@@ -66,6 +73,7 @@ func newMockHotloadServer(t *testing.T) *mockHotloadServer {
 	}
 	t.Cleanup(func() {
 		_ = ln.Close()
+		_ = os.RemoveAll(dir)
 	})
 
 	go func() {

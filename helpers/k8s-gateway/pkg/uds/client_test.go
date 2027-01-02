@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -16,13 +17,19 @@ import (
 
 func startMockUdsServer(t *testing.T, handler func(conn net.Conn)) string {
 	t.Helper()
-	sockPath := filepath.Join(t.TempDir(), "hotload.sock")
+	dir, err := os.MkdirTemp("", "rut-uds-*")
+	if err != nil {
+		t.Fatalf("mkdtemp for uds socket: %v", err)
+	}
+	sockPath := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
+		_ = os.RemoveAll(dir)
 		t.Fatalf("listen unix %s: %v", sockPath, err)
 	}
 	t.Cleanup(func() {
 		_ = ln.Close()
+		_ = os.RemoveAll(dir)
 	})
 
 	go func() {
